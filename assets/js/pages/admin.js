@@ -3,6 +3,7 @@
  */
 import { api, esc, toast, confirmBox, setBusy, formData, on, statusBadge, emptyState, loadingBlock, errorBlock, formatDateTime, downloadCsv } from '../core/ui.js?v=20261122_03';
 import { openInvoiceModal, invoiceBadge, filterByDate, exportInvoices } from '../core/invoice.js';
+import { mountStatsDashboard } from '../core/statsDashboard.js?v=20261130_04';
 import { describeDiscount, describeConditions, promotionState } from '../lib/promotions.js';
 import {
   PAGE, TODAY, main, actions, BTN, BTN_OUT, BTN_SM, BTN_SM_PRI, BTN_SM_DANGER, INPUT, LABEL, CARD,
@@ -19,8 +20,8 @@ const table = (head, rows, min = 720) =>
 const td = (html, cls = '') => `<td class="px-4 py-3 ${cls}">${html}</td>`;
 const search = (id, value, ph) => `<input id="${id}" value="${esc(value)}" class="${INPUT}" placeholder="${ph}">`;
 
-async function get(key, action) {
-  if (!C[key]) C[key] = await api('admin', action);
+async function get(key, action, payload) {
+  if (!C[key]) C[key] = await api('admin', action, payload);
   return C[key];
 }
 
@@ -151,51 +152,363 @@ async function run(op, msg, key) {
 // =====================================================================
 // TỔNG QUAN
 // =====================================================================
+function growthBadge(cur, prev) {
+  if (!prev && !cur) return '<span class="inline-flex items-center gap-0.5 rounded-full bg-background-100 px-2 py-0.5 text-[11px] font-semibold text-foreground-500">0%</span>';
+  if (!prev) return '<span class="inline-flex items-center gap-0.5 rounded-full bg-primary-50 px-2 py-0.5 text-[11px] font-semibold text-primary-700"><i class="ri-arrow-up-line"></i>Mới</span>';
+  const pct = Math.round(((cur - prev) / prev) * 100);
+  const up = pct >= 0;
+  return `<span class="inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 text-[11px] font-semibold ${up ? 'bg-primary-50 text-primary-700' : 'bg-accent-50 text-accent-700'}"><i class="${up ? 'ri-arrow-up-line' : 'ri-arrow-down-line'}"></i>${Math.abs(pct)}%</span>`;
+}
+
+function shortMoney(v) {
+  if (!v) return '0đ';
+  if (v >= 1000000) return `${(v / 1000000).toFixed(1).replace(/\.0$/, '')}tr`;
+  if (v >= 1000) return `${Math.round(v / 1000)}k`;
+  return `${v}đ`;
+}
+
+function smoothLinePath(pts) {
+  if (!pts.length) return '';
+  if (pts.length === 1) return `M ${pts[0][0]} ${pts[0][1]}`;
+  let d = `M ${pts[0][0].toFixed(1)} ${pts[0][1].toFixed(1)}`;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const [x0, y0] = pts[i];
+    const [x1, y1] = pts[i + 1];
+    const cx = (x0 + x1) / 2;
+    d += ` C ${cx.toFixed(1)} ${y0.toFixed(1)}, ${cx.toFixed(1)} ${y1.toFixed(1)}, ${x1.toFixed(1)} ${y1.toFixed(1)}`;
+  }
+  return d;
+}
+
+function landingChartHtml(days, mode, maxRev) {
+  const list = days || [];
+  if (!list.length) return '<p class="py-12 text-center text-sm text-foreground-500">Chưa có dữ liệu.</p>';
+  const labelEvery = list.length > 14 ? Math.ceil(list.length / 7) : (list.length > 10 ? 2 : 1);
+
+  const W = 680;
+  const H = 235;
+  const padL = 48;
+  const padR = 16;
+  const padT = 22;
+  const padB = 32;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+
+  const gridLines = [0.25, 0.5, 0.75, 1].map((ratio) => {
+    const gy = padT + plotH * (1 - ratio);
+    return `<line x1="${padL}" y1="${gy.toFixed(1)}" x2="${W - padR}" y2="${gy.toFixed(1)}" stroke="#e5e7eb" stroke-dasharray="4 4"/>
+      <text x="${padL - 8}" y="${(gy + 3).toFixed(1)}" text-anchor="end" font-size="10" fill="#64748b">${shortMoney(Math.round(maxRev * ratio))}</text>`;
+  }).join('') + `<line x1="${padL}" y1="${padT + plotH}" x2="${W - padR}" y2="${padT + plotH}" stroke="#cbd5e1"/>`;
+
+  if (mode === 'bar') {
+    const slotW = plotW / Math.max(1, list.length);
+    const bw = Math.min(14, Math.max(3, slotW * 0.36));
+    const gap = Math.min(3, slotW * 0.08);
+    const bars = list.map((s, idx) => {
+      const cx = padL + (idx + 0.5) * slotW;
+      const fb = s.footballRevenue || 0;
+      const bm = s.badmintonRevenue || 0;
+      const hFb = fb > 0 ? Math.max(3, (fb / maxRev) * plotH) : 2;
+      const hBm = bm > 0 ? Math.max(3, (bm / maxRev) * plotH) : 2;
+      const isToday = s.date === TODAY;
+      const show = idx === 0 || idx === list.length - 1 || idx % labelEvery === 0;
+      return `<g data-ov-idx="${idx}" style="cursor:pointer">
+        <rect x="${(cx - bw - gap / 2).toFixed(1)}" y="${padT}" width="${(bw * 2 + gap).toFixed(1)}" height="${plotH}" fill="transparent"/>
+        <rect x="${(cx - bw - gap / 2).toFixed(1)}" y="${(padT + plotH - hFb).toFixed(1)}" width="${bw.toFixed(1)}" height="${hFb.toFixed(1)}" rx="2.5" fill="${fb > 0 ? '#0B9664' : '#e2e8f0'}"/>
+        <rect x="${(cx + gap / 2).toFixed(1)}" y="${(padT + plotH - hBm).toFixed(1)}" width="${bw.toFixed(1)}" height="${hBm.toFixed(1)}" rx="2.5" fill="${bm > 0 ? '#FF7A41' : '#e2e8f0'}"/>
+        ${show ? `<text x="${cx.toFixed(1)}" y="${H - 8}" text-anchor="middle" font-size="10" font-weight="${isToday ? '700' : '500'}" fill="${isToday ? '#FF7A41' : '#64748b'}">${s.date.slice(8)}/${s.date.slice(5, 7)}</text>` : ''}
+      </g>`;
+    }).join('');
+    return `<svg viewBox="0 0 ${W} ${H}" class="h-64 w-full overflow-visible select-none" role="img" aria-label="Biểu đồ cột doanh thu Bóng đá và Cầu lông">${gridLines}${bars}</svg>`;
+  }
+
+  const toPts = (key) => list.map((s, idx) => [
+    padL + (idx / Math.max(1, list.length - 1)) * plotW,
+    padT + plotH - (((s[key] || 0) / maxRev) * plotH),
+  ]);
+  const fbPts = toPts('footballRevenue');
+  const bmPts = toPts('badmintonRevenue');
+  const fbLine = smoothLinePath(fbPts);
+  const bmLine = smoothLinePath(bmPts);
+  const fbArea = fbPts.length ? `${fbLine} L ${fbPts[fbPts.length - 1][0].toFixed(1)},${padT + plotH} L ${fbPts[0][0].toFixed(1)},${padT + plotH} Z` : '';
+  const bmArea = bmPts.length ? `${bmLine} L ${bmPts[bmPts.length - 1][0].toFixed(1)},${padT + plotH} L ${bmPts[0][0].toFixed(1)},${padT + plotH} Z` : '';
+
+  const comboBars = mode === 'combo' ? list.map((s, idx) => {
+    const [fx, fy] = fbPts[idx];
+    const [, by] = bmPts[idx];
+    const bw = Math.min(11, (plotW / Math.max(1, list.length)) * 0.28);
+    const bhF = Math.max(3, (padT + plotH) - fy);
+    const bhB = Math.max(3, (padT + plotH) - by);
+    return `<rect x="${(fx - bw - 1).toFixed(1)}" y="${fy.toFixed(1)}" width="${bw.toFixed(1)}" height="${bhF.toFixed(1)}" rx="3" fill="rgba(11,150,100,0.22)"/>
+      <rect x="${(fx + 1).toFixed(1)}" y="${by.toFixed(1)}" width="${bw.toFixed(1)}" height="${bhB.toFixed(1)}" rx="3" fill="rgba(255,122,65,0.22)"/>`;
+  }).join('') : '';
+
+  const circles = list.map((s, idx) => {
+    const [fx, fy] = fbPts[idx];
+    const [bx, by] = bmPts[idx];
+    const isToday = s.date === TODAY;
+    const show = idx === 0 || idx === list.length - 1 || idx % labelEvery === 0;
+    return `<g data-ov-idx="${idx}" class="cursor-pointer">
+      <circle cx="${fx.toFixed(1)}" cy="${fy.toFixed(1)}" r="14" fill="transparent"/>
+      <circle cx="${bx.toFixed(1)}" cy="${by.toFixed(1)}" r="14" fill="transparent"/>
+      <circle cx="${fx.toFixed(1)}" cy="${fy.toFixed(1)}" r="4" fill="#0B9664" stroke="#ffffff" stroke-width="1.8"/>
+      <circle cx="${bx.toFixed(1)}" cy="${by.toFixed(1)}" r="4" fill="#FF7A41" stroke="#ffffff" stroke-width="1.8"/>
+      ${show ? `<text x="${fx.toFixed(1)}" y="${H - 8}" text-anchor="middle" font-size="10" font-weight="${isToday ? '700' : '500'}" fill="${isToday ? '#FF7A41' : '#64748b'}">${s.date.slice(8)}/${s.date.slice(5, 7)}</text>` : ''}
+    </g>`;
+  }).join('');
+
+  return `<svg viewBox="0 0 ${W} ${H}" class="h-64 w-full overflow-visible select-none" role="img" aria-label="Biểu đồ doanh thu Bóng đá và Cầu lông">
+    <defs>
+      <linearGradient id="revAreaFb" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#0B9664" stop-opacity="0.25"/>
+        <stop offset="100%" stop-color="#0B9664" stop-opacity="0.01"/>
+      </linearGradient>
+      <linearGradient id="revAreaBm" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#FF7A41" stop-opacity="0.22"/>
+        <stop offset="100%" stop-color="#FF7A41" stop-opacity="0.01"/>
+      </linearGradient>
+    </defs>
+    ${gridLines}
+    ${comboBars}
+    ${fbArea ? `<path d="${fbArea}" fill="url(#revAreaFb)"/>` : ''}
+    ${bmArea ? `<path d="${bmArea}" fill="url(#revAreaBm)"/>` : ''}
+    ${fbLine ? `<path d="${fbLine}" fill="none" stroke="#0B9664" stroke-width="2.6" stroke-linecap="round"/>` : ''}
+    ${bmLine ? `<path d="${bmLine}" fill="none" stroke="#FF7A41" stroke-width="2.6" stroke-linecap="round"/>` : ''}
+    ${circles}
+  </svg>`;
+}
+
 async function renderOverview() {
-  const d = await get('overview', 'overview');
+  const f = filter('overview', { range: '30d', mode: 'line' });
+  const cacheKey = `overview_${f.range}`;
+  if (!C[cacheKey]) {
+    main().innerHTML = `<div class="grid grid-cols-2 gap-4 lg:grid-cols-4">${Array(4).fill('<div class="h-24 animate-pulse rounded-xl bg-white border border-background-200"></div>').join('')}</div><div class="mt-5 h-72 animate-pulse rounded-xl bg-white border border-background-200"></div>`;
+  }
+  const d = await get(cacheKey, 'overview', { range: f.range });
   const t = d.totals;
-  const max = Math.max(1, ...d.days.map((x) => x.revenue));
-  const wd = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'];
-  const totalStatus = Object.values(d.statuses).reduce((s, n) => s + n, 0) || 1;
-  const sColor = { pending: 'bg-accent-500', confirmed: 'bg-primary-500', completed: 'bg-secondary-500', cancelled: 'bg-foreground-300' };
-  const sLabel = { pending: 'Chờ xác nhận', confirmed: 'Đã xác nhận', completed: 'Hoàn thành', cancelled: 'Đã hủy' };
+  const p = d.period || {};
+  const pp = d.prevPeriod || {};
+  const days = d.days || [];
+  const rangeLabel = { '7d': '7 ngày', '30d': '30 ngày', month: 'Tháng này' }[f.range] || '30 ngày';
+
+  actions().innerHTML = `
+    <div class="inline-flex rounded-lg border border-background-200 bg-white p-1">
+      ${[['line', 'ri-line-chart-line', 'Đường xu hướng'], ['combo', 'ri-funds-line', 'Kết hợp'], ['bar', 'ri-bar-chart-fill', 'Biểu đồ cột']].map(([m, ic, lb]) =>
+        `<button type="button" data-ov-mode="${m}" class="cursor-pointer rounded-md px-2.5 py-1.5 text-xs font-semibold transition-colors ${f.mode === m ? 'bg-primary-500 text-white shadow-sm' : 'text-foreground-600 hover:bg-background-100'}"><i class="${ic} mr-1"></i>${lb}</button>`
+      ).join('')}
+    </div>
+    <div class="inline-flex rounded-lg border border-background-200 bg-white p-1">
+      ${[['7d', '7 ngày'], ['30d', '30 ngày'], ['month', 'Tháng này']].map(([k, lb]) =>
+        `<button type="button" data-ov-range="${k}" class="cursor-pointer rounded-md px-2.5 py-1.5 text-xs font-semibold transition-colors ${f.range === k ? 'bg-primary-500 text-white shadow-sm' : 'text-foreground-600 hover:bg-background-100'}">${lb}</button>`
+      ).join('')}
+    </div>
+    <button type="button" id="ov-refresh" class="${BTN_OUT} !px-3 !py-1.5 text-xs font-semibold" title="Làm mới dữ liệu"><i class="ri-refresh-line"></i></button>`;
+
+  const fbRev = p.footballRevenue || 0;
+  const bmRev = p.badmintonRevenue || 0;
+  const sumSportRev = Math.max(1, fbRev + bmRev);
+  const fbPct = Math.round((fbRev / sumSportRev) * 100);
+  const bmPct = Math.max(0, 100 - fbPct);
+  const avgPerOrder = (p.completed || 0) > 0 ? Math.round((p.revenue || 0) / p.completed) : 0;
+  const maxRev = Math.max(300000, ...days.map((x) => Math.max(x.footballRevenue || 0, x.badmintonRevenue || 0)));
   const lvl = { info: 'bg-secondary-500', success: 'bg-primary-500', warning: 'bg-accent-400', danger: 'bg-accent-600' };
+  const issueCount = (t.openReports || 0) + (t.pendingReviews || 0);
+
   main().innerHTML = `
-  <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
-    ${statCard('ri-group-line', 'Tài khoản', t.users, `${t.suspended} đang bị khóa`)}
-    ${statCard('ri-football-line', 'Sân trên hệ thống', t.courts, `${t.activeCourts} đang hoạt động`, 'secondary')}
-    ${statCard('ri-calendar-check-line', 'Tổng đơn', t.bookings, `${d.statuses.pending} chờ xác nhận`, 'accent')}
-    ${statCard('ri-money-dollar-circle-line', 'Doanh thu tháng này', money(t.monthRevenue), 'Đơn đã xác nhận & hoàn thành', 'neutral')}
+  <div class="grid grid-cols-2 gap-4 lg:grid-cols-4">
+    <a href="?tab=payments" class="${CARD} p-4 transition-all hover:-translate-y-0.5 hover:border-primary-300">
+      <div class="flex items-center justify-between text-xs text-foreground-500">
+        <span>Doanh thu ${rangeLabel}</span>
+        <i class="ri-money-dollar-circle-line text-base text-primary-600"></i>
+      </div>
+      <p class="mt-2 font-heading text-2xl font-extrabold text-foreground-950">${money(p.revenue || 0)}</p>
+      <div class="mt-1.5 flex items-center justify-between gap-2 text-xs text-foreground-500">
+        <span>Tháng: ${shortMoney(t.monthRevenue)}</span>${growthBadge(p.revenue || 0, pp.revenue || 0)}
+      </div>
+    </a>
+
+    <a href="?tab=bookings" class="${CARD} p-4 transition-all hover:-translate-y-0.5 hover:border-primary-300">
+      <div class="flex items-center justify-between text-xs text-foreground-500">
+        <span>Tổng đơn hợp lệ</span>
+        <i class="ri-calendar-check-line text-base text-primary-600"></i>
+      </div>
+      <p class="mt-2 font-heading text-2xl font-extrabold text-foreground-950">${p.completed || 0} đơn</p>
+      <div class="mt-1.5 flex items-center justify-between gap-2 text-xs text-foreground-500">
+        <span>${d.statuses.pending || 0} chờ duyệt · Tổng ${p.bookings || 0}</span>${growthBadge(p.bookings || 0, pp.bookings || 0)}
+      </div>
+    </a>
+
+    <div class="${CARD} p-4">
+      <div class="flex items-center justify-between text-xs text-foreground-500">
+        <span>Trung bình / đơn</span>
+        <i class="ri-scales-3-line text-base text-primary-600"></i>
+      </div>
+      <p class="mt-2 font-heading text-2xl font-extrabold text-foreground-950">${money(avgPerOrder)}</p>
+      <p class="mt-1.5 text-xs text-foreground-500">Hoàn thành ${t.completionRate ?? 0}% · ${t.avgRating || '—'}★</p>
+    </div>
+
+    <a href="?tab=courts" class="${CARD} p-4 transition-all hover:-translate-y-0.5 hover:border-primary-300">
+      <div class="flex items-center justify-between text-xs text-foreground-500">
+        <span>Bóng đá / Cầu lông</span>
+        <i class="ri-football-line text-base text-accent-500"></i>
+      </div>
+      <p class="mt-2 font-heading text-2xl font-extrabold text-foreground-950">${fbPct}% / ${bmPct}%</p>
+      <p class="mt-1.5 truncate text-xs text-foreground-500">${shortMoney(fbRev)} · ${shortMoney(bmRev)} (${t.activeCourts}/${t.courts} sân)</p>
+    </a>
   </div>
-  ${t.openReports || t.pendingReviews ? `<a href="?tab=moderation" class="mt-4 flex items-center gap-2 rounded-lg border border-accent-300 bg-accent-50 px-4 py-3 text-sm text-accent-800"><i class="ri-alarm-warning-line"></i>Có <b>${t.openReports}</b> báo cáo vi phạm chưa xử lý và <b>${t.pendingReviews}</b> đánh giá chờ duyệt.<span class="ml-auto font-semibold">Xử lý ngay →</span></a>` : ''}
-  ${t.pendingOwnerRequests ? `<a href="?tab=accounts" class="mt-3 flex items-center gap-2 rounded-lg border border-accent-300 bg-accent-50 px-4 py-3 text-sm text-accent-800"><i class="ri-store-2-line"></i>Có <b>${t.pendingOwnerRequests}</b> yêu cầu đăng ký chủ sân đang chờ duyệt.<span class="ml-auto font-semibold">Xem ngay →</span></a>` : ''}
-  <div class="mt-5 grid grid-cols-1 gap-5 lg:grid-cols-[1.5fr_1fr]">
-    <section class="${CARD}">${sectionTitle('Doanh thu 7 ngày gần nhất')}
-      <div class="p-4"><div class="flex h-48 items-end gap-3">${d.days.map((x) => `<div class="flex h-full flex-1 flex-col items-center justify-end gap-1" title="${money(x.revenue)} · ${x.count} đơn"><span class="text-[10px] font-semibold text-foreground-600">${x.revenue ? Math.round(x.revenue / 1000) + 'k' : ''}</span><div class="w-full rounded-t ${x.date === TODAY ? 'bg-accent-500' : 'bg-primary-500'}" style="height:${Math.max(x.revenue ? 3 : 0, (x.revenue / max) * 85)}%"></div></div>`).join('')}</div>
-      <div class="mt-2 flex gap-3 text-center text-[11px] text-foreground-500">${d.days.map((x) => `<span class="flex-1">${wd[new Date(`${x.date}T00:00:00`).getDay()]}<br>${x.date.slice(8)}/${x.date.slice(5, 7)}</span>`).join('')}</div></div></section>
-    <section class="${CARD}">${sectionTitle('Trạng thái đơn')}
-      <div class="p-4"><div class="flex h-3 overflow-hidden rounded-full">${Object.entries(d.statuses).map(([k, n]) => `<div class="${sColor[k]}" style="width:${(n / totalStatus) * 100}%"></div>`).join('')}</div>
-      <ul class="mt-4 space-y-2 text-sm">${Object.entries(d.statuses).map(([k, n]) => `<li class="flex items-center gap-2"><span class="h-2.5 w-2.5 rounded-full ${sColor[k]}"></span><span class="flex-1">${sLabel[k]}</span><b>${n}</b></li>`).join('')}</ul>
-      <p class="mt-5 text-xs font-bold uppercase tracking-wide text-foreground-500">Cơ cấu tài khoản</p>
-      <ul class="mt-2 space-y-2 text-sm">${Object.entries(ROLE).map(([k, l]) => `<li class="flex items-center justify-between"><span>${l}</span><b>${d.roles[k] || 0}</b></li>`).join('')}</ul></div></section>
+
+  <div class="mt-5 grid grid-cols-1 gap-5 lg:grid-cols-[1.6fr_1fr]">
+    <div class="rounded-2xl border border-background-200 bg-white p-5 md:p-6">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h3 class="font-heading text-base font-bold text-foreground-950">Biểu đồ doanh thu Bóng đá &amp; Cầu lông (${rangeLabel})</h3>
+          <p class="text-xs text-foreground-500">Tách riêng 2 bộ môn · Di chuột lên điểm dữ liệu hoặc cột để xem chi tiết</p>
+        </div>
+        <div class="flex items-center gap-4 text-[11px] font-semibold text-foreground-600">
+          <span class="inline-flex items-center gap-1.5"><span class="h-2.5 w-2.5 rounded-full" style="background:#0B9664"></span>Bóng đá</span>
+          <span class="inline-flex items-center gap-1.5"><span class="h-2.5 w-2.5 rounded-full" style="background:#FF7A41"></span>Cầu lông</span>
+        </div>
+      </div>
+
+      <div class="relative mt-5">
+        <div id="ov-tooltip" class="pointer-events-none absolute right-2 top-0 z-20 hidden rounded-lg border border-primary-300 bg-white/95 px-3 py-2 text-xs shadow-lg backdrop-blur-sm">
+          <p id="ov-tt-date" class="font-bold text-foreground-950"></p>
+          <p id="ov-tt-money" class="mt-0.5 font-extrabold text-primary-600"></p>
+          <p id="ov-tt-meta" class="text-[11px] text-foreground-500"></p>
+        </div>
+        <div class="w-full">${landingChartHtml(days, f.mode, maxRev)}</div>
+      </div>
+    </div>
+
+    <div class="flex flex-col gap-5">
+      <div class="rounded-2xl border border-background-200 bg-white p-5">
+        <h3 class="font-heading text-base font-bold text-foreground-950">Cơ cấu doanh thu theo bộ môn</h3>
+        <div class="mt-4 flex h-3.5 overflow-hidden rounded-full bg-background-200">
+          <div class="bg-primary-500 transition-all duration-500" style="width:${fbPct}%"></div>
+          <div class="bg-accent-500 transition-all duration-500" style="width:${bmPct}%"></div>
+        </div>
+        <div class="mt-4 space-y-2.5 text-xs">
+          <div class="flex items-center justify-between">
+            <span class="flex items-center gap-2 font-semibold text-foreground-800"><span class="h-2.5 w-2.5 rounded-full bg-primary-500"></span>Sân bóng đá (${p.footballCount || 0} đơn)</span>
+            <span class="font-bold text-primary-600">${money(fbRev)} (${fbPct}%)</span>
+          </div>
+          <div class="flex items-center justify-between">
+            <span class="flex items-center gap-2 font-semibold text-foreground-800"><span class="h-2.5 w-2.5 rounded-full bg-accent-500"></span>Sân cầu lông (${p.badmintonCount || 0} đơn)</span>
+            <span class="font-bold text-accent-600">${money(bmRev)} (${bmPct}%)</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="flex-1 rounded-2xl border border-background-200 bg-white p-5">
+        <div class="flex items-center justify-between">
+          <h3 class="font-heading text-base font-bold text-foreground-950">Top sân doanh thu cao nhất</h3>
+          <a href="?tab=reports" class="text-xs font-bold text-primary-600 hover:underline">Chi tiết →</a>
+        </div>
+        <div class="mt-3.5 space-y-2.5">
+          ${(d.topCourts || []).map((c, i) => `
+            <div class="flex items-center justify-between gap-2 rounded-lg bg-background-50 px-3 py-2 text-xs">
+              <div class="flex min-w-0 items-center gap-2.5">
+                <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] font-bold ${i === 0 ? 'bg-accent-500 text-white' : 'bg-background-200 text-foreground-700'}">${i + 1}</span>
+                <div class="min-w-0">
+                  <p class="truncate font-semibold text-foreground-900">${esc(c.name)}</p>
+                  <p class="text-[11px] text-foreground-500">${esc(c.area)} · ${c.count} đơn</p>
+                </div>
+              </div>
+              <span class="shrink-0 font-bold text-primary-700">${money(c.revenue)}</span>
+            </div>`).join('')}
+        </div>
+      </div>
+    </div>
   </div>
-  <div class="mt-5 grid grid-cols-1 gap-5 lg:grid-cols-2">
-    <section class="${CARD} overflow-hidden">${sectionTitle('Sân doanh thu cao nhất')}${table(['Sân', '>Đơn', '>Doanh thu'], d.topCourts.map((c, i) => `<tr>${td(`<span class="mr-2 inline-flex h-5 w-5 items-center justify-center rounded-full ${i === 0 ? 'bg-accent-500 text-white' : 'bg-background-200'} text-[10px] font-bold">${i + 1}</span>${esc(c.name)}<span class="ml-1 text-xs text-foreground-500">${esc(c.area)}</span>`)}${td(c.count, 'text-right')}${td(money(c.revenue), 'text-right font-semibold')}</tr>`).join(''), 420)}</section>
-    <section class="${CARD}">${sectionTitle('Thao tác quản trị gần đây', PAGE.access.allowed.includes('audit') ? '<a href="?tab=audit" class="text-xs font-semibold text-primary-700">Xem nhật ký</a>' : '')}
-      <ul class="divide-y divide-background-200">${d.recentAudit.map((a) => `<li class="flex items-start gap-3 px-4 py-3"><span class="mt-1.5 h-2 w-2 shrink-0 rounded-full ${lvl[a.level]}"></span><div class="min-w-0"><p class="text-sm"><b>${esc(a.actor)}</b> · ${esc(a.action)}</p><p class="truncate text-xs text-foreground-500">${esc(a.target)} · ${formatDateTime(a.createdAt)}</p></div></li>`).join('') || '<li class="px-4 py-5 text-sm text-foreground-500">Chưa có thao tác.</li>'}</ul></section>
+
+  <div class="mt-5 grid grid-cols-1 gap-5 lg:grid-cols-[380px_1fr]">
+    <div class="flex flex-col gap-3">
+      <a href="?tab=accounts" class="${CARD} flex items-center gap-3.5 p-4 transition-all hover:border-primary-300">
+        <span class="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-accent-50 text-accent-600"><i class="ri-store-2-line text-xl"></i></span>
+        <div class="min-w-0 flex-1">
+          <p class="text-xs font-medium text-foreground-500">Chủ sân chờ duyệt · Tài khoản (${t.users})</p>
+          <p class="font-heading text-base font-bold text-foreground-950">${t.pendingOwnerRequests || 0} yêu cầu mới</p>
+        </div>
+        <i class="ri-arrow-right-s-line text-foreground-400"></i>
+      </a>
+      <a href="?tab=moderation" class="${CARD} flex items-center gap-3.5 p-4 transition-all hover:border-accent-300">
+        <span class="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-accent-50 text-accent-600"><i class="ri-alarm-warning-line text-xl"></i></span>
+        <div class="min-w-0 flex-1">
+          <p class="text-xs font-medium text-foreground-500">Báo cáo &amp; đánh giá chờ duyệt</p>
+          <p class="font-heading text-base font-bold text-foreground-950">${issueCount} mục (${t.openReports || 0} khiếu nại · ${t.pendingReviews || 0} đánh giá)</p>
+        </div>
+        <i class="ri-arrow-right-s-line text-foreground-400"></i>
+      </a>
+      <section class="${CARD} flex-1">
+        ${sectionTitle('Thao tác quản trị gần đây', PAGE.access.allowed.includes('settings') ? '<a href="?tab=settings&sub=audit" class="text-xs font-semibold text-primary-700 hover:underline">Xem nhật ký</a>' : '')}
+        <ul class="divide-y divide-background-200">${(d.recentAudit || []).slice(0, 4).map((a) => `<li class="flex items-start gap-2.5 px-4 py-2.5"><span class="mt-1.5 h-2 w-2 shrink-0 rounded-full ${lvl[a.level] || 'bg-secondary-500'}"></span><div class="min-w-0"><p class="truncate text-xs"><b>${esc(a.actor)}</b> · ${esc(a.action)}</p><p class="truncate text-[11px] text-foreground-500">${esc(a.target)}</p></div></li>`).join('')}</ul>
+      </section>
+    </div>
+
+    <section class="${CARD} overflow-hidden flex flex-col">
+      ${sectionTitle('Đơn đặt sân & Giao dịch gần đây', '<a href="?tab=bookings" class="text-xs font-semibold text-primary-700 hover:underline">Xem tất cả →</a>')}
+      ${(d.recentBookings || []).length ? table(['Mã đơn', 'Khách hàng · Sân', 'Trạng thái', 'Ngày chơi', '>Tổng tiền'], (d.recentBookings || []).map((b) => `
+        <tr class="hover:bg-background-50/80">
+          ${td(`<button type="button" data-ov-booking="${esc(b.id)}" class="cursor-pointer font-mono text-xs font-bold text-primary-700 hover:underline">${esc(b.code)}</button>`)}
+          ${td(`<p class="font-medium text-foreground-900">${esc(b.customerName)}</p><p class="text-xs text-foreground-500">${esc(b.courtName)}</p>`)}
+          ${td(statusBadge(b.status))}
+          ${td(`<span class="text-xs whitespace-nowrap">${dateText(b.date)}<br><span class="text-foreground-400">${slotText(b)}</span></span>`)}
+          ${td(`<b class="text-foreground-950">${money(b.totalPrice)}</b>`, 'text-right')}
+        </tr>`).join(''), 560) : '<p class="p-6 text-center text-sm text-foreground-500">Chưa có đơn đặt sân nào.</p>'}
+    </section>
   </div>`;
+
+  const root = main();
+  const tt = root.querySelector('#ov-tooltip');
+  const ttDate = root.querySelector('#ov-tt-date');
+  const ttMoney = root.querySelector('#ov-tt-money');
+  const ttMeta = root.querySelector('#ov-tt-meta');
+  root.querySelectorAll('[data-ov-idx]').forEach((el) => {
+    const item = days[Number(el.dataset.ovIdx)];
+    if (!item || !tt) return;
+    el.addEventListener('mouseenter', () => {
+      ttDate.textContent = dateText(item.date);
+      ttMoney.textContent = `Bóng đá: ${money(item.footballRevenue || 0)} (${item.footballCount || 0} đơn)`;
+      ttMeta.textContent = `Cầu lông: ${money(item.badmintonRevenue || 0)} (${item.badmintonCount || 0} đơn) · Tổng: ${money(item.revenue || 0)}`;
+      tt.classList.remove('hidden');
+    });
+    el.addEventListener('mouseleave', () => tt.classList.add('hidden'));
+  });
+
+  actions().querySelectorAll('[data-ov-mode]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const m = btn.dataset.ovMode;
+      if (m && m !== f.mode) { f.mode = m; render(); }
+    });
+  });
+  actions().querySelectorAll('[data-ov-range]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const r = btn.dataset.ovRange;
+      if (r && r !== f.range) { f.range = r; render(); }
+    });
+  });
+  actions().querySelector('#ov-refresh')?.addEventListener('click', () => {
+    delete C[cacheKey];
+    render();
+  });
+  root.querySelectorAll('[data-ov-booking]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const b = (d.recentBookings || []).find((x) => x.id === btn.dataset.ovBooking);
+      if (b) bookingDetail(b);
+    });
+  });
 }
 
 // =====================================================================
 // TÀI KHOẢN & PHÂN QUYỀN
 // =====================================================================
 function accountForm(d, user = null, defaultRole = 'customer') {
-  const u = user || { id: 0, fullName: '', email: '', phone: '', address: '', role: defaultRole, businessName: '', status: 'active', adminRole: '' };
-  const isEdit = Boolean(u.id);
+              const u = user || { id: 0, fullName: '', email: '', phone: '', address: '', role: defaultRole, businessName: '', status: 'active', adminRole: '' };
+              const isEdit = Boolean(u.id);
 
-  const m = modal(
-    isEdit ? `<span class="flex items-center gap-2"><i class="ri-user-settings-line text-lg text-primary-600"></i> Sửa tài khoản: <b>${esc(u.fullName || u.email)}</b></span>` : '<span class="flex items-center gap-2"><i class="ri-user-add-line text-lg text-primary-600"></i> Thêm tài khoản mới</span>',
-    `<form class="space-y-3.5" id="form-account">
+              const m = modal(
+                isEdit ? `<span class="flex items-center gap-2"><i class="ri-user-settings-line text-lg text-primary-600"></i> Sửa tài khoản: <b>${esc(u.fullName || u.email)}</b></span>` : '<span class="flex items-center gap-2"><i class="ri-user-add-line text-lg text-primary-600"></i> Thêm tài khoản mới</span>',
+                `<form class="space-y-3.5" id="form-account">
        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
          <div>
            <label class="${LABEL}">Họ và tên <span class="text-accent-600">*</span></label>
@@ -253,105 +566,105 @@ function accountForm(d, user = null, defaultRole = 'customer') {
          <input name="address" value="${esc(u.address)}" class="${INPUT}" placeholder="Số nhà, đường, phường, TP. Buôn Ma Thuột">
        </div>
      </form>`,
-    `<button type="button" data-close class="${BTN_OUT}">Hủy</button>
+                `<button type="button" data-close class="${BTN_OUT}">Hủy</button>
      <button type="button" data-ok class="${BTN_SM_PRI} !px-4 !py-2"><i class="ri-save-line"></i> ${isEdit ? 'Lưu thay đổi' : 'Tạo tài khoản'}</button>`,
-    'max-w-xl'
-  );
+                'max-w-xl'
+              );
 
-  const form = m.el.querySelector('#form-account');
-  const roleSelect = m.el.querySelector('#ac-form-role');
-  const bizWrap = m.el.querySelector('#ac-form-business-wrap');
-  const aroleWrap = m.el.querySelector('#ac-form-arole-wrap');
+              const form = m.el.querySelector('#form-account');
+              const roleSelect = m.el.querySelector('#ac-form-role');
+              const bizWrap = m.el.querySelector('#ac-form-business-wrap');
+              const aroleWrap = m.el.querySelector('#ac-form-arole-wrap');
 
-  roleSelect.addEventListener('change', () => {
-    bizWrap.classList.toggle('hidden', roleSelect.value !== 'owner');
-    aroleWrap.classList.toggle('hidden', roleSelect.value !== 'admin');
-  });
+              roleSelect.addEventListener('change', () => {
+                bizWrap.classList.toggle('hidden', roleSelect.value !== 'owner');
+                aroleWrap.classList.toggle('hidden', roleSelect.value !== 'admin');
+              });
 
-  m.el.querySelector('[data-ok]').addEventListener('click', async (e) => {
-    const fn = form.fullName.value.trim();
-    const em = form.email.value.trim();
-    const pw = form.password.value;
-    if (fn.length < 2) return toast('Vui lòng nhập họ và tên đầy đủ.', 'error');
-    if (!em.includes('@')) return toast('Vui lòng nhập email hợp lệ.', 'error');
-    if (!isEdit && pw.length < 6) return toast('Mật khẩu tạo mới cần ít nhất 6 ký tự.', 'error');
-    if (isEdit && pw && pw.length < 6) return toast('Mật khẩu mới cần ít nhất 6 ký tự.', 'error');
+              m.el.querySelector('[data-ok]').addEventListener('click', async (e) => {
+                const fn = form.fullName.value.trim();
+                const em = form.email.value.trim();
+                const pw = form.password.value;
+                if (fn.length < 2) return toast('Vui lòng nhập họ và tên đầy đủ.', 'error');
+                if (!em.includes('@')) return toast('Vui lòng nhập email hợp lệ.', 'error');
+                if (!isEdit && pw.length < 6) return toast('Mật khẩu tạo mới cần ít nhất 6 ký tự.', 'error');
+                if (isEdit && pw && pw.length < 6) return toast('Mật khẩu mới cần ít nhất 6 ký tự.', 'error');
 
-    setBusy(e.currentTarget, true, 'Đang lưu...');
-    const payload = {
-      id: u.id,
-      fullName: fn,
-      email: em,
-      phone: form.phone.value.trim(),
-      password: pw,
-      role: form.role.value,
-      status: form.status.value,
-      businessName: form.businessName ? form.businessName.value.trim() : '',
-      adminRole: form.adminRole ? form.adminRole.value : '',
-      address: form.address.value.trim(),
-    };
+                setBusy(e.currentTarget, true, 'Đang lưu...');
+                const payload = {
+                  id: u.id,
+                  fullName: fn,
+                  email: em,
+                  phone: form.phone.value.trim(),
+                  password: pw,
+                  role: form.role.value,
+                  status: form.status.value,
+                  businessName: form.businessName ? form.businessName.value.trim() : '',
+                  adminRole: form.adminRole ? form.adminRole.value : '',
+                  address: form.address.value.trim(),
+                };
 
-    delete C.owners;
-    delete C.accounts;
-    const ok = await run(
-      () => api('admin', 'account_save', payload),
-      isEdit ? 'Đã cập nhật thông tin tài khoản.' : 'Đã tạo tài khoản mới thành công.',
-      PAGE.tab === 'owners' ? 'owners' : 'accounts'
-    );
-    if (ok) m.close();
-    else setBusy(e.currentTarget, false);
-  });
-}
+                delete C.owners;
+                delete C.accounts;
+                const ok = await run(
+                  () => api('admin', 'account_save', payload),
+                  isEdit ? 'Đã cập nhật thông tin tài khoản.' : 'Đã tạo tài khoản mới thành công.',
+                  PAGE.tab === 'owners' ? 'owners' : 'accounts'
+                );
+                if (ok) m.close();
+                else setBusy(e.currentTarget, false);
+              });
+            }
 
 function roleForm(d, role = null) {
-  const r = role || { key: '', name: '', description: '', permissions: ['overview'] };
-  const m = modal(
-    role ? `Sửa bộ quyền: ${esc(r.name)}` : 'Tạo bộ quyền mới',
-    `<form class="space-y-3"><div><label class="${LABEL}">Tên bộ quyền</label><input name="name" value="${esc(r.name)}" class="${INPUT}" placeholder="Biên tập viên nội dung"></div>
+              const r = role || { key: '', name: '', description: '', permissions: ['overview'] };
+              const m = modal(
+                role ? `Sửa bộ quyền: ${esc(r.name)}` : 'Tạo bộ quyền mới',
+                `<form class="space-y-3"><div><label class="${LABEL}">Tên bộ quyền</label><input name="name" value="${esc(r.name)}" class="${INPUT}" placeholder="Biên tập viên nội dung"></div>
      <div><label class="${LABEL}">Mô tả</label><input name="description" value="${esc(r.description)}" class="${INPUT}"></div>
      <div><p class="${LABEL}">Mục được phép truy cập</p><div class="grid grid-cols-1 gap-2 sm:grid-cols-2">${d.modules.map((mo) => `<label class="flex cursor-pointer items-start gap-2 rounded-md border border-background-200 p-2.5 text-sm hover:border-primary-300"><input type="checkbox" name="perm" value="${mo.key}" ${r.permissions.includes(mo.key) || r.key === 'super_admin' ? 'checked' : ''} ${r.key === 'super_admin' ? 'disabled' : ''} class="mt-0.5 accent-primary-500"><span><b class="flex items-center gap-1"><i class="${mo.icon}"></i>${mo.label}${mo.danger ? ' <span class="text-[10px] text-accent-700">nhạy cảm</span>' : ''}</b><span class="text-xs text-foreground-500">${mo.description}</span></span></label>`).join('')}</div></div></form>`,
-    `<button type="button" data-close class="${BTN_OUT}">Hủy</button><button type="button" data-ok class="${BTN}">Lưu bộ quyền</button>`,
-    'max-w-2xl',
-  );
-  m.el.querySelector('[data-ok]').addEventListener('click', async (e) => {
-    const f = m.el.querySelector('form');
-    setBusy(e.currentTarget, true, 'Đang lưu...');
-    if (await run(() => api('admin', 'role_save', { key: r.key, name: f.name.value, description: f.description.value, permissions: [...f.querySelectorAll('[name=perm]:checked')].map((i) => i.value) }), 'Đã lưu bộ quyền.', 'accounts')) m.close();
-    else setBusy(e.currentTarget, false);
-  });
-}
+                `<button type="button" data-close class="${BTN_OUT}">Hủy</button><button type="button" data-ok class="${BTN}">Lưu bộ quyền</button>`,
+                'max-w-2xl',
+              );
+              m.el.querySelector('[data-ok]').addEventListener('click', async (e) => {
+                const f = m.el.querySelector('form');
+                setBusy(e.currentTarget, true, 'Đang lưu...');
+                if (await run(() => api('admin', 'role_save', { key: r.key, name: f.name.value, description: f.description.value, permissions: [...f.querySelectorAll('[name=perm]:checked')].map((i) => i.value) }), 'Đã lưu bộ quyền.', 'accounts')) m.close();
+                else setBusy(e.currentTarget, false);
+              });
+            }
 
 async function triggerImpersonate(targetId) {
-  const d = await get('accounts', 'accounts');
-  const u = d.users.find((x) => x.id === Number(targetId));
-  if (!u) return;
-  const ok = await confirmBox({
-    title: 'Khởi tạo phiên Ghost Login?',
-    icon: 'ri-spy-line',
-    message: `Bạn sắp đăng nhập danh nghĩa tài khoản: <b>${esc(u.fullName || u.email)}</b> (${ROLE[u.role]}).<br><br><span class="text-xs text-foreground-500 leading-relaxed">Bạn sẽ trải nghiệm đúng góc nhìn và dữ liệu của người dùng này để kiểm tra hoặc hỗ trợ kỹ thuật. Mọi thao tác trong phiên đều được ghi vào nhật ký kiểm toán.</span>`,
-    confirmText: 'Bắt đầu Giả lập'
-  });
-  if (!ok) return;
+              const d = await get('accounts', 'accounts');
+              const u = d.users.find((x) => x.id === Number(targetId));
+              if (!u) return;
+              const ok = await confirmBox({
+                title: 'Khởi tạo phiên Ghost Login?',
+                icon: 'ri-spy-line',
+                message: `Bạn sắp đăng nhập danh nghĩa tài khoản: <b>${esc(u.fullName || u.email)}</b> (${ROLE[u.role]}).<br><br><span class="text-xs text-foreground-500 leading-relaxed">Bạn sẽ trải nghiệm đúng góc nhìn và dữ liệu của người dùng này để kiểm tra hoặc hỗ trợ kỹ thuật. Mọi thao tác trong phiên đều được ghi vào nhật ký kiểm toán.</span>`,
+                confirmText: 'Bắt đầu Giả lập'
+              });
+              if (!ok) return;
 
-  const res = await run(
-    () => api('admin', 'impersonate', { id: targetId }),
-    'Đang khởi tạo phiên Ghost Login...',
-    null
-  );
-  if (res && res.redirect) {
-    window.location.href = res.redirect;
-  }
-}
+              const res = await run(
+                () => api('admin', 'impersonate', { id: targetId }),
+                'Đang khởi tạo phiên Ghost Login...',
+                null
+              );
+              if (res && res.redirect) {
+                window.location.href = res.redirect;
+              }
+            }
 
 async function showAccountDetailModal(userId) {
-  try {
-    const data = await api('admin', 'account_detail', { id: Number(userId) });
-    const u = data.user;
-    const isOwner = u.role === 'owner';
-    const isSuspended = u.status === 'suspended';
+              try {
+                const data = await api('admin', 'account_detail', { id: Number(userId) });
+                const u = data.user;
+                const isOwner = u.role === 'owner';
+                const isSuspended = u.status === 'suspended';
 
-    const m = modal(
-      `<div class="flex items-center gap-3">
+                const m = modal(
+                  `<div class="flex items-center gap-3">
          <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-secondary-700 text-sm font-bold text-white shadow-sm">
            ${esc((u.fullName || u.email).slice(0, 2).toUpperCase())}
          </span>
@@ -360,7 +673,7 @@ async function showAccountDetailModal(userId) {
            <p class="truncate text-xs text-foreground-500">${esc(u.email)}</p>
          </div>
        </div>`,
-      `<div class="space-y-4 max-h-[75vh] overflow-y-auto pr-1">
+                  `<div class="space-y-4 max-h-[75vh] overflow-y-auto pr-1">
          <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
            <div class="rounded-lg border border-background-200 bg-background-50 p-3 text-center">
              <p class="text-[11px] font-bold uppercase tracking-wider text-foreground-500">Vai trò</p>
@@ -445,32 +758,32 @@ async function showAccountDetailModal(userId) {
            ` : '<p class="text-xs text-foreground-400 italic">Chưa có thao tác kiểm toán nào.</p>'}
          </div>
        </div>`,
-      `<button type="button" data-close class="${BTN_OUT}">Đóng</button>
+                  `<button type="button" data-close class="${BTN_OUT}">Đóng</button>
        ${u.id !== PAGE.data?.me ? `
          <button type="button" data-modal-impersonate="${u.id}" class="${BTN_SM_PRI} !bg-secondary-700 hover:!bg-secondary-800 !px-3 !py-2 text-xs">
            <i class="ri-spy-line"></i> Ghost Login vào tài khoản này
          </button>
        ` : ''}`,
-      'max-w-2xl'
-    );
+                  'max-w-2xl'
+                );
 
-    m.el.querySelector('[data-modal-impersonate]')?.addEventListener('click', async () => {
-      m.close();
-      await triggerImpersonate(u.id);
-    });
-  } catch (err) {
-    toast(err.message, 'error');
-  }
-}
+                m.el.querySelector('[data-modal-impersonate]')?.addEventListener('click', async () => {
+                  m.close();
+                  await triggerImpersonate(u.id);
+                });
+              } catch (err) {
+                toast(err.message, 'error');
+              }
+            }
 
 /** Khối "Yêu cầu đăng ký chủ sân" ở đầu mục Tài khoản */
 function ownerRequestsBlock(reqs, showAll) {
-  const RS = { pending: ['Chờ duyệt', 'bg-accent-100 text-accent-800'], approved: ['Đã duyệt', 'bg-primary-50 text-primary-700'], rejected: ['Từ chối', 'bg-background-200 text-foreground-700'] };
-  const pending = reqs.filter((r) => r.status === 'pending');
-  const list = showAll ? reqs : pending;
-  return `<section class="${CARD} mb-5 ${pending.length ? 'border-accent-300' : ''}">
+              const RS = { pending: ['Chờ duyệt', 'bg-accent-100 text-accent-800'], approved: ['Đã duyệt', 'bg-primary-50 text-primary-700'], rejected: ['Từ chối', 'bg-background-200 text-foreground-700'] };
+              const pending = reqs.filter((r) => r.status === 'pending');
+              const list = showAll ? reqs : pending;
+              return `<section class="${CARD} mb-5 ${pending.length ? 'border-accent-300' : ''}">
     ${sectionTitle(`<i class="ri-store-2-line text-accent-600"></i> Yêu cầu đăng ký chủ sân ${pending.length ? `<span class="ml-1 rounded-full bg-accent-500 px-2 py-0.5 text-[11px] text-white">${pending.length} chờ duyệt</span>` : ''}`,
-    reqs.length > pending.length ? `<button type="button" data-or-all class="text-xs font-semibold text-primary-700">${showAll ? 'Chỉ xem chờ duyệt' : `Xem cả đã xử lý (${reqs.length - pending.length})`}</button>` : '')}
+                reqs.length > pending.length ? `<button type="button" data-or-all class="text-xs font-semibold text-primary-700">${showAll ? 'Chỉ xem chờ duyệt' : `Xem cả đã xử lý (${reqs.length - pending.length})`}</button>` : '')}
     ${list.length ? `<div class="divide-y divide-background-200">${list.map((r) => `<div class="flex flex-col gap-3 px-4 py-4 md:flex-row md:items-start md:justify-between">
       <div class="min-w-0">
         <p class="flex flex-wrap items-center gap-2 font-semibold text-foreground-950">${esc(r.businessName)} <span class="rounded-full px-2 py-0.5 text-[11px] font-semibold ${RS[r.status][1]}">${RS[r.status][0]}</span></p>
@@ -482,14 +795,14 @@ function ownerRequestsBlock(reqs, showAll) {
             <p class="text-xs font-semibold text-foreground-700 flex items-center gap-1 mb-1.5"><i class="ri-image-line text-primary-600"></i> Ảnh bao quát sân (${r.images.length} ảnh):</p>
             <div class="flex flex-wrap gap-2">
               ${r.images.map((img) => {
-                const src = img.startsWith('http') ? img : url(img);
-                return `
+                  const src = img.startsWith('http') ? img : url(img);
+                  return `
                   <a href="${esc(src)}" target="_blank" rel="noopener" class="group relative block h-14 w-20 overflow-hidden rounded-md border border-background-200 bg-background-100 shadow-sm transition-transform hover:scale-105" title="Bấm xem ảnh gốc">
                     <img src="${esc(src)}" alt="Ảnh sân" class="h-full w-full object-cover">
                     <span class="absolute inset-0 bg-black/30 opacity-0 group-hover:opacity-100 flex items-center justify-center text-white text-xs transition-opacity"><i class="ri-zoom-in-line"></i></span>
                   </a>
                 `;
-              }).join('')}
+                }).join('')}
             </div>
           </div>
         ` : ''}
@@ -499,26 +812,26 @@ function ownerRequestsBlock(reqs, showAll) {
       ${r.status === 'pending' ? `<div class="flex shrink-0 gap-1.5"><button type="button" data-or-reject="${r.id}" class="${BTN_SM}"><i class="ri-close-line"></i>Từ chối</button><button type="button" data-or-approve="${r.id}" class="${BTN_SM_PRI}"><i class="ri-check-line"></i>Duyệt làm chủ sân</button></div>` : ''}
     </div>`).join('')}</div>` : '<p class="px-4 py-5 text-sm text-foreground-500">Không có yêu cầu nào đang chờ duyệt.</p>'}
   </section>`;
-}
+            }
 
 async function renderAccounts() {
-  const d = await get('accounts', 'accounts');
-  const reqs = await get('ownerReq', 'owner_requests');
-  const f = filter('accounts', { role: 'all', status: 'all', q: '', page: 1 });
-  const q = f.q.toLowerCase();
-  const list = d.users.filter((u) => f.role === 'all' || u.role === f.role).filter((u) => f.status === 'all' || u.status === f.status).filter((u) => !q || `${u.fullName} ${u.email} ${u.phone} ${u.businessName}`.toLowerCase().includes(q));
-  const roleName = (k) => (d.roles.find((r) => r.key === k) || {}).name || 'Toàn quyền (mặc định)';
-  const isSuper = PAGE.access.roleKey === 'super_admin';
+              const d = await get('accounts', 'accounts');
+              const reqs = await get('ownerReq', 'owner_requests');
+              const f = filter('accounts', { role: 'all', status: 'all', q: '', page: 1 });
+              const q = f.q.toLowerCase();
+              const list = d.users.filter((u) => f.role === 'all' || u.role === f.role).filter((u) => f.status === 'all' || u.status === f.status).filter((u) => !q || `${u.fullName} ${u.email} ${u.phone} ${u.businessName}`.toLowerCase().includes(q));
+              const roleName = (k) => (d.roles.find((r) => r.key === k) || {}).name || 'Toàn quyền (mặc định)';
+              const isSuper = PAGE.access.roleKey === 'super_admin';
 
-  const pageSize = 10;
-  const total = list.length;
-  const totalPages = Math.max(1, Math.ceil(total / pageSize));
-  f.page = Math.min(Math.max(1, f.page || 1), totalPages);
-  const pagedList = list.slice((f.page - 1) * pageSize, f.page * pageSize);
-  const fromIdx = total > 0 ? (f.page - 1) * pageSize + 1 : 0;
-  const toIdx = Math.min(f.page * pageSize, total);
+              const pageSize = 10;
+              const total = list.length;
+              const totalPages = Math.max(1, Math.ceil(total / pageSize));
+              f.page = Math.min(Math.max(1, f.page || 1), totalPages);
+              const pagedList = list.slice((f.page - 1) * pageSize, f.page * pageSize);
+              const fromIdx = total > 0 ? (f.page - 1) * pageSize + 1 : 0;
+              const toIdx = Math.min(f.page * pageSize, total);
 
-  actions().innerHTML = `
+              actions().innerHTML = `
     <button type="button" id="ac-new" class="${BTN_SM_PRI} !px-3.5 !py-2 text-xs font-semibold">
       <i class="ri-user-add-line text-sm"></i> Thêm tài khoản
     </button>
@@ -526,10 +839,10 @@ async function renderAccounts() {
       <i class="ri-file-excel-2-line text-sm"></i> Xuất danh sách
     </button>
   `;
-  actions().querySelector('#ac-new').onclick = () => accountForm(d);
-  actions().querySelector('#ac-csv').onclick = () => downloadCsv([['Họ tên', 'Email', 'Điện thoại', 'Vai trò', 'Trạng thái', 'Ngày tạo'], ...list.map((u) => [u.fullName, u.email, u.phone, ROLE[u.role], u.status === 'active' ? 'Hoạt động' : 'Tạm khóa', (u.createdAt || '').slice(0, 10)])], `tai-khoan-${TODAY}.csv`);
+              actions().querySelector('#ac-new').onclick = () => accountForm(d);
+              actions().querySelector('#ac-csv').onclick = () => downloadCsv([['Họ tên', 'Email', 'Điện thoại', 'Vai trò', 'Trạng thái', 'Ngày tạo'], ...list.map((u) => [u.fullName, u.email, u.phone, ROLE[u.role], u.status === 'active' ? 'Hoạt động' : 'Tạm khóa', (u.createdAt || '').slice(0, 10)])], `tai-khoan-${TODAY}.csv`);
 
-  main().innerHTML = `
+              main().innerHTML = `
   ${ownerRequestsBlock(reqs, f.orAll)}
   <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
     ${statCard('ri-user-line', 'Khách hàng', d.users.filter((u) => u.role === 'customer').length)}
@@ -540,8 +853,8 @@ async function renderAccounts() {
   <div class="mt-5 mb-3 flex flex-wrap gap-2">${[['all', 'Tất cả'], ...Object.entries(ROLE)].map(([k, l]) => `<button type="button" data-role-f="${k}" class="${chip(f.role === k)}">${l}</button>`).join('')}<span class="mx-1 w-px bg-background-300"></span>${[['all', 'Mọi trạng thái'], ['active', 'Hoạt động'], ['suspended', 'Tạm khóa']].map(([k, l]) => `<button type="button" data-status-f="${k}" class="${chip(f.status === k)}">${l}</button>`).join('')}</div>
   <div class="mb-4">${search('ac-q', f.q, 'Tìm theo tên, email, số điện thoại, tên cơ sở...')}</div>
   <div class="${CARD} overflow-hidden">${list.length ? table(['Tài khoản', 'Vai trò', 'Bộ quyền quản trị', 'Hoạt động', 'Trạng thái', '>Thao tác'], pagedList.map((u) => {
-    const me = u.id === d.me;
-    return `<tr class="${u.status === 'suspended' ? 'bg-accent-50/40' : ''}">
+                const me = u.id === d.me;
+                return `<tr class="${u.status === 'suspended' ? 'bg-accent-50/40' : ''}">
       ${td(`<p class="font-semibold">${esc(u.fullName || '—')} ${me ? '<span class="rounded bg-primary-50 px-1.5 text-[10px] text-primary-700">Bạn</span>' : ''}</p><p class="text-xs text-foreground-500">${esc(u.email)}${u.phone ? ' · ' + esc(u.phone) : ''}</p>${u.businessName && u.role === 'owner' ? `<p class="text-xs text-secondary-700">${esc(u.businessName)}</p>` : ''}`)}
       ${td(`<select data-role="${u.id}" ${me ? 'disabled' : ''} class="rounded-md border border-background-300 bg-white px-2 py-1.5 text-xs font-semibold">${Object.entries(ROLE).map(([k, l]) => `<option value="${k}" ${u.role === k ? 'selected' : ''}>${l}</option>`).join('')}</select>`)}
       ${td(u.role === 'admin' ? `<select data-arole="${u.id}" class="max-w-[180px] rounded-md border border-background-300 bg-white px-2 py-1.5 text-xs">${`<option value="">Toàn quyền (mặc định)</option>`}${d.roles.map((r) => `<option value="${r.key}" ${u.adminRole === r.key ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}</select>` : '<span class="text-xs text-foreground-400">—</span>')}
@@ -573,7 +886,7 @@ async function renderAccounts() {
         ` : ''}
       </div>`)}
     </tr>`;
-  }).join(''), 1020) : `<div class="p-4">${emptyState('ri-user-search-line', 'Không tìm thấy tài khoản')}</div>`}
+              }).join(''), 1020) : `<div class="p-4">${emptyState('ri-user-search-line', 'Không tìm thấy tài khoản')}</div>`}
   ${list.length ? `
     <div class="flex flex-col sm:flex-row items-center justify-between gap-3 border-t border-background-200 px-4 py-3 bg-white">
       <p class="text-xs text-foreground-500">Hiển thị <span class="font-semibold text-foreground-800">${fromIdx} - ${toIdx}</span> trên tổng số <span class="font-semibold text-foreground-800">${total}</span> tài khoản</p>
@@ -594,98 +907,98 @@ async function renderAccounts() {
       <div class="mt-2 flex flex-wrap gap-1">${(r.key === 'super_admin' ? d.modules.map((m) => m.key) : r.permissions).map((k) => `<span class="rounded bg-background-100 px-1.5 py-0.5 text-[11px]">${(d.modules.find((m) => m.key === k) || {}).label || k}</span>`).join('')}</div>
       ${isSuper ? `<div class="mt-3 flex gap-1.5"><button type="button" data-role-edit="${r.key}" class="${BTN_SM}"><i class="ri-edit-line"></i>Sửa</button>${r.key !== 'super_admin' ? `<button type="button" data-role-del="${r.key}" class="${BTN_SM_DANGER}"><i class="ri-delete-bin-line"></i>Xóa</button>` : ''}</div>` : ''}</div>`).join('')}</div></section>`;
 
-  const root = main();
-  const user = (id) => d.users.find((u) => u.id === Number(id));
-  on(root, 'click', '[data-detail]', (e, el) => showAccountDetailModal(el.dataset.detail));
-  on(root, 'click', '[data-edit]', (e, el) => accountForm(d, user(el.dataset.edit)));
-  on(root, 'click', '[data-impersonate]', (e, el) => triggerImpersonate(el.dataset.impersonate));
-  on(root, 'click', '[data-del]', async (e, el) => {
-    const targetId = Number(el.dataset.del);
-    const u = user(targetId);
-    if (!u) return;
-    const ok = await confirmBox({
-      title: 'Xóa vĩnh viễn tài khoản?',
-      icon: 'ri-delete-bin-line',
-      message: `Bạn có chắc chắn muốn xóa tài khoản <b>${esc(u.fullName || u.email)}</b> (#${u.id})?<br><br><span class="text-xs text-accent-700 font-semibold">Cảnh báo: Hành động này không thể hoàn tác! Tài khoản sẽ bị xóa hoàn toàn khỏi cơ sở dữ liệu.</span>`,
-      confirmText: 'Xóa tài khoản',
-      danger: true
-    });
-    if (!ok) return;
-    run(() => api('admin', 'account_delete', { id: targetId }), 'Đã xóa tài khoản vĩnh viễn.', 'accounts');
-  });
-  on(root, 'click', '[data-ac-page]', (e, el) => {
-    const p = Number(el.dataset.acPage);
-    if (p >= 1 && p <= totalPages && p !== f.page) {
-      f.page = p;
-      render();
-    }
-  });
-  on(root, 'click', '[data-role-f]', (e, el) => { f.role = el.dataset.roleF; f.page = 1; render(); });
-  on(root, 'click', '[data-or-all]', () => { f.orAll = !f.orAll; render(); });
-  const reviewReq = (id, decision, note) => { delete C.ownerReq; return run(api('admin', 'owner_request_review', { id, decision, note }), decision === 'approve' ? 'Đã duyệt — tài khoản đã được mở kênh chủ sân.' : 'Đã từ chối yêu cầu.', 'accounts'); };
-  on(root, 'click', '[data-or-approve]', async (e, el) => {
-    const r = reqs.find((x) => x.id === el.dataset.orApprove);
-    if (await confirmBox({ title: 'Duyệt làm chủ sân?', message: `Tài khoản <b>${esc(r.email)}</b> sẽ trở thành chủ sân của "<b>${esc(r.businessName)}</b>" và vào được kênh chủ sân.`, confirmText: 'Duyệt' })) reviewReq(r.id, 'approve', '');
-  });
-  on(root, 'click', '[data-or-reject]', async (e, el) => {
-    const note = await askNote('Từ chối đăng ký chủ sân', 'Lý do (người đăng ký sẽ thấy nội dung này)', { min: 5, confirm: 'Từ chối', danger: true });
-    if (note !== null) reviewReq(el.dataset.orReject, 'reject', note);
-  });
-  on(root, 'click', '[data-status-f]', (e, el) => { f.status = el.dataset.statusF; f.page = 1; render(); });
-  root.querySelector('#ac-q').addEventListener('change', (e) => { f.q = e.target.value; f.page = 1; render(); });
-  root.addEventListener('change', async (e) => {
-    const r = e.target.closest('[data-role]');
-    if (r) {
-      const u = user(r.dataset.role);
-      if (await confirmBox({ title: 'Đổi vai trò tài khoản?', message: `${esc(u.email)}: ${ROLE[u.role]} → <b>${ROLE[r.value]}</b>.`, confirmText: 'Đổi vai trò' })) {
-        run(() => api('admin', 'account_role', { id: u.id, role: r.value }), 'Đã đổi vai trò.', 'accounts');
-      } else {
-        r.value = u.role;
-      }
-    }
-    const a = e.target.closest('[data-arole]');
-    if (a) {
-      run(() => api('admin', 'assign_admin_role', { id: Number(a.dataset.arole), roleKey: a.value }), a.value ? `Đã gán bộ quyền "${roleName(a.value)}".` : 'Đã thu hồi bộ quyền.', 'accounts');
-    }
-  });
-  on(root, 'click', '[data-lock]', async (e, el) => {
-    const u = user(el.dataset.lock);
-    const reason = await askNote(`Tạm khóa ${esc(u.email)}`, 'Lý do khóa (ghi vào nhật ký)', { min: 5, confirm: 'Khóa tài khoản', danger: true });
-    if (reason !== null) {
-      run(() => api('admin', 'account_status', { id: u.id, status: 'suspended', reason }), 'Đã tạm khóa tài khoản.', 'accounts');
-    }
-  });
-  on(root, 'click', '[data-unlock]', (e, el) => {
-    run(() => api('admin', 'account_status', { id: Number(el.dataset.unlock), status: 'active' }), 'Đã mở khóa tài khoản.', 'accounts');
-  });
-  on(root, 'click', '[data-role-new]', () => roleForm(d));
-  on(root, 'click', '[data-role-edit]', (e, el) => roleForm(d, d.roles.find((r) => r.key === el.dataset.roleEdit)));
-  on(root, 'click', '[data-role-del]', async (e, el) => {
-    if (await confirmBox({ title: 'Xóa bộ quyền?', message: 'Bộ quyền chưa gán cho ai mới xóa được.', confirmText: 'Xóa', danger: true })) {
-      run(() => api('admin', 'role_delete', { key: el.dataset.roleDel }), 'Đã xóa bộ quyền.', 'accounts');
-    }
-  });
-}
+              const root = main();
+              const user = (id) => d.users.find((u) => u.id === Number(id));
+              on(root, 'click', '[data-detail]', (e, el) => showAccountDetailModal(el.dataset.detail));
+              on(root, 'click', '[data-edit]', (e, el) => accountForm(d, user(el.dataset.edit)));
+              on(root, 'click', '[data-impersonate]', (e, el) => triggerImpersonate(el.dataset.impersonate));
+              on(root, 'click', '[data-del]', async (e, el) => {
+                const targetId = Number(el.dataset.del);
+                const u = user(targetId);
+                if (!u) return;
+                const ok = await confirmBox({
+                  title: 'Xóa vĩnh viễn tài khoản?',
+                  icon: 'ri-delete-bin-line',
+                  message: `Bạn có chắc chắn muốn xóa tài khoản <b>${esc(u.fullName || u.email)}</b> (#${u.id})?<br><br><span class="text-xs text-accent-700 font-semibold">Cảnh báo: Hành động này không thể hoàn tác! Tài khoản sẽ bị xóa hoàn toàn khỏi cơ sở dữ liệu.</span>`,
+                  confirmText: 'Xóa tài khoản',
+                  danger: true
+                });
+                if (!ok) return;
+                run(() => api('admin', 'account_delete', { id: targetId }), 'Đã xóa tài khoản vĩnh viễn.', 'accounts');
+              });
+              on(root, 'click', '[data-ac-page]', (e, el) => {
+                const p = Number(el.dataset.acPage);
+                if (p >= 1 && p <= totalPages && p !== f.page) {
+                  f.page = p;
+                  render();
+                }
+              });
+              on(root, 'click', '[data-role-f]', (e, el) => { f.role = el.dataset.roleF; f.page = 1; render(); });
+              on(root, 'click', '[data-or-all]', () => { f.orAll = !f.orAll; render(); });
+              const reviewReq = (id, decision, note) => { delete C.ownerReq; return run(api('admin', 'owner_request_review', { id, decision, note }), decision === 'approve' ? 'Đã duyệt — tài khoản đã được mở kênh chủ sân.' : 'Đã từ chối yêu cầu.', 'accounts'); };
+              on(root, 'click', '[data-or-approve]', async (e, el) => {
+                const r = reqs.find((x) => x.id === el.dataset.orApprove);
+                if (await confirmBox({ title: 'Duyệt làm chủ sân?', message: `Tài khoản <b>${esc(r.email)}</b> sẽ trở thành chủ sân của "<b>${esc(r.businessName)}</b>" và vào được kênh chủ sân.`, confirmText: 'Duyệt' })) reviewReq(r.id, 'approve', '');
+              });
+              on(root, 'click', '[data-or-reject]', async (e, el) => {
+                const note = await askNote('Từ chối đăng ký chủ sân', 'Lý do (người đăng ký sẽ thấy nội dung này)', { min: 5, confirm: 'Từ chối', danger: true });
+                if (note !== null) reviewReq(el.dataset.orReject, 'reject', note);
+              });
+              on(root, 'click', '[data-status-f]', (e, el) => { f.status = el.dataset.statusF; f.page = 1; render(); });
+              root.querySelector('#ac-q').addEventListener('change', (e) => { f.q = e.target.value; f.page = 1; render(); });
+              root.addEventListener('change', async (e) => {
+                const r = e.target.closest('[data-role]');
+                if (r) {
+                  const u = user(r.dataset.role);
+                  if (await confirmBox({ title: 'Đổi vai trò tài khoản?', message: `${esc(u.email)}: ${ROLE[u.role]} → <b>${ROLE[r.value]}</b>.`, confirmText: 'Đổi vai trò' })) {
+                    run(() => api('admin', 'account_role', { id: u.id, role: r.value }), 'Đã đổi vai trò.', 'accounts');
+                  } else {
+                    r.value = u.role;
+                  }
+                }
+                const a = e.target.closest('[data-arole]');
+                if (a) {
+                  run(() => api('admin', 'assign_admin_role', { id: Number(a.dataset.arole), roleKey: a.value }), a.value ? `Đã gán bộ quyền "${roleName(a.value)}".` : 'Đã thu hồi bộ quyền.', 'accounts');
+                }
+              });
+              on(root, 'click', '[data-lock]', async (e, el) => {
+                const u = user(el.dataset.lock);
+                const reason = await askNote(`Tạm khóa ${esc(u.email)}`, 'Lý do khóa (ghi vào nhật ký)', { min: 5, confirm: 'Khóa tài khoản', danger: true });
+                if (reason !== null) {
+                  run(() => api('admin', 'account_status', { id: u.id, status: 'suspended', reason }), 'Đã tạm khóa tài khoản.', 'accounts');
+                }
+              });
+              on(root, 'click', '[data-unlock]', (e, el) => {
+                run(() => api('admin', 'account_status', { id: Number(el.dataset.unlock), status: 'active' }), 'Đã mở khóa tài khoản.', 'accounts');
+              });
+              on(root, 'click', '[data-role-new]', () => roleForm(d));
+              on(root, 'click', '[data-role-edit]', (e, el) => roleForm(d, d.roles.find((r) => r.key === el.dataset.roleEdit)));
+              on(root, 'click', '[data-role-del]', async (e, el) => {
+                if (await confirmBox({ title: 'Xóa bộ quyền?', message: 'Bộ quyền chưa gán cho ai mới xóa được.', confirmText: 'Xóa', danger: true })) {
+                  run(() => api('admin', 'role_delete', { key: el.dataset.roleDel }), 'Đã xóa bộ quyền.', 'accounts');
+                }
+              });
+            }
 
 // =====================================================================
 // QUẢN LÝ CHỦ SÂN
 // =====================================================================
 async function renderOwners() {
-  const d = await get('owners', 'owners');
-  const reqs = await get('ownerReq', 'owner_requests');
-  const f = filter('owners', { status: 'all', q: '', page: 1, orAll: false });
-  const q = f.q.toLowerCase();
-  const list = d.owners.filter((u) => f.status === 'all' || u.status === f.status).filter((u) => !q || `${u.fullName} ${u.email} ${u.phone} ${u.businessName} ${u.courtNames}`.toLowerCase().includes(q));
+              const d = await get('owners', 'owners');
+              const reqs = await get('ownerReq', 'owner_requests');
+              const f = filter('owners', { status: 'all', q: '', page: 1, orAll: false });
+              const q = f.q.toLowerCase();
+              const list = d.owners.filter((u) => f.status === 'all' || u.status === f.status).filter((u) => !q || `${u.fullName} ${u.email} ${u.phone} ${u.businessName} ${u.courtNames}`.toLowerCase().includes(q));
 
-  const pageSize = 10;
-  const total = list.length;
-  const totalPages = Math.max(1, Math.ceil(total / pageSize));
-  f.page = Math.min(Math.max(1, f.page || 1), totalPages);
-  const pagedList = list.slice((f.page - 1) * pageSize, f.page * pageSize);
-  const fromIdx = total > 0 ? (f.page - 1) * pageSize + 1 : 0;
-  const toIdx = Math.min(f.page * pageSize, total);
+              const pageSize = 10;
+              const total = list.length;
+              const totalPages = Math.max(1, Math.ceil(total / pageSize));
+              f.page = Math.min(Math.max(1, f.page || 1), totalPages);
+              const pagedList = list.slice((f.page - 1) * pageSize, f.page * pageSize);
+              const fromIdx = total > 0 ? (f.page - 1) * pageSize + 1 : 0;
+              const toIdx = Math.min(f.page * pageSize, total);
 
-  actions().innerHTML = `
+              actions().innerHTML = `
     <button type="button" id="ow-new" class="${BTN_SM_PRI} !px-3.5 !py-2 text-xs font-semibold">
       <i class="ri-user-add-line text-sm"></i> Thêm chủ sân
     </button>
@@ -693,10 +1006,10 @@ async function renderOwners() {
       <i class="ri-file-excel-2-line text-sm"></i> Xuất danh sách
     </button>
   `;
-  actions().querySelector('#ow-new').onclick = () => accountForm(d, null, 'owner');
-  actions().querySelector('#ow-csv').onclick = () => downloadCsv([['Họ tên', 'Tên cơ sở', 'Email', 'Điện thoại', 'Số sân', 'Tổng đơn', 'Doanh thu', 'Trạng thái', 'Ngày tạo'], ...list.map((u) => [u.fullName, u.businessName || '', u.email, u.phone, u.courtCount, u.bookingCount, u.revenue, u.status === 'active' ? 'Hoạt động' : 'Tạm khóa', (u.createdAt || '').slice(0, 10)])], `chu-san-${TODAY}.csv`);
+              actions().querySelector('#ow-new').onclick = () => accountForm(d, null, 'owner');
+              actions().querySelector('#ow-csv').onclick = () => downloadCsv([['Họ tên', 'Tên cơ sở', 'Email', 'Điện thoại', 'Số sân', 'Tổng đơn', 'Doanh thu', 'Trạng thái', 'Ngày tạo'], ...list.map((u) => [u.fullName, u.businessName || '', u.email, u.phone, u.courtCount, u.bookingCount, u.revenue, u.status === 'active' ? 'Hoạt động' : 'Tạm khóa', (u.createdAt || '').slice(0, 10)])], `chu-san-${TODAY}.csv`);
 
-  main().innerHTML = `
+              main().innerHTML = `
   ${ownerRequestsBlock(reqs, f.orAll)}
   <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
     ${statCard('ri-store-2-line', 'Tổng số chủ sân', d.stat.total)}
@@ -707,8 +1020,8 @@ async function renderOwners() {
   <div class="mt-5 mb-3 flex flex-wrap gap-2">${[['all', 'Mọi trạng thái'], ['active', 'Hoạt động'], ['suspended', 'Tạm khóa']].map(([k, l]) => `<button type="button" data-ow-status="${k}" class="${chip(f.status === k)}">${l}</button>`).join('')}</div>
   <div class="mb-4">${search('ow-q', f.q, 'Tìm theo tên chủ sân, tên cơ sở kinh doanh, email, SĐT, tên sân...')}</div>
   <div class="${CARD} overflow-hidden">${list.length ? table(['Chủ sân & Cơ sở', 'Sân trực thuộc', '>Đơn · Doanh thu', 'Trạng thái', '>Thao tác'], pagedList.map((u) => {
-    const me = u.id === d.me;
-    return `<tr class="${u.status === 'suspended' ? 'bg-accent-50/40' : ''}">
+                const me = u.id === d.me;
+                return `<tr class="${u.status === 'suspended' ? 'bg-accent-50/40' : ''}">
       ${td(`<p class="font-semibold text-foreground-950">${esc(u.fullName || '—')} ${me ? '<span class="rounded bg-primary-50 px-1.5 text-[10px] text-primary-700">Bạn</span>' : ''}</p>
             ${u.businessName ? `<p class="text-xs font-bold text-secondary-700 flex items-center gap-1 mt-0.5"><i class="ri-store-2-fill text-[11px]"></i>${esc(u.businessName)}</p>` : ''}
             <p class="text-xs text-foreground-500 mt-0.5">${esc(u.email)}${u.phone ? ' · ' + esc(u.phone) : ''}</p>
@@ -744,7 +1057,7 @@ async function renderOwners() {
         ` : ''}
       </div>`)}
     </tr>`;
-  }).join(''), 1020) : `<div class="p-4">${emptyState('ri-store-2-line', 'Không tìm thấy chủ sân phù hợp')}</div>`}
+              }).join(''), 1020) : `<div class="p-4">${emptyState('ri-store-2-line', 'Không tìm thấy chủ sân phù hợp')}</div>`}
   ${list.length ? `
     <div class="flex flex-col sm:flex-row items-center justify-between gap-3 border-t border-background-200 px-4 py-3 bg-white">
       <p class="text-xs text-foreground-500">Hiển thị <span class="font-semibold text-foreground-800">${fromIdx} - ${toIdx}</span> trên tổng số <span class="font-semibold text-foreground-800">${total}</span> chủ sân</p>
@@ -761,66 +1074,66 @@ async function renderOwners() {
   ` : ''}
   </div>`;
 
-  const root = main();
-  const user = (id) => d.owners.find((u) => u.id === Number(id));
-  on(root, 'click', '[data-detail]', (e, el) => showAccountDetailModal(el.dataset.detail));
-  on(root, 'click', '[data-edit]', (e, el) => accountForm(d, user(el.dataset.edit)));
-  on(root, 'click', '[data-impersonate]', (e, el) => triggerImpersonate(el.dataset.impersonate));
-  on(root, 'click', '[data-del]', async (e, el) => {
-    const targetId = Number(el.dataset.del);
-    const u = user(targetId);
-    if (!u) return;
-    const ok = await confirmBox({
-      title: 'Xóa tài khoản chủ sân?',
-      icon: 'ri-delete-bin-line',
-      message: `Bạn có chắc chắn muốn xóa tài khoản <b>${esc(u.fullName || u.email)}</b> (${esc(u.businessName || 'Chủ sân')})?<br><br><span class="text-xs text-accent-700 font-semibold">Lưu ý: Nếu chủ sân này đang có sân bóng, hệ thống sẽ yêu cầu gỡ sân trước khi xóa.</span>`,
-      confirmText: 'Xóa tài khoản',
-      danger: true
-    });
-    if (!ok) return;
-    run(() => api('admin', 'account_delete', { id: targetId }), 'Đã xóa tài khoản vĩnh viễn.', 'owners');
-  });
-  on(root, 'click', '[data-ow-page]', (e, el) => {
-    const p = Number(el.dataset.owPage);
-    if (p >= 1 && p <= totalPages && p !== f.page) {
-      f.page = p;
-      render();
-    }
-  });
-  on(root, 'click', '[data-ow-status]', (e, el) => { f.status = el.dataset.owStatus; f.page = 1; render(); });
-  on(root, 'click', '[data-or-all]', () => { f.orAll = !f.orAll; render(); });
-  const reviewReq = (id, decision, note) => { delete C.ownerReq; delete C.owners; return run(api('admin', 'owner_request_review', { id, decision, note }), decision === 'approve' ? 'Đã duyệt — tài khoản đã được cấp quyền chủ sân.' : 'Đã từ chối yêu cầu.', 'owners'); };
-  on(root, 'click', '[data-or-approve]', async (e, el) => {
-    const r = reqs.find((x) => x.id === el.dataset.orApprove);
-    if (await confirmBox({ title: 'Duyệt làm chủ sân?', message: `Tài khoản <b>${esc(r.email)}</b> sẽ trở thành chủ sân của "<b>${esc(r.businessName)}</b>" và vào được kênh chủ sân.`, confirmText: 'Duyệt' })) reviewReq(r.id, 'approve', '');
-  });
-  on(root, 'click', '[data-or-reject]', async (e, el) => {
-    const note = await askNote('Từ chối đăng ký chủ sân', 'Lý do (người đăng ký sẽ thấy nội dung này)', { min: 5, confirm: 'Từ chối', danger: true });
-    if (note !== null) reviewReq(el.dataset.orReject, 'reject', note);
-  });
-  root.querySelector('#ow-q').addEventListener('change', (e) => { f.q = e.target.value; f.page = 1; render(); });
-  on(root, 'click', '[data-lock]', async (e, el) => {
-    const u = user(el.dataset.lock);
-    const reason = await askNote(`Tạm khóa ${esc(u.email)}`, 'Lý do khóa (ghi vào nhật ký)', { min: 5, confirm: 'Khóa chủ sân', danger: true });
-    if (reason !== null) {
-      run(() => api('admin', 'account_status', { id: u.id, status: 'suspended', reason }), 'Đã tạm khóa tài khoản.', 'owners');
-    }
-  });
-  on(root, 'click', '[data-unlock]', (e, el) => {
-    run(() => api('admin', 'account_status', { id: Number(el.dataset.unlock), status: 'active' }), 'Đã mở khóa tài khoản.', 'owners');
-  });
-}
+              const root = main();
+              const user = (id) => d.owners.find((u) => u.id === Number(id));
+              on(root, 'click', '[data-detail]', (e, el) => showAccountDetailModal(el.dataset.detail));
+              on(root, 'click', '[data-edit]', (e, el) => accountForm(d, user(el.dataset.edit)));
+              on(root, 'click', '[data-impersonate]', (e, el) => triggerImpersonate(el.dataset.impersonate));
+              on(root, 'click', '[data-del]', async (e, el) => {
+                const targetId = Number(el.dataset.del);
+                const u = user(targetId);
+                if (!u) return;
+                const ok = await confirmBox({
+                  title: 'Xóa tài khoản chủ sân?',
+                  icon: 'ri-delete-bin-line',
+                  message: `Bạn có chắc chắn muốn xóa tài khoản <b>${esc(u.fullName || u.email)}</b> (${esc(u.businessName || 'Chủ sân')})?<br><br><span class="text-xs text-accent-700 font-semibold">Lưu ý: Nếu chủ sân này đang có sân bóng, hệ thống sẽ yêu cầu gỡ sân trước khi xóa.</span>`,
+                  confirmText: 'Xóa tài khoản',
+                  danger: true
+                });
+                if (!ok) return;
+                run(() => api('admin', 'account_delete', { id: targetId }), 'Đã xóa tài khoản vĩnh viễn.', 'owners');
+              });
+              on(root, 'click', '[data-ow-page]', (e, el) => {
+                const p = Number(el.dataset.owPage);
+                if (p >= 1 && p <= totalPages && p !== f.page) {
+                  f.page = p;
+                  render();
+                }
+              });
+              on(root, 'click', '[data-ow-status]', (e, el) => { f.status = el.dataset.owStatus; f.page = 1; render(); });
+              on(root, 'click', '[data-or-all]', () => { f.orAll = !f.orAll; render(); });
+              const reviewReq = (id, decision, note) => { delete C.ownerReq; delete C.owners; return run(api('admin', 'owner_request_review', { id, decision, note }), decision === 'approve' ? 'Đã duyệt — tài khoản đã được cấp quyền chủ sân.' : 'Đã từ chối yêu cầu.', 'owners'); };
+              on(root, 'click', '[data-or-approve]', async (e, el) => {
+                const r = reqs.find((x) => x.id === el.dataset.orApprove);
+                if (await confirmBox({ title: 'Duyệt làm chủ sân?', message: `Tài khoản <b>${esc(r.email)}</b> sẽ trở thành chủ sân của "<b>${esc(r.businessName)}</b>" và vào được kênh chủ sân.`, confirmText: 'Duyệt' })) reviewReq(r.id, 'approve', '');
+              });
+              on(root, 'click', '[data-or-reject]', async (e, el) => {
+                const note = await askNote('Từ chối đăng ký chủ sân', 'Lý do (người đăng ký sẽ thấy nội dung này)', { min: 5, confirm: 'Từ chối', danger: true });
+                if (note !== null) reviewReq(el.dataset.orReject, 'reject', note);
+              });
+              root.querySelector('#ow-q').addEventListener('change', (e) => { f.q = e.target.value; f.page = 1; render(); });
+              on(root, 'click', '[data-lock]', async (e, el) => {
+                const u = user(el.dataset.lock);
+                const reason = await askNote(`Tạm khóa ${esc(u.email)}`, 'Lý do khóa (ghi vào nhật ký)', { min: 5, confirm: 'Khóa chủ sân', danger: true });
+                if (reason !== null) {
+                  run(() => api('admin', 'account_status', { id: u.id, status: 'suspended', reason }), 'Đã tạm khóa tài khoản.', 'owners');
+                }
+              });
+              on(root, 'click', '[data-unlock]', (e, el) => {
+                run(() => api('admin', 'account_status', { id: Number(el.dataset.unlock), status: 'active' }), 'Đã mở khóa tài khoản.', 'owners');
+              });
+            }
 
 // =====================================================================
 // SÂN & CƠ SỞ
 // =====================================================================
 function courtForm(d, court = null) {
-  const c = court || { id: '', name: '', sport: 'football', area: 'Tân Lợi', address: '', pricePerHour: 180000, peakPrice: 250000, ownerId: 0, image: '', status: 'active', featured: false, description: '' };
-  const isEdit = Boolean(c.id);
+              const c = court || { id: '', name: '', sport: 'football', area: 'Tân Lợi', address: '', pricePerHour: 180000, peakPrice: 250000, ownerId: 0, image: '', status: 'active', featured: false, description: '' };
+              const isEdit = Boolean(c.id);
 
-  const m = modal(
-    isEdit ? `<span class="flex items-center gap-2"><i class="ri-football-line text-lg text-primary-600"></i> Sửa sân: <b>${esc(c.name)}</b></span>` : '<span class="flex items-center gap-2"><i class="ri-add-circle-line text-lg text-primary-600"></i> Thêm sân mới</span>',
-    `<form class="space-y-3.5" id="form-court">
+              const m = modal(
+                isEdit ? `<span class="flex items-center gap-2"><i class="ri-football-line text-lg text-primary-600"></i> Sửa sân: <b>${esc(c.name)}</b></span>` : '<span class="flex items-center gap-2"><i class="ri-add-circle-line text-lg text-primary-600"></i> Thêm sân mới</span>',
+                `<form class="space-y-3.5" id="form-court">
        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
          <div>
            <label class="${LABEL}">Tên sân <span class="text-accent-600">*</span></label>
@@ -892,59 +1205,59 @@ function courtForm(d, court = null) {
          <textarea name="description" rows="2" class="${INPUT}" placeholder="Mô tả cơ sở vật chất, mặt sân...">${esc(c.description || '')}</textarea>
        </div>
      </form>`,
-    `<button type="button" data-close class="${BTN_OUT}">Hủy</button>
+                `<button type="button" data-close class="${BTN_OUT}">Hủy</button>
      <button type="button" data-ok class="${BTN_SM_PRI} !px-4 !py-2"><i class="ri-save-line"></i> ${isEdit ? 'Lưu thay đổi' : 'Thêm sân'}</button>`,
-    'max-w-xl'
-  );
+                'max-w-xl'
+              );
 
-  const form = m.el.querySelector('#form-court');
-  m.el.querySelector('[data-ok]').addEventListener('click', async (e) => {
-    const name = form.name.value.trim();
-    const price = Number(form.pricePerHour.value);
-    if (name.length < 3) return toast('Vui lòng nhập tên sân ít nhất 3 ký tự.', 'error');
-    if (price <= 0) return toast('Vui lòng nhập giá thuê hợp lệ.', 'error');
+              const form = m.el.querySelector('#form-court');
+              m.el.querySelector('[data-ok]').addEventListener('click', async (e) => {
+                const name = form.name.value.trim();
+                const price = Number(form.pricePerHour.value);
+                if (name.length < 3) return toast('Vui lòng nhập tên sân ít nhất 3 ký tự.', 'error');
+                if (price <= 0) return toast('Vui lòng nhập giá thuê hợp lệ.', 'error');
 
-    setBusy(e.currentTarget, true, 'Đang lưu...');
-    const payload = {
-      id: c.id,
-      name,
-      sport: form.sport.value,
-      area: form.area.value.trim(),
-      ownerId: Number(form.ownerId.value),
-      address: form.address.value.trim(),
-      pricePerHour: price,
-      peakPrice: Number(form.peakPrice.value) || price,
-      image: form.image.value.trim(),
-      status: form.status.value,
-      featured: form.featured.checked ? 1 : 0,
-      description: form.description.value.trim(),
-    };
+                setBusy(e.currentTarget, true, 'Đang lưu...');
+                const payload = {
+                  id: c.id,
+                  name,
+                  sport: form.sport.value,
+                  area: form.area.value.trim(),
+                  ownerId: Number(form.ownerId.value),
+                  address: form.address.value.trim(),
+                  pricePerHour: price,
+                  peakPrice: Number(form.peakPrice.value) || price,
+                  image: form.image.value.trim(),
+                  status: form.status.value,
+                  featured: form.featured.checked ? 1 : 0,
+                  description: form.description.value.trim(),
+                };
 
-    const ok = await run(
-      () => api('admin', 'court_save', payload),
-      isEdit ? 'Đã cập nhật sân.' : 'Đã thêm sân mới thành công.',
-      'courts'
-    );
-    if (ok) m.close();
-    else setBusy(e.currentTarget, false);
-  });
-}
+                const ok = await run(
+                  () => api('admin', 'court_save', payload),
+                  isEdit ? 'Đã cập nhật sân.' : 'Đã thêm sân mới thành công.',
+                  'courts'
+                );
+                if (ok) m.close();
+                else setBusy(e.currentTarget, false);
+              });
+            }
 
 async function renderCourts() {
-  const d = await get('courts', 'courts');
-  const f = filter('courts', { status: 'all', sport: 'all', q: '' });
-  const q = f.q.toLowerCase();
-  const st = (c) => (c.deletedAt ? 'removed' : c.status);
-  const list = d.courts.filter((c) => f.status === 'all' || st(c) === f.status).filter((c) => f.sport === 'all' || c.sport === f.sport).filter((c) => !q || `${c.name} ${c.address} ${c.ownerName} ${c.area}`.toLowerCase().includes(q));
-  const count = (s) => d.courts.filter((c) => st(c) === s).length;
-  actions().innerHTML = `
+              const d = await get('courts', 'courts');
+              const f = filter('courts', { status: 'all', sport: 'all', q: '' });
+              const q = f.q.toLowerCase();
+              const st = (c) => (c.deletedAt ? 'removed' : c.status);
+              const list = d.courts.filter((c) => f.status === 'all' || st(c) === f.status).filter((c) => f.sport === 'all' || c.sport === f.sport).filter((c) => !q || `${c.name} ${c.address} ${c.ownerName} ${c.area}`.toLowerCase().includes(q));
+              const count = (s) => d.courts.filter((c) => st(c) === s).length;
+              actions().innerHTML = `
     <button type="button" id="ct-new" class="${BTN_SM_PRI} !px-3.5 !py-2 text-xs font-semibold">
       <i class="ri-add-line text-sm"></i> Thêm sân mới
     </button>
   `;
-  actions().querySelector('#ct-new').onclick = () => courtForm(d);
+              actions().querySelector('#ct-new').onclick = () => courtForm(d);
 
-  main().innerHTML = `
+              main().innerHTML = `
   <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
     ${statCard('ri-football-line', 'Tổng sân', d.courts.filter((c) => !c.deletedAt).length)}
     ${statCard('ri-checkbox-circle-line', 'Đang hoạt động', count('active'), '', 'secondary')}
@@ -970,56 +1283,56 @@ async function renderCourts() {
     `}</div>`)}
   </tr>`).join(''), 980) : `<div class="p-4">${emptyState('ri-football-line', 'Không có sân phù hợp')}</div>`}</div>`;
 
-  const root = main();
-  const court = (id) => d.courts.find((c) => c.id === id);
-  on(root, 'click', '[data-edit-court]', (e, el) => courtForm(d, court(el.dataset.editCourt)));
-  on(root, 'click', '[data-sf]', (e, el) => { f.status = el.dataset.sf; render(); });
-  on(root, 'click', '[data-sp]', (e, el) => { f.sport = el.dataset.sp; render(); });
-  root.querySelector('#ct-q').addEventListener('change', (e) => { f.q = e.target.value; render(); });
-  root.addEventListener('change', (e) => { const s = e.target.closest('[data-owner]'); if (s) run(() => api('admin', 'court_owner', { id: s.dataset.owner, ownerId: Number(s.value) }), 'Đã đổi chủ sân phụ trách.', 'courts'); });
-  on(root, 'click', '[data-pause]', async (e, el) => {
-    const reason = await askNote(`Tạm dừng ${esc(court(el.dataset.pause).name)}`, 'Lý do tạm dừng (sân sẽ ẩn khỏi trang tìm sân)', { min: 5, confirm: 'Tạm dừng sân', danger: true });
-    if (reason !== null) run(() => api('admin', 'court_status', { id: el.dataset.pause, status: 'paused', reason }), 'Đã tạm dừng sân.', 'courts');
-  });
-  on(root, 'click', '[data-open]', (e, el) => run(() => api('admin', 'court_status', { id: el.dataset.open, status: 'active' }), 'Sân đã hoạt động trở lại.', 'courts'));
-  on(root, 'click', '[data-feat]', (e, el) => run(() => api('admin', 'court_featured', { id: el.dataset.feat }), 'Đã cập nhật sân nổi bật.', 'courts'));
-  on(root, 'click', '[data-restore]', (e, el) => run(() => api('admin', 'court_remove', { id: el.dataset.restore, restore: true }), 'Đã khôi phục sân (đang tạm dừng).', 'courts'));
-  on(root, 'click', '[data-remove]', async (e, el) => {
-    const reason = await askNote(`Gỡ ${esc(court(el.dataset.remove).name)} khỏi nền tảng`, 'Lý do gỡ sân', { min: 5, confirm: 'Gỡ sân', danger: true });
-    if (reason !== null) run(() => api('admin', 'court_remove', { id: el.dataset.remove, reason }), 'Đã gỡ sân khỏi nền tảng.', 'courts');
-  });
-  on(root, 'click', '[data-purge]', async (e, el) => {
-    const c = court(el.dataset.purge);
-    if (!c) return;
-    const ok = await confirmBox({
-      title: 'Xóa vĩnh viễn sân?',
-      icon: 'ri-delete-bin-line',
-      message: `Bạn có chắc chắn muốn xóa vĩnh viễn sân <b>${esc(c.name)}</b> khỏi cơ sở dữ liệu?<br><br><span class="text-xs text-accent-700 font-semibold">Lưu ý: Chỉ sân chưa từng có đơn đặt sân mới xóa được vĩnh viễn.</span>`,
-      confirmText: 'Xóa vĩnh viễn',
-      danger: true
-    });
-    if (!ok) return;
-    run(() => api('admin', 'court_delete_permanent', { id: c.id }), 'Đã xóa sân vĩnh viễn.', 'courts');
-  });
-}
+              const root = main();
+              const court = (id) => d.courts.find((c) => c.id === id);
+              on(root, 'click', '[data-edit-court]', (e, el) => courtForm(d, court(el.dataset.editCourt)));
+              on(root, 'click', '[data-sf]', (e, el) => { f.status = el.dataset.sf; render(); });
+              on(root, 'click', '[data-sp]', (e, el) => { f.sport = el.dataset.sp; render(); });
+              root.querySelector('#ct-q').addEventListener('change', (e) => { f.q = e.target.value; render(); });
+              root.addEventListener('change', (e) => { const s = e.target.closest('[data-owner]'); if (s) run(() => api('admin', 'court_owner', { id: s.dataset.owner, ownerId: Number(s.value) }), 'Đã đổi chủ sân phụ trách.', 'courts'); });
+              on(root, 'click', '[data-pause]', async (e, el) => {
+                const reason = await askNote(`Tạm dừng ${esc(court(el.dataset.pause).name)}`, 'Lý do tạm dừng (sân sẽ ẩn khỏi trang tìm sân)', { min: 5, confirm: 'Tạm dừng sân', danger: true });
+                if (reason !== null) run(() => api('admin', 'court_status', { id: el.dataset.pause, status: 'paused', reason }), 'Đã tạm dừng sân.', 'courts');
+              });
+              on(root, 'click', '[data-open]', (e, el) => run(() => api('admin', 'court_status', { id: el.dataset.open, status: 'active' }), 'Sân đã hoạt động trở lại.', 'courts'));
+              on(root, 'click', '[data-feat]', (e, el) => run(() => api('admin', 'court_featured', { id: el.dataset.feat }), 'Đã cập nhật sân nổi bật.', 'courts'));
+              on(root, 'click', '[data-restore]', (e, el) => run(() => api('admin', 'court_remove', { id: el.dataset.restore, restore: true }), 'Đã khôi phục sân (đang tạm dừng).', 'courts'));
+              on(root, 'click', '[data-remove]', async (e, el) => {
+                const reason = await askNote(`Gỡ ${esc(court(el.dataset.remove).name)} khỏi nền tảng`, 'Lý do gỡ sân', { min: 5, confirm: 'Gỡ sân', danger: true });
+                if (reason !== null) run(() => api('admin', 'court_remove', { id: el.dataset.remove, reason }), 'Đã gỡ sân khỏi nền tảng.', 'courts');
+              });
+              on(root, 'click', '[data-purge]', async (e, el) => {
+                const c = court(el.dataset.purge);
+                if (!c) return;
+                const ok = await confirmBox({
+                  title: 'Xóa vĩnh viễn sân?',
+                  icon: 'ri-delete-bin-line',
+                  message: `Bạn có chắc chắn muốn xóa vĩnh viễn sân <b>${esc(c.name)}</b> khỏi cơ sở dữ liệu?<br><br><span class="text-xs text-accent-700 font-semibold">Lưu ý: Chỉ sân chưa từng có đơn đặt sân mới xóa được vĩnh viễn.</span>`,
+                  confirmText: 'Xóa vĩnh viễn',
+                  danger: true
+                });
+                if (!ok) return;
+                run(() => api('admin', 'court_delete_permanent', { id: c.id }), 'Đã xóa sân vĩnh viễn.', 'courts');
+              });
+            }
 
 // =====================================================================
 // ĐƠN ĐẶT SÂN
 // =====================================================================
 function bookingDetail(b) {
-  const row = (l, v) => `<div class="flex justify-between gap-3 py-1.5 text-sm"><span class="text-foreground-500">${l}</span><span class="text-right font-medium">${v}</span></div>`;
-  modal(`Đơn ${esc(b.code)}`, `<div class="mb-3 flex gap-2">${statusBadge(b.status)}${sourceBadge(b)}</div>${row('Khách hàng', esc(b.customerName))}${row('Điện thoại', esc(b.customerPhone || '—'))}${row('Email', esc(b.customerEmail || '—'))}${row('Sân', esc(b.courtName))}${row('Ngày chơi', longDate(b.date))}${row('Khung giờ', slotText(b))}${b.promoCode ? row('Mã ưu đãi', `${esc(b.promoCode)} (-${money(b.discount)})`) : ''}${row('Tổng tiền', `<b class="text-primary-700">${money(b.totalPrice)}</b>`)}${row('Thanh toán', esc(b.payment))}${b.rejectReason ? row('Lý do từ chối', esc(b.rejectReason)) : ''}${b.cancelReason ? row('Lý do hủy', esc(b.cancelReason)) : ''}${row('Tạo lúc', formatDateTime(b.createdAt))}`, `<button type="button" data-close class="${BTN_OUT}">Đóng</button>`);
-}
+              const row = (l, v) => `<div class="flex justify-between gap-3 py-1.5 text-sm"><span class="text-foreground-500">${l}</span><span class="text-right font-medium">${v}</span></div>`;
+              modal(`Đơn ${esc(b.code)}`, `<div class="mb-3 flex gap-2">${statusBadge(b.status)}${sourceBadge(b)}</div>${row('Khách hàng', esc(b.customerName))}${row('Điện thoại', esc(b.customerPhone || '—'))}${row('Email', esc(b.customerEmail || '—'))}${row('Sân', esc(b.courtName))}${row('Ngày chơi', longDate(b.date))}${row('Khung giờ', slotText(b))}${b.promoCode ? row('Mã ưu đãi', `${esc(b.promoCode)} (-${money(b.discount)})`) : ''}${row('Tổng tiền', `<b class="text-primary-700">${money(b.totalPrice)}</b>`)}${row('Thanh toán', esc(b.payment))}${b.rejectReason ? row('Lý do từ chối', esc(b.rejectReason)) : ''}${b.cancelReason ? row('Lý do hủy', esc(b.cancelReason)) : ''}${row('Tạo lúc', formatDateTime(b.createdAt))}`, `<button type="button" data-close class="${BTN_OUT}">Đóng</button>`);
+            }
 
 async function renderBookings() {
-  const list0 = await get('bookings', 'bookings');
-  const f = filter('bookings', { status: 'all', source: 'all', q: '', from: '', to: '' });
-  const q = f.q.toLowerCase();
-  const list = list0.filter((b) => f.status === 'all' || b.status === f.status).filter((b) => f.source === 'all' || b.source === f.source).filter((b) => (!f.from || b.date >= f.from) && (!f.to || b.date <= f.to)).filter((b) => !q || `${b.code} ${b.customerName} ${b.customerPhone} ${b.courtName}`.toLowerCase().includes(q));
-  const cnt = (s) => list0.filter((b) => s === 'all' || b.status === s).length;
-  actions().innerHTML = `<button type="button" id="bk-csv" class="${BTN_OUT}"><i class="ri-file-excel-2-line"></i>Xuất Excel</button>`;
-  actions().querySelector('#bk-csv').onclick = () => downloadCsv([['Mã đơn', 'Nguồn', 'Sân', 'Khách', 'Điện thoại', 'Ngày', 'Khung giờ', 'Tổng tiền', 'Trạng thái'], ...list.map((b) => [b.code, b.source === 'online' ? 'Online' : 'Tại quầy', b.courtName, b.customerName, b.customerPhone, b.date, slotText(b), b.totalPrice, b.status])], `don-dat-san-${TODAY}.csv`);
-  main().innerHTML = `
+              const list0 = await get('bookings', 'bookings');
+              const f = filter('bookings', { status: 'all', source: 'all', q: '', from: '', to: '' });
+              const q = f.q.toLowerCase();
+              const list = list0.filter((b) => f.status === 'all' || b.status === f.status).filter((b) => f.source === 'all' || b.source === f.source).filter((b) => (!f.from || b.date >= f.from) && (!f.to || b.date <= f.to)).filter((b) => !q || `${b.code} ${b.customerName} ${b.customerPhone} ${b.courtName}`.toLowerCase().includes(q));
+              const cnt = (s) => list0.filter((b) => s === 'all' || b.status === s).length;
+              actions().innerHTML = `<button type="button" id="bk-csv" class="${BTN_OUT}"><i class="ri-file-excel-2-line"></i>Xuất Excel</button>`;
+              actions().querySelector('#bk-csv').onclick = () => downloadCsv([['Mã đơn', 'Nguồn', 'Sân', 'Khách', 'Điện thoại', 'Ngày', 'Khung giờ', 'Tổng tiền', 'Trạng thái'], ...list.map((b) => [b.code, b.source === 'online' ? 'Online' : 'Tại quầy', b.courtName, b.customerName, b.customerPhone, b.date, slotText(b), b.totalPrice, b.status])], `don-dat-san-${TODAY}.csv`);
+              main().innerHTML = `
   <div class="mb-3 flex flex-wrap gap-2">${[['all', 'Tất cả'], ['pending', 'Chờ xác nhận'], ['confirmed', 'Đã xác nhận'], ['completed', 'Hoàn thành'], ['cancelled', 'Đã hủy']].map(([k, l]) => `<button type="button" data-st="${k}" class="${chip(f.status === k)}">${l}<span class="opacity-75">${cnt(k)}</span></button>`).join('')}</div>
   <div class="mb-4 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-[1fr_170px_160px_160px]">${search('bk-q', f.q, 'Tìm mã đơn, khách, sân...')}<select id="bk-src" class="${INPUT}"><option value="all">Mọi nguồn</option><option value="online" ${f.source === 'online' ? 'selected' : ''}>Online</option><option value="owner" ${f.source === 'owner' ? 'selected' : ''}>Tại quầy</option></select><input id="bk-from" type="date" value="${f.from}" class="${INPUT}"><input id="bk-to" type="date" value="${f.to}" class="${INPUT}"></div>
   <div class="${CARD} overflow-hidden">${list.length ? table(['Đơn', 'Khách', 'Sân · giờ', '>Tiền', 'Trạng thái', '>Thao tác'], list.slice(0, 300).map((b) => `<tr>
@@ -1030,48 +1343,48 @@ async function renderBookings() {
     ${td(statusBadge(b.status))}
     ${td(b.status === 'pending' ? `<div class="flex justify-end gap-1.5"><button type="button" data-reject="${b.id}" class="${BTN_SM}">Từ chối</button><button type="button" data-approve="${b.id}" class="${BTN_SM_PRI}">Duyệt</button></div>` : `<div class="flex justify-end"><button type="button" data-detail="${b.id}" class="${BTN_SM}">Chi tiết</button></div>`)}
   </tr>`).join(''), 900) : `<div class="p-4">${emptyState('ri-calendar-close-line', 'Không có đơn phù hợp')}</div>`}</div>`;
-  const root = main();
-  const find = (id) => list0.find((b) => b.id === id);
-  on(root, 'click', '[data-st]', (e, el) => { f.status = el.dataset.st; render(); });
-  [['#bk-q', 'q'], ['#bk-src', 'source'], ['#bk-from', 'from'], ['#bk-to', 'to']].forEach(([s, k]) => root.querySelector(s).addEventListener('change', (e) => { f[k] = e.target.value; render(); }));
-  on(root, 'click', '[data-detail]', (e, el) => bookingDetail(find(el.dataset.detail)));
-  on(root, 'click', '[data-approve]', (e, el) => run(api('admin', 'booking_status', { id: el.dataset.approve, status: 'confirmed' }), 'Đã duyệt đơn.', 'bookings'));
-  on(root, 'click', '[data-reject]', async (e, el) => {
-    const reason = await askNote('Từ chối đơn', 'Lý do gửi cho khách', { min: 5, confirm: 'Từ chối đơn', danger: true });
-    if (reason !== null) run(api('admin', 'booking_status', { id: el.dataset.reject, status: 'cancelled', reason }), 'Đã từ chối đơn.', 'bookings');
-  });
-}
+              const root = main();
+              const find = (id) => list0.find((b) => b.id === id);
+              on(root, 'click', '[data-st]', (e, el) => { f.status = el.dataset.st; render(); });
+              [['#bk-q', 'q'], ['#bk-src', 'source'], ['#bk-from', 'from'], ['#bk-to', 'to']].forEach(([s, k]) => root.querySelector(s).addEventListener('change', (e) => { f[k] = e.target.value; render(); }));
+              on(root, 'click', '[data-detail]', (e, el) => bookingDetail(find(el.dataset.detail)));
+              on(root, 'click', '[data-approve]', (e, el) => run(api('admin', 'booking_status', { id: el.dataset.approve, status: 'confirmed' }), 'Đã duyệt đơn.', 'bookings'));
+              on(root, 'click', '[data-reject]', async (e, el) => {
+                const reason = await askNote('Từ chối đơn', 'Lý do gửi cho khách', { min: 5, confirm: 'Từ chối đơn', danger: true });
+                if (reason !== null) run(api('admin', 'booking_status', { id: el.dataset.reject, status: 'cancelled', reason }), 'Đã từ chối đơn.', 'bookings');
+              });
+            }
 
 // =====================================================================
 // HÓA ĐƠN & CÔNG NỢ
 // =====================================================================
 async function renderInvoices() {
-  const all = await get('invoices', 'invoices');
-  const f = filter('invoices', { status: 'all', source: 'all', q: '', from: '', to: '' });
-  const q = f.q.toLowerCase();
-  const ranged = filterByDate(all, f.from, f.to).filter((i) => f.source === 'all' || i.source === f.source);
-  const list = ranged.filter((i) => f.status === 'all' || i.status === f.status).filter((i) => !q || `${i.code} ${i.customerName} ${i.courtName}`.toLowerCase().includes(q));
-  const sum = (k) => ranged.reduce((s, i) => s + i[k], 0);
-  actions().innerHTML = `<button type="button" id="inv-csv" class="${BTN_OUT}"><i class="ri-file-excel-2-line"></i>Xuất Excel (CSV)</button>`;
-  actions().querySelector('#inv-csv').onclick = () => exportInvoices(list, `hoa-don-he-thong-${TODAY}.csv`);
-  main().innerHTML = `
+              const all = await get('invoices', 'invoices');
+              const f = filter('invoices', { status: 'all', source: 'all', q: '', from: '', to: '' });
+              const q = f.q.toLowerCase();
+              const ranged = filterByDate(all, f.from, f.to).filter((i) => f.source === 'all' || i.source === f.source);
+              const list = ranged.filter((i) => f.status === 'all' || i.status === f.status).filter((i) => !q || `${i.code} ${i.customerName} ${i.courtName}`.toLowerCase().includes(q));
+              const sum = (k) => ranged.reduce((s, i) => s + i[k], 0);
+              actions().innerHTML = `<button type="button" id="inv-csv" class="${BTN_OUT}"><i class="ri-file-excel-2-line"></i>Xuất Excel (CSV)</button>`;
+              actions().querySelector('#inv-csv').onclick = () => exportInvoices(list, `hoa-don-he-thong-${TODAY}.csv`);
+              main().innerHTML = `
   <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">${statCard('ri-bill-line', 'Số hóa đơn', ranged.length)}${statCard('ri-money-dollar-circle-line', 'Doanh thu', money(sum('total')), '', 'secondary')}${statCard('ri-checkbox-circle-line', 'Đã thu', money(sum('paid')))}${statCard('ri-error-warning-line', 'Công nợ', money(sum('debt')), '', 'accent')}</div>
   <div class="mt-5 mb-3 flex flex-wrap gap-2">${[['all', 'Tất cả'], ['paid', 'Đã thanh toán'], ['partial', 'Còn nợ'], ['unpaid', 'Chưa thu']].map(([k, l]) => `<button type="button" data-st="${k}" class="${chip(f.status === k)}">${l}</button>`).join('')}</div>
   <div class="mb-4 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-[1fr_180px_160px_160px]">${search('iv-q', f.q, 'Tìm mã hóa đơn, khách, sân...')}<select id="iv-src" class="${INPUT}"><option value="all">Mọi nguồn</option><option value="customer" ${f.source === 'customer' ? 'selected' : ''}>Khách đặt online</option><option value="owner" ${f.source === 'owner' ? 'selected' : ''}>Chủ sân nhập</option></select><input id="iv-from" type="date" value="${f.from}" class="${INPUT}"><input id="iv-to" type="date" value="${f.to}" class="${INPUT}"></div>
   <div class="${CARD} overflow-hidden">${list.length ? table(['Hóa đơn', 'Khách', 'Sân · ngày', '>Tổng', '>Công nợ', 'Trạng thái'], list.map((i) => `<tr data-inv="${esc(i.id)}" class="cursor-pointer hover:bg-background-50">${td(`<p class="font-mono text-xs font-bold text-primary-700">${esc(i.code)}</p><p class="text-[11px] text-foreground-500">${i.source === 'customer' ? 'Khách đặt online' : 'Chủ sân nhập'}</p>`)}${td(esc(i.customerName))}${td(`${esc(i.courtName)}<p class="text-xs text-foreground-500">${dateText(i.bookingDate)}</p>`)}${td(money(i.total), 'text-right font-semibold')}${td(money(i.debt), `text-right font-semibold ${i.debt ? 'text-accent-700' : 'text-primary-700'}`)}${td(invoiceBadge(i.status))}</tr>`).join(''), 820) : `<div class="p-4">${emptyState('ri-bill-line', 'Không có hóa đơn phù hợp')}</div>`}</div>`;
-  const root = main();
-  on(root, 'click', '[data-st]', (e, el) => { f.status = el.dataset.st; render(); });
-  [['#iv-q', 'q'], ['#iv-src', 'source'], ['#iv-from', 'from'], ['#iv-to', 'to']].forEach(([s, k]) => root.querySelector(s).addEventListener('change', (e) => { f[k] = e.target.value; render(); }));
-  on(root, 'click', '[data-inv]', (e, el) => openInvoiceModal(all.find((i) => i.id === el.dataset.inv)));
-}
+              const root = main();
+              on(root, 'click', '[data-st]', (e, el) => { f.status = el.dataset.st; render(); });
+              [['#iv-q', 'q'], ['#iv-src', 'source'], ['#iv-from', 'from'], ['#iv-to', 'to']].forEach(([s, k]) => root.querySelector(s).addEventListener('change', (e) => { f[k] = e.target.value; render(); }));
+              on(root, 'click', '[data-inv]', (e, el) => openInvoiceModal(all.find((i) => i.id === el.dataset.inv)));
+            }
 
 // =====================================================================
 // DANH MỤC
 // =====================================================================
 function categoryForm(c = null, kind = 'sport') {
-  const defaultIcon = kind === 'sport' ? 'ri-football-line' : kind === 'amenity' ? 'ri-checkbox-circle-line' : 'ri-map-pin-line';
-  const x = c || { kind, name: '', slug: '', description: '', icon: defaultIcon, sortOrder: 0, active: true };
-  const m = modal(c ? 'Sửa danh mục' : 'Thêm danh mục', `<form class="grid grid-cols-2 gap-3">
+              const defaultIcon = kind === 'sport' ? 'ri-football-line' : kind === 'amenity' ? 'ri-checkbox-circle-line' : 'ri-map-pin-line';
+              const x = c || { kind, name: '', slug: '', description: '', icon: defaultIcon, sortOrder: 0, active: true };
+              const m = modal(c ? 'Sửa danh mục' : 'Thêm danh mục', `<form class="grid grid-cols-2 gap-3">
     <div><label class="${LABEL}">Loại danh mục</label><select name="kind" class="${INPUT}"><option value="sport" ${x.kind === 'sport' ? 'selected' : ''}>Loại sân (Môn thể thao)</option><option value="amenity" ${x.kind === 'amenity' ? 'selected' : ''}>Tiện ích sân</option><option value="area" ${x.kind === 'area' ? 'selected' : ''}>Khu vực</option></select></div>
     <div><label class="${LABEL}">Tên</label><input name="name" value="${esc(x.name)}" class="${INPUT}"></div>
     <div><label class="${LABEL}">Mã (slug)</label><input name="slug" value="${esc(x.slug)}" class="${INPUT}" placeholder="tự tạo nếu để trống"></div>
@@ -1079,20 +1392,20 @@ function categoryForm(c = null, kind = 'sport') {
     <div class="col-span-2"><label class="${LABEL}">Mô tả</label><input name="description" value="${esc(x.description)}" class="${INPUT}"></div>
     <div><label class="${LABEL}">Thứ tự</label><input type="number" name="sortOrder" value="${x.sortOrder}" class="${INPUT}"></div>
     <label class="mt-6 flex items-center gap-2 text-sm"><input type="checkbox" name="active" ${x.active ? 'checked' : ''} class="accent-primary-500">Hiển thị cho khách</label></form>`,
-    `<button type="button" data-close class="${BTN_OUT}">Hủy</button><button type="button" data-ok class="${BTN}">Lưu</button>`);
-  m.el.querySelector('[data-ok]').addEventListener('click', async () => {
-    const form = m.el.querySelector('form');
-    if (await run(api('admin', 'category_save', { ...formData(form), id: c ? c.id : '', sortOrder: Number(form.sortOrder.value) || 0, active: form.active.checked }), 'Đã lưu danh mục.', 'categories')) m.close();
-  });
-}
+                `<button type="button" data-close class="${BTN_OUT}">Hủy</button><button type="button" data-ok class="${BTN}">Lưu</button>`);
+              m.el.querySelector('[data-ok]').addEventListener('click', async () => {
+                const form = m.el.querySelector('form');
+                if (await run(api('admin', 'category_save', { ...formData(form), id: c ? c.id : '', sortOrder: Number(form.sortOrder.value) || 0, active: form.active.checked }), 'Đã lưu danh mục.', 'categories')) m.close();
+              });
+            }
 
 async function renderCategories() {
-  const list = await get('categories', 'categories');
-  const isSuper = PAGE.access.roleKey === 'super_admin';
-  actions().innerHTML = isSuper ? `<button type="button" id="cat-add" class="${BTN}"><i class="ri-add-line"></i>Thêm danh mục</button>` : '';
-  if (isSuper && actions().querySelector('#cat-add')) actions().querySelector('#cat-add').onclick = () => categoryForm();
+              const list = await get('categories', 'categories');
+              const isSuper = PAGE.access.roleKey === 'super_admin';
+              actions().innerHTML = isSuper ? `<button type="button" id="cat-add" class="${BTN}"><i class="ri-add-line"></i>Thêm danh mục</button>` : '';
+              if (isSuper && actions().querySelector('#cat-add')) actions().querySelector('#cat-add').onclick = () => categoryForm();
 
-  const col = (kind, title) => `<section class="${CARD}">
+              const col = (kind, title) => `<section class="${CARD}">
     ${sectionTitle(title, isSuper ? `<button type="button" data-add="${kind}" class="${BTN_SM}"><i class="ri-add-line"></i>Thêm</button>` : '<span class="text-xs font-medium text-foreground-400">Chỉ xem (NV)</span>')}
     <ul class="divide-y divide-background-200">${list.filter((c) => c.kind === kind).map((c) => `
       <li class="flex items-center gap-3 px-4 py-3 ${c.active ? '' : 'opacity-60'}">
@@ -1112,303 +1425,303 @@ async function renderCategories() {
         ` : '<span class="text-xs text-foreground-400">Chỉ xem</span>'}
       </li>`).join('') || '<li class="px-4 py-5 text-sm text-foreground-500">Chưa có danh mục.</li>'}</ul></section>`;
 
-  main().innerHTML = `<div class="grid grid-cols-1 gap-5 lg:grid-cols-3">${col('sport', 'Loại sân')}${col('amenity', 'Tiện ích')}${col('area', 'Khu vực')}</div>`;
-  const root = main();
-  if (isSuper) {
-    on(root, 'click', '[data-add]', (e, el) => categoryForm(null, el.dataset.add));
-    on(root, 'click', '[data-edit]', (e, el) => categoryForm(list.find((c) => c.id === el.dataset.edit)));
-    on(root, 'click', '[data-toggle]', (e, el) => {
-      const c = list.find((x) => x.id === el.dataset.toggle);
-      run(api('admin', 'category_toggle', { id: c.id }), c.active ? 'Đã ẩn danh mục.' : 'Đã hiển thị danh mục.', 'categories');
-    });
-    on(root, 'click', '[data-del]', async (e, el) => {
-      const c = list.find((x) => x.id === el.dataset.del);
-      if (await confirmBox({ title: `Xóa danh mục "${esc(c.name)}"?`, message: c.courtCount ? `Đang có ${c.courtCount} sân dùng danh mục này — sân vẫn giữ nguyên, chỉ bộ lọc bị mất.` : 'Danh mục sẽ bị xóa khỏi bộ lọc tìm sân.', confirmText: 'Xóa', danger: true }))
-        run(api('admin', 'category_delete', { id: c.id }), 'Đã xóa danh mục.', 'categories');
-    });
-  }
-}
+              main().innerHTML = `<div class="grid grid-cols-1 gap-5 lg:grid-cols-3">${col('sport', 'Loại sân')}${col('amenity', 'Tiện ích')}${col('area', 'Khu vực')}</div>`;
+              const root = main();
+              if (isSuper) {
+                on(root, 'click', '[data-add]', (e, el) => categoryForm(null, el.dataset.add));
+                on(root, 'click', '[data-edit]', (e, el) => categoryForm(list.find((c) => c.id === el.dataset.edit)));
+                on(root, 'click', '[data-toggle]', (e, el) => {
+                  const c = list.find((x) => x.id === el.dataset.toggle);
+                  run(api('admin', 'category_toggle', { id: c.id }), c.active ? 'Đã ẩn danh mục.' : 'Đã hiển thị danh mục.', 'categories');
+                });
+                on(root, 'click', '[data-del]', async (e, el) => {
+                  const c = list.find((x) => x.id === el.dataset.del);
+                  if (await confirmBox({ title: `Xóa danh mục "${esc(c.name)}"?`, message: c.courtCount ? `Đang có ${c.courtCount} sân dùng danh mục này — sân vẫn giữ nguyên, chỉ bộ lọc bị mất.` : 'Danh mục sẽ bị xóa khỏi bộ lọc tìm sân.', confirmText: 'Xóa', danger: true }))
+                    run(api('admin', 'category_delete', { id: c.id }), 'Đã xóa danh mục.', 'categories');
+                });
+              }
+            }
 
 // =====================================================================
 // NỘI DUNG WEBSITE
 // =====================================================================
-const KIND = { banner: ['Banner', 'ri-image-line'], news: ['Tin tức', 'ri-newspaper-line'], faq: ['Câu hỏi thường gặp', 'ri-question-answer-line'], policy: ['Chính sách', 'ri-file-shield-2-line'] };
-const CSTATUS = { published: ['Đang hiển thị', 'bg-primary-50 text-primary-700'], draft: ['Bản nháp', 'bg-accent-50 text-accent-800'], archived: ['Lưu trữ', 'bg-background-100 text-foreground-600'] };
+const KIND = {banner: ['Banner', 'ri-image-line'], news: ['Tin tức', 'ri-newspaper-line'], faq: ['Câu hỏi thường gặp', 'ri-question-answer-line'], policy: ['Chính sách', 'ri-file-shield-2-line'] };
+          const CSTATUS = {published: ['Đang hiển thị', 'bg-primary-50 text-primary-700'], draft: ['Bản nháp', 'bg-accent-50 text-accent-800'], archived: ['Lưu trữ', 'bg-background-100 text-foreground-600'] };
 
-function contentForm(c = null, kind = 'news') {
-  const x = c || { kind, title: '', summary: '', body: '', image: '', linkUrl: '', status: 'draft', pinned: false, sortOrder: 0 };
-  const m = modal(c ? 'Sửa nội dung' : 'Thêm nội dung', `<form class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-    <div><label class="${LABEL}">Loại</label><select name="kind" class="${INPUT}">${Object.entries(KIND).map(([k, [l]]) => `<option value="${k}" ${x.kind === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
-    <div><label class="${LABEL}">Trạng thái</label><select name="status" class="${INPUT}">${Object.entries(CSTATUS).map(([k, [l]]) => `<option value="${k}" ${x.status === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
-    <div class="sm:col-span-2"><label class="${LABEL}">Tiêu đề / câu hỏi</label><input name="title" value="${esc(x.title)}" class="${INPUT}"></div>
-    <div class="sm:col-span-2"><label class="${LABEL}">Tóm tắt</label><input name="summary" value="${esc(x.summary)}" class="${INPUT}"></div>
-    <div class="sm:col-span-2"><label class="${LABEL}">Nội dung / câu trả lời</label><textarea name="body" rows="5" class="${INPUT}">${esc(x.body)}</textarea></div>
-    <div><label class="${LABEL}">Ảnh (URL)</label><input name="image" value="${esc(x.image)}" class="${INPUT}"></div>
-    <div><label class="${LABEL}">Đường dẫn khi bấm</label><input name="linkUrl" value="${esc(x.linkUrl)}" class="${INPUT}" placeholder="/uu-dai"></div>
-    <div><label class="${LABEL}">Thứ tự</label><input type="number" name="sortOrder" value="${x.sortOrder}" class="${INPUT}"></div>
-    <label class="mt-6 flex items-center gap-2 text-sm"><input type="checkbox" name="pinned" ${x.pinned ? 'checked' : ''} class="accent-primary-500">Ghim lên đầu</label></form>`,
-    `<button type="button" data-close class="${BTN_OUT}">Hủy</button><button type="button" data-ok class="${BTN}">Lưu nội dung</button>`, 'max-w-2xl');
+          function contentForm(c = null, kind = 'news') {
+  const x = c || {kind, title: '', summary: '', body: '', image: '', linkUrl: '', status: 'draft', pinned: false, sortOrder: 0 };
+          const m = modal(c ? 'Sửa nội dung' : 'Thêm nội dung', `<form class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div><label class="${LABEL}">Loại</label><select name="kind" class="${INPUT}">${Object.entries(KIND).map(([k, [l]]) => `<option value="${k}" ${x.kind === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+            <div><label class="${LABEL}">Trạng thái</label><select name="status" class="${INPUT}">${Object.entries(CSTATUS).map(([k, [l]]) => `<option value="${k}" ${x.status === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+            <div class="sm:col-span-2"><label class="${LABEL}">Tiêu đề / câu hỏi</label><input name="title" value="${esc(x.title)}" class="${INPUT}"></div>
+            <div class="sm:col-span-2"><label class="${LABEL}">Tóm tắt</label><input name="summary" value="${esc(x.summary)}" class="${INPUT}"></div>
+            <div class="sm:col-span-2"><label class="${LABEL}">Nội dung / câu trả lời</label><textarea name="body" rows="5" class="${INPUT}">${esc(x.body)}</textarea></div>
+            <div><label class="${LABEL}">Ảnh (URL)</label><input name="image" value="${esc(x.image)}" class="${INPUT}"></div>
+            <div><label class="${LABEL}">Đường dẫn khi bấm</label><input name="linkUrl" value="${esc(x.linkUrl)}" class="${INPUT}" placeholder="/uu-dai"></div>
+            <div><label class="${LABEL}">Thứ tự</label><input type="number" name="sortOrder" value="${x.sortOrder}" class="${INPUT}"></div>
+            <label class="mt-6 flex items-center gap-2 text-sm"><input type="checkbox" name="pinned" ${x.pinned ? 'checked' : ''} class="accent-primary-500">Ghim lên đầu</label></form>`,
+          `<button type="button" data-close class="${BTN_OUT}">Hủy</button><button type="button" data-ok class="${BTN}">Lưu nội dung</button>`, 'max-w-2xl');
   m.el.querySelector('[data-ok]').addEventListener('click', async () => {
     const form = m.el.querySelector('form');
-    if (await run(api('admin', 'content_save', { ...formData(form), id: c ? c.id : '', sortOrder: Number(form.sortOrder.value) || 0, pinned: form.pinned.checked }), 'Đã lưu nội dung.', 'contents')) m.close();
+          if (await run(api('admin', 'content_save', {...formData(form), id: c ? c.id : '', sortOrder: Number(form.sortOrder.value) || 0, pinned: form.pinned.checked }), 'Đã lưu nội dung.', 'contents')) m.close();
   });
 }
 
-async function renderContent() {
+          async function renderContent() {
   const all = await get('contents', 'contents');
-  const f = filter('content', { kind: 'all' });
+          const f = filter('content', {kind: 'all' });
   const list = all.filter((c) => f.kind === 'all' || c.kind === f.kind);
-  actions().innerHTML = `<button type="button" id="ct-add" class="${BTN}"><i class="ri-add-line"></i>Thêm nội dung</button>`;
+          actions().innerHTML = `<button type="button" id="ct-add" class="${BTN}"><i class="ri-add-line"></i>Thêm nội dung</button>`;
   actions().querySelector('#ct-add').onclick = () => contentForm(null, f.kind === 'all' ? 'news' : f.kind);
-  main().innerHTML = `
-  <div class="mb-4 flex flex-wrap gap-2"><button type="button" data-k="all" class="${chip(f.kind === 'all')}">Tất cả<span class="opacity-75">${all.length}</span></button>${Object.entries(KIND).map(([k, [l, i]]) => `<button type="button" data-k="${k}" class="${chip(f.kind === k)}"><i class="${i}"></i>${l}<span class="opacity-75">${all.filter((c) => c.kind === k).length}</span></button>`).join('')}</div>
-  ${list.length ? `<div class="grid grid-cols-1 gap-3 md:grid-cols-2">${list.map((c) => `<article class="${CARD} flex gap-3 p-4">${c.image ? `<img src="${esc(c.image)}" alt="" class="h-20 w-28 shrink-0 rounded bg-background-200 object-cover" loading="lazy">` : `<span class="flex h-12 w-12 shrink-0 items-center justify-center rounded-md bg-background-100 text-foreground-500"><i class="${KIND[c.kind][1]} text-xl"></i></span>`}
+          main().innerHTML = `
+          <div class="mb-4 flex flex-wrap gap-2"><button type="button" data-k="all" class="${chip(f.kind === 'all')}">Tất cả<span class="opacity-75">${all.length}</span></button>${Object.entries(KIND).map(([k, [l, i]]) => `<button type="button" data-k="${k}" class="${chip(f.kind === k)}"><i class="${i}"></i>${l}<span class="opacity-75">${all.filter((c) => c.kind === k).length}</span></button>`).join('')}</div>
+          ${list.length ? `<div class="grid grid-cols-1 gap-3 md:grid-cols-2">${list.map((c) => `<article class="${CARD} flex gap-3 p-4">${c.image ? `<img src="${esc(c.image)}" alt="" class="h-20 w-28 shrink-0 rounded bg-background-200 object-cover" loading="lazy">` : `<span class="flex h-12 w-12 shrink-0 items-center justify-center rounded-md bg-background-100 text-foreground-500"><i class="${KIND[c.kind][1]} text-xl"></i></span>`}
     <div class="min-w-0 flex-1"><div class="flex flex-wrap items-center gap-1.5"><span class="rounded bg-background-100 px-1.5 py-0.5 text-[10px] font-semibold">${KIND[c.kind][0]}</span><span class="rounded-full px-2 py-0.5 text-[10px] font-semibold ${CSTATUS[c.status][1]}">${CSTATUS[c.status][0]}</span>${c.pinned ? '<i class="ri-pushpin-fill text-accent-500"></i>' : ''}</div>
     <p class="mt-1 font-semibold text-foreground-950">${esc(c.title)}</p><p class="line-clamp-2 text-xs text-foreground-500">${esc(c.summary || c.body)}</p>
     <div class="mt-2 flex items-center gap-1.5"><button type="button" data-edit="${c.id}" class="${BTN_SM}"><i class="ri-edit-line"></i>Sửa</button><button type="button" data-del="${c.id}" class="${BTN_SM_DANGER}"><i class="ri-delete-bin-line"></i></button><span class="ml-auto text-[11px] text-foreground-400">${formatDateTime(c.updatedAt)}</span></div></div></article>`).join('')}</div>` : emptyState('ri-article-line', 'Chưa có nội dung')}`;
-  const root = main();
-  on(root, 'click', '[data-k]', (e, el) => { f.kind = el.dataset.k; render(); });
+          const root = main();
+  on(root, 'click', '[data-k]', (e, el) => {f.kind = el.dataset.k; render(); });
   on(root, 'click', '[data-edit]', (e, el) => contentForm(all.find((c) => c.id === el.dataset.edit)));
   on(root, 'click', '[data-del]', async (e, el) => {
-    if (await confirmBox({ title: 'Xóa nội dung?', message: 'Nội dung sẽ không còn hiển thị trên website.', confirmText: 'Xóa', danger: true })) run(api('admin', 'content_delete', { id: el.dataset.del }), 'Đã xóa nội dung.', 'contents');
+    if (await confirmBox({title: 'Xóa nội dung?', message: 'Nội dung sẽ không còn hiển thị trên website.', confirmText: 'Xóa', danger: true })) run(api('admin', 'content_delete', {id: el.dataset.del }), 'Đã xóa nội dung.', 'contents');
   });
 }
 
-// =====================================================================
-// KIỂM DUYỆT & BÁO CÁO
-// =====================================================================
-const RSTATUS = { open: ['Mới', 'bg-accent-100 text-accent-800'], reviewing: ['Đang xử lý', 'bg-secondary-50 text-secondary-800'], resolved: ['Đã xử lý', 'bg-primary-50 text-primary-700'], rejected: ['Bác bỏ', 'bg-background-100 text-foreground-600'] };
-const MSTATUS = { approved: ['Đang hiển thị', 'bg-primary-50 text-primary-700'], pending: ['Chờ duyệt', 'bg-accent-50 text-accent-800'], hidden: ['Đã ẩn', 'bg-background-200 text-foreground-700'] };
-const SEV = { low: ['Thấp', 'text-foreground-500'], medium: ['Trung bình', 'text-accent-700'], high: ['Cao', 'text-accent-800 font-bold'] };
-const TTYPE = { review: 'Đánh giá', court: 'Sân', account: 'Tài khoản', booking: 'Đơn đặt sân' };
+          // =====================================================================
+          // KIỂM DUYỆT & BÁO CÁO
+          // =====================================================================
+          const RSTATUS = {open: ['Mới', 'bg-accent-100 text-accent-800'], reviewing: ['Đang xử lý', 'bg-secondary-50 text-secondary-800'], resolved: ['Đã xử lý', 'bg-primary-50 text-primary-700'], rejected: ['Bác bỏ', 'bg-background-100 text-foreground-600'] };
+          const MSTATUS = {approved: ['Đang hiển thị', 'bg-primary-50 text-primary-700'], pending: ['Chờ duyệt', 'bg-accent-50 text-accent-800'], hidden: ['Đã ẩn', 'bg-background-200 text-foreground-700'] };
+          const SEV = {low: ['Thấp', 'text-foreground-500'], medium: ['Trung bình', 'text-accent-700'], high: ['Cao', 'text-accent-800 font-bold'] };
+          const TTYPE = {review: 'Đánh giá', court: 'Sân', account: 'Tài khoản', booking: 'Đơn đặt sân' };
 
-async function renderModeration() {
+          async function renderModeration() {
   const d = await get('moderation', 'moderation');
-  const f = filter('moderation', { view: 'reviews', rs: 'all', ps: 'all' });
+          const f = filter('moderation', {view: 'reviews', rs: 'all', ps: 'all' });
   const reviews = d.reviews.filter((r) => f.rs === 'all' || r.moderationStatus === f.rs);
   const reports = d.reports.filter((r) => f.ps === 'all' || r.status === f.ps);
-  main().innerHTML = `
-  <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">${statCard('ri-time-line', 'Đánh giá chờ duyệt', d.reviews.filter((r) => r.moderationStatus === 'pending').length, '', 'accent')}${statCard('ri-eye-off-line', 'Đánh giá đã ẩn', d.reviews.filter((r) => r.moderationStatus === 'hidden').length, '', 'neutral')}${statCard('ri-flag-line', 'Báo cáo mới', d.reports.filter((r) => r.status === 'open').length, '', 'accent')}${statCard('ri-checkbox-circle-line', 'Báo cáo đã xử lý', d.reports.filter((r) => r.status === 'resolved').length)}</div>
-  <div class="mt-5 mb-4 flex rounded-md border border-background-300 bg-white p-0.5 sm:inline-flex">${[['reviews', 'Đánh giá của khách'], ['reports', 'Báo cáo vi phạm']].map(([k, l]) => `<button type="button" data-view="${k}" class="flex-1 whitespace-nowrap rounded px-4 py-2 text-sm font-semibold ${f.view === k ? 'bg-primary-500 text-white' : 'text-foreground-700'}">${l}</button>`).join('')}</div>
-  ${f.view === 'reviews' ? `
+          main().innerHTML = `
+          <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">${statCard('ri-time-line', 'Đánh giá chờ duyệt', d.reviews.filter((r) => r.moderationStatus === 'pending').length, '', 'accent')}${statCard('ri-eye-off-line', 'Đánh giá đã ẩn', d.reviews.filter((r) => r.moderationStatus === 'hidden').length, '', 'neutral')}${statCard('ri-flag-line', 'Báo cáo mới', d.reports.filter((r) => r.status === 'open').length, '', 'accent')}${statCard('ri-checkbox-circle-line', 'Báo cáo đã xử lý', d.reports.filter((r) => r.status === 'resolved').length)}</div>
+          <div class="mt-5 mb-4 flex rounded-md border border-background-300 bg-white p-0.5 sm:inline-flex">${[['reviews', 'Đánh giá của khách'], ['reports', 'Báo cáo vi phạm']].map(([k, l]) => `<button type="button" data-view="${k}" class="flex-1 whitespace-nowrap rounded px-4 py-2 text-sm font-semibold ${f.view === k ? 'bg-primary-500 text-white' : 'text-foreground-700'}">${l}</button>`).join('')}</div>
+          ${f.view === 'reviews' ? `
     <div class="mb-3 flex flex-wrap gap-2">${[['all', 'Tất cả'], ...Object.entries(MSTATUS).map(([k, [l]]) => [k, l])].map(([k, l]) => `<button type="button" data-rs="${k}" class="${chip(f.rs === k)}">${l}</button>`).join('')}</div>
     <div class="space-y-3">${reviews.map((r) => `<article class="${CARD} p-4"><div class="flex flex-wrap items-start justify-between gap-2"><div><p class="text-sm font-semibold">${esc(r.name)} <span class="text-accent-500">${'★'.repeat(r.rating)}</span></p><p class="text-xs text-foreground-500">${esc(r.courtName)} · ${esc(r.dateLabel)}${r.verified ? ' · Đã chơi' : ''}</p></div><span class="rounded-full px-2.5 py-1 text-[11px] font-semibold ${MSTATUS[r.moderationStatus][1]}">${MSTATUS[r.moderationStatus][0]}</span></div>
       <p class="mt-2 text-sm text-foreground-800">${esc(r.comment)}</p>
       ${r.moderationNote ? `<p class="mt-2 rounded bg-background-100 px-2.5 py-1.5 text-xs text-foreground-600"><i class="ri-sticky-note-line"></i> ${esc(r.moderationNote)}${r.moderatedBy ? ` — ${esc(r.moderatedBy)}` : ''}</p>` : ''}
       <div class="mt-3 flex gap-1.5">${r.moderationStatus !== 'approved' ? `<button type="button" data-approve="${r.id}" class="${BTN_SM_PRI}"><i class="ri-eye-line"></i>Cho hiển thị</button>` : ''}${r.moderationStatus !== 'hidden' ? `<button type="button" data-hide="${r.id}" class="${BTN_SM_DANGER}"><i class="ri-eye-off-line"></i>Ẩn đánh giá</button>` : ''}</div></article>`).join('') || emptyState('ri-star-smile-line', 'Không có đánh giá phù hợp')}</div>`
-      : `
+            : `
     <div class="mb-3 flex flex-wrap gap-2">${[['all', 'Tất cả'], ...Object.entries(RSTATUS).map(([k, [l]]) => [k, l])].map(([k, l]) => `<button type="button" data-ps="${k}" class="${chip(f.ps === k)}">${l}<span class="opacity-75">${d.reports.filter((r) => k === 'all' || r.status === k).length}</span></button>`).join('')}</div>
     <div class="space-y-3">${reports.map((r) => `<article class="${CARD} p-4"><div class="flex flex-wrap items-start justify-between gap-2"><div><p class="text-sm font-semibold"><i class="ri-flag-2-fill text-accent-600"></i> ${esc(r.reason)}</p><p class="text-xs text-foreground-500">${TTYPE[r.targetType]}: <b>${esc(r.targetLabel)}</b> · Người báo: ${esc(r.reporterName)}${r.reporterContact ? ` (${esc(r.reporterContact)})` : ''} · ${formatDateTime(r.createdAt)}</p></div><div class="flex items-center gap-2"><span class="text-xs ${SEV[r.severity][1]}">Mức ${SEV[r.severity][0]}</span><span class="rounded-full px-2.5 py-1 text-[11px] font-semibold ${RSTATUS[r.status][1]}">${RSTATUS[r.status][0]}</span></div></div>
       ${r.detail ? `<p class="mt-2 text-sm text-foreground-700">${esc(r.detail)}</p>` : ''}
       ${r.resolutionNote ? `<p class="mt-2 rounded bg-primary-50 px-2.5 py-1.5 text-xs text-primary-800"><b>Kết quả:</b> ${esc(r.resolutionNote)}${r.resolvedAt ? ` · ${formatDateTime(r.resolvedAt)}` : ''}</p>` : ''}
       <div class="mt-3 flex flex-wrap gap-1.5">${r.status === 'open' ? `<button type="button" data-rp="${r.id}" data-to="reviewing" class="${BTN_SM}"><i class="ri-hand-heart-line"></i>Tiếp nhận</button>` : ''}${['open', 'reviewing'].includes(r.status) ? `<button type="button" data-rp="${r.id}" data-to="resolved" class="${BTN_SM_PRI}"><i class="ri-check-line"></i>Đã xử lý</button><button type="button" data-rp="${r.id}" data-to="rejected" class="${BTN_SM}"><i class="ri-close-line"></i>Bác bỏ</button>` : `<button type="button" data-rp="${r.id}" data-to="open" class="${BTN_SM}"><i class="ri-arrow-go-back-line"></i>Mở lại</button>`}</div></article>`).join('') || emptyState('ri-flag-line', 'Không có báo cáo')}</div>`}`;
-  const root = main();
-  on(root, 'click', '[data-view]', (e, el) => { f.view = el.dataset.view; render(); });
-  on(root, 'click', '[data-rs]', (e, el) => { f.rs = el.dataset.rs; render(); });
-  on(root, 'click', '[data-ps]', (e, el) => { f.ps = el.dataset.ps; render(); });
-  on(root, 'click', '[data-approve]', (e, el) => run(api('admin', 'review_moderate', { id: el.dataset.approve, status: 'approved' }), 'Đánh giá đã hiển thị.', 'moderation'));
+          const root = main();
+  on(root, 'click', '[data-view]', (e, el) => {f.view = el.dataset.view; render(); });
+  on(root, 'click', '[data-rs]', (e, el) => {f.rs = el.dataset.rs; render(); });
+  on(root, 'click', '[data-ps]', (e, el) => {f.ps = el.dataset.ps; render(); });
+  on(root, 'click', '[data-approve]', (e, el) => run(api('admin', 'review_moderate', {id: el.dataset.approve, status: 'approved' }), 'Đánh giá đã hiển thị.', 'moderation'));
   on(root, 'click', '[data-hide]', async (e, el) => {
     if (el.disabled || el.dataset.busy === '1') return;
-    el.dataset.busy = '1';
-    try {
-      const note = await askNote('Ẩn đánh giá', 'Lý do ẩn (lưu trong ghi chú kiểm duyệt)', { min: 5, confirm: 'Ẩn đánh giá', danger: true });
-      if (note !== null) await run(api('admin', 'review_moderate', { id: el.dataset.hide, status: 'hidden', note }), 'Đã ẩn đánh giá.', 'moderation');
+          el.dataset.busy = '1';
+          try {
+      const note = await askNote('Ẩn đánh giá', 'Lý do ẩn (lưu trong ghi chú kiểm duyệt)', {min: 5, confirm: 'Ẩn đánh giá', danger: true });
+          if (note !== null) await run(api('admin', 'review_moderate', {id: el.dataset.hide, status: 'hidden', note }), 'Đã ẩn đánh giá.', 'moderation');
     } finally {
-      el.dataset.busy = '0';
+            el.dataset.busy = '0';
     }
   });
   on(root, 'click', '[data-rp]', async (e, el) => {
     if (el.disabled || el.dataset.busy === '1') return;
-    el.dataset.busy = '1';
-    try {
+          el.dataset.busy = '1';
+          try {
       const to = el.dataset.to;
       const rep = d.reports.find((r) => r.id === el.dataset.rp);
-      let note = rep?.resolutionNote;
-      if (to === 'resolved' || to === 'rejected') {
-        note = await askNote(to === 'resolved' ? 'Ghi kết quả xử lý' : 'Lý do bác bỏ', 'Nội dung', { min: 5, value: rep?.resolutionNote || '' });
-        if (note === null) return;
+          let note = rep?.resolutionNote;
+          if (to === 'resolved' || to === 'rejected') {
+            note = await askNote(to === 'resolved' ? 'Ghi kết quả xử lý' : 'Lý do bác bỏ', 'Nội dung', { min: 5, value: rep?.resolutionNote || '' });
+          if (note === null) return;
       }
-      await run(api('admin', 'report_update', { id: rep.id, status: to, note }), 'Đã cập nhật báo cáo.', 'moderation');
+          await run(api('admin', 'report_update', {id: rep.id, status: to, note }), 'Đã cập nhật báo cáo.', 'moderation');
     } finally {
-      el.dataset.busy = '0';
+            el.dataset.busy = '0';
     }
   });
 }
 
-// =====================================================================
-// KHUYẾN MÃI
-// =====================================================================
-const PSTATE = { active: ['Đang chạy', 'bg-primary-50 text-primary-700'], upcoming: ['Sắp diễn ra', 'bg-secondary-50 text-secondary-800'], expired: ['Hết hạn', 'bg-background-100 text-foreground-600'], paused: ['Tạm dừng', 'bg-accent-50 text-accent-800'] };
+          // =====================================================================
+          // KHUYẾN MÃI
+          // =====================================================================
+          const PSTATE = {active: ['Đang chạy', 'bg-primary-50 text-primary-700'], upcoming: ['Sắp diễn ra', 'bg-secondary-50 text-secondary-800'], expired: ['Hết hạn', 'bg-background-100 text-foreground-600'], paused: ['Tạm dừng', 'bg-accent-50 text-accent-800'] };
 
-async function renderPromotions() {
+          async function renderPromotions() {
   const d = await get('promotions', 'promotions');
   const valid = d.redemptions.filter((r) => r.status !== 'cancelled');
-  const rows = d.promotions.map((p) => { const l = valid.filter((r) => r.code === p.code); return { p, uses: l.length, discount: l.reduce((s, r) => s + r.discount, 0), revenue: l.reduce((s, r) => s + r.paidTotal, 0), st: promotionState(p, TODAY) }; }).sort((a, b) => b.revenue - a.revenue);
+  const rows = d.promotions.map((p) => { const l = valid.filter((r) => r.code === p.code); return {p, uses: l.length, discount: l.reduce((s, r) => s + r.discount, 0), revenue: l.reduce((s, r) => s + r.paidTotal, 0), st: promotionState(p, TODAY) }; }).sort((a, b) => b.revenue - a.revenue);
   const totalDisc = valid.reduce((s, r) => s + r.discount, 0);
   const totalRev = valid.reduce((s, r) => s + r.paidTotal, 0);
-  main().innerHTML = `
-  <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">${statCard('ri-coupon-3-line', 'Mã đang chạy', rows.filter((r) => r.st === 'active').length, `${rows.length} mã trên hệ thống`)}${statCard('ri-shopping-bag-3-line', 'Lượt sử dụng', valid.length, '', 'secondary')}${statCard('ri-price-tag-3-line', 'Ngân sách đã giảm', money(totalDisc), '', 'accent')}${statCard('ri-money-dollar-circle-line', 'Doanh thu mang lại', money(totalRev), totalDisc ? `ROI ≈ ${(totalRev / totalDisc).toFixed(1)} lần` : '', 'neutral')}</div>
-  <section class="${CARD} mt-5 overflow-hidden">${sectionTitle('Xếp hạng hiệu quả mã giảm giá')}${rows.length ? table(['#', 'Mã · chương trình', 'Đơn vị phát hành', 'Điều kiện', '>Lượt dùng', '>Đã giảm', '>Doanh thu', 'Trạng thái', ''], rows.map((r, i) => `<tr>${td(`<b>${i + 1}</b>`)}${td(`<p class="font-mono font-bold text-primary-700">${esc(r.p.code)}</p><p class="text-xs">${esc(r.p.title)}</p>`)}${td(`<span class="text-xs">${esc(r.p.ownerName || 'Hệ thống')}</span>`)}${td(`<p class="text-xs font-semibold text-accent-700">${esc(describeDiscount(r.p))}</p><p class="text-[11px] text-foreground-500">${esc(describeConditions(r.p))}</p>`)}${td(`${r.uses}${r.p.usageLimit ? `/${r.p.usageLimit}` : ''}`, 'text-right')}${td(money(r.discount), 'text-right')}${td(money(r.revenue), 'text-right font-semibold')}${td(`<span class="rounded-full px-2 py-1 text-[11px] font-semibold ${PSTATE[r.st][1]}">${PSTATE[r.st][0]}</span>`)}${td(`<button type="button" data-toggle="${r.p.id}" class="${BTN_SM}">${r.p.status === 'paused' ? 'Mở lại' : 'Tạm dừng'}</button>`, 'text-right')}</tr>`).join(''), 1060) : `<div class="p-4">${emptyState('ri-coupon-3-line', 'Chưa có mã giảm giá')}</div>`}</section>
-  <section class="${CARD} mt-5 overflow-hidden">${sectionTitle('Lượt dùng mã gần đây')}${d.redemptions.length ? table(['Mã', 'Đơn', 'Khách', 'Sân · ngày', '>Đã giảm', '>Khách trả', 'Trạng thái'], d.redemptions.slice(0, 20).map((r) => `<tr>${td(`<span class="font-mono text-xs font-bold text-primary-700">${esc(r.code)}</span>`)}${td(`<span class="font-mono text-xs">${esc(r.bookingCode)}</span>`)}${td(esc(r.customerName))}${td(`<span class="text-xs">${esc(r.courtName)}<br>${dateText(r.bookingDate)}</span>`)}${td(`-${money(r.discount)}`, 'text-right text-accent-700')}${td(money(r.paidTotal), 'text-right font-semibold')}${td(statusBadge(r.status))}</tr>`).join(''), 820) : '<p class="px-4 py-5 text-sm text-foreground-500">Chưa có lượt dùng mã.</p>'}</section>`;
+          main().innerHTML = `
+          <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">${statCard('ri-coupon-3-line', 'Mã đang chạy', rows.filter((r) => r.st === 'active').length, `${rows.length} mã trên hệ thống`)}${statCard('ri-shopping-bag-3-line', 'Lượt sử dụng', valid.length, '', 'secondary')}${statCard('ri-price-tag-3-line', 'Ngân sách đã giảm', money(totalDisc), '', 'accent')}${statCard('ri-money-dollar-circle-line', 'Doanh thu mang lại', money(totalRev), totalDisc ? `ROI ≈ ${(totalRev / totalDisc).toFixed(1)} lần` : '', 'neutral')}</div>
+          <section class="${CARD} mt-5 overflow-hidden">${sectionTitle('Xếp hạng hiệu quả mã giảm giá')}${rows.length ? table(['#', 'Mã · chương trình', 'Đơn vị phát hành', 'Điều kiện', '>Lượt dùng', '>Đã giảm', '>Doanh thu', 'Trạng thái', ''], rows.map((r, i) => `<tr>${td(`<b>${i + 1}</b>`)}${td(`<p class="font-mono font-bold text-primary-700">${esc(r.p.code)}</p><p class="text-xs">${esc(r.p.title)}</p>`)}${td(`<span class="text-xs">${esc(r.p.ownerName || 'Hệ thống')}</span>`)}${td(`<p class="text-xs font-semibold text-accent-700">${esc(describeDiscount(r.p))}</p><p class="text-[11px] text-foreground-500">${esc(describeConditions(r.p))}</p>`)}${td(`${r.uses}${r.p.usageLimit ? `/${r.p.usageLimit}` : ''}`, 'text-right')}${td(money(r.discount), 'text-right')}${td(money(r.revenue), 'text-right font-semibold')}${td(`<span class="rounded-full px-2 py-1 text-[11px] font-semibold ${PSTATE[r.st][1]}">${PSTATE[r.st][0]}</span>`)}${td(`<button type="button" data-toggle="${r.p.id}" class="${BTN_SM}">${r.p.status === 'paused' ? 'Mở lại' : 'Tạm dừng'}</button>`, 'text-right')}</tr>`).join(''), 1060) : `<div class="p-4">${emptyState('ri-coupon-3-line', 'Chưa có mã giảm giá')}</div>`}</section>
+          <section class="${CARD} mt-5 overflow-hidden">${sectionTitle('Lượt dùng mã gần đây')}${d.redemptions.length ? table(['Mã', 'Đơn', 'Khách', 'Sân · ngày', '>Đã giảm', '>Khách trả', 'Trạng thái'], d.redemptions.slice(0, 20).map((r) => `<tr>${td(`<span class="font-mono text-xs font-bold text-primary-700">${esc(r.code)}</span>`)}${td(`<span class="font-mono text-xs">${esc(r.bookingCode)}</span>`)}${td(esc(r.customerName))}${td(`<span class="text-xs">${esc(r.courtName)}<br>${dateText(r.bookingDate)}</span>`)}${td(`-${money(r.discount)}`, 'text-right text-accent-700')}${td(money(r.paidTotal), 'text-right font-semibold')}${td(statusBadge(r.status))}</tr>`).join(''), 820) : '<p class="px-4 py-5 text-sm text-foreground-500">Chưa có lượt dùng mã.</p>'}</section>`;
   on(main(), 'click', '[data-toggle]', (e, el) => {
     const p = d.promotions.find((x) => x.id === el.dataset.toggle);
-    run(api('admin', 'promotion_status', { id: p.id, status: p.status === 'paused' ? 'active' : 'paused' }), 'Đã cập nhật mã.', 'promotions');
+          run(api('admin', 'promotion_status', {id: p.id, status: p.status === 'paused' ? 'active' : 'paused' }), 'Đã cập nhật mã.', 'promotions');
   });
 }
 
-// =====================================================================
-// NHẬT KÝ
-// =====================================================================
-async function renderAudit() {
+          // =====================================================================
+          // NHẬT KÝ
+          // =====================================================================
+          async function renderAudit() {
   const all = await get('audit', 'audit');
-  const f = filter('audit', { module: 'all', level: 'all', q: '' });
-  const q = f.q.toLowerCase();
+          const f = filter('audit', {module: 'all', level: 'all', q: '' });
+          const q = f.q.toLowerCase();
   const list = all.filter((a) => f.module === 'all' || a.module === f.module).filter((a) => f.level === 'all' || a.level === f.level).filter((a) => !q || `${a.actorName} ${a.action} ${a.targetLabel} ${a.detail}`.toLowerCase().includes(q));
-  const mods = PAGE.modules;
-  const LV = { info: ['Thông tin', 'bg-secondary-50 text-secondary-800'], success: ['Thành công', 'bg-primary-50 text-primary-700'], warning: ['Cảnh báo', 'bg-accent-50 text-accent-800'], danger: ['Nhạy cảm', 'bg-accent-100 text-accent-900'] };
-  actions().innerHTML = `<button type="button" id="au-csv" class="${BTN_OUT}"><i class="ri-file-excel-2-line"></i>Xuất nhật ký</button>`;
+          const mods = PAGE.modules;
+          const LV = {info: ['Thông tin', 'bg-secondary-50 text-secondary-800'], success: ['Thành công', 'bg-primary-50 text-primary-700'], warning: ['Cảnh báo', 'bg-accent-50 text-accent-800'], danger: ['Nhạy cảm', 'bg-accent-100 text-accent-900'] };
+          actions().innerHTML = `<button type="button" id="au-csv" class="${BTN_OUT}"><i class="ri-file-excel-2-line"></i>Xuất nhật ký</button>`;
   actions().querySelector('#au-csv').onclick = () => downloadCsv([['Thời gian', 'Người thực hiện', 'Bộ quyền', 'Mục', 'Thao tác', 'Đối tượng', 'Chi tiết', 'Mức'], ...list.map((a) => [formatDateTime(a.createdAt), a.actorName, a.actorRole, a.module, a.action, a.targetLabel, a.detail, a.level])], `nhat-ky-quan-tri-${TODAY}.csv`);
-  main().innerHTML = `
-  <div class="mb-4 grid grid-cols-1 gap-2 sm:grid-cols-[1fr_200px_160px]">${search('au-q', f.q, 'Tìm người thực hiện, thao tác, đối tượng...')}<select id="au-mod" class="${INPUT}"><option value="all">Mọi mục</option>${mods.map((m) => `<option value="${m.key}" ${f.module === m.key ? 'selected' : ''}>${m.label}</option>`).join('')}</select><select id="au-lv" class="${INPUT}"><option value="all">Mọi mức</option>${Object.entries(LV).map(([k, [l]]) => `<option value="${k}" ${f.level === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
-  <div class="${CARD} overflow-hidden">${list.length ? table(['Thời gian', 'Người thực hiện', 'Thao tác', 'Đối tượng', 'Mức'], list.map((a) => `<tr>${td(`<span class="whitespace-nowrap text-xs">${formatDateTime(a.createdAt)}</span>`)}${td(`<p class="font-semibold">${esc(a.actorName)}</p><p class="text-[11px] text-foreground-500">${esc(a.actorRole)}</p>`)}${td(`<p>${esc(a.action)}</p><p class="text-[11px] text-foreground-500">${esc((mods.find((m) => m.key === a.module) || {}).label || a.module)}</p>`)}${td(`<p>${esc(a.targetLabel)}</p>${a.detail ? `<p class="text-[11px] text-foreground-500">${esc(a.detail)}</p>` : ''}`)}${td(`<span class="rounded-full px-2 py-1 text-[11px] font-semibold ${LV[a.level][1]}">${LV[a.level][0]}</span>`)}</tr>`).join(''), 820) : `<div class="p-4">${emptyState('ri-history-line', 'Không có thao tác phù hợp')}</div>`}</div>`;
-  const root = main();
-  [['#au-q', 'q'], ['#au-mod', 'module'], ['#au-lv', 'level']].forEach(([s, k]) => root.querySelector(s).addEventListener('change', (e) => { f[k] = e.target.value; render(); }));
+          main().innerHTML = `
+          <div class="mb-4 grid grid-cols-1 gap-2 sm:grid-cols-[1fr_200px_160px]">${search('au-q', f.q, 'Tìm người thực hiện, thao tác, đối tượng...')}<select id="au-mod" class="${INPUT}"><option value="all">Mọi mục</option>${mods.map((m) => `<option value="${m.key}" ${f.module === m.key ? 'selected' : ''}>${m.label}</option>`).join('')}</select><select id="au-lv" class="${INPUT}"><option value="all">Mọi mức</option>${Object.entries(LV).map(([k, [l]]) => `<option value="${k}" ${f.level === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+          <div class="${CARD} overflow-hidden">${list.length ? table(['Thời gian', 'Người thực hiện', 'Thao tác', 'Đối tượng', 'Mức'], list.map((a) => `<tr>${td(`<span class="whitespace-nowrap text-xs">${formatDateTime(a.createdAt)}</span>`)}${td(`<p class="font-semibold">${esc(a.actorName)}</p><p class="text-[11px] text-foreground-500">${esc(a.actorRole)}</p>`)}${td(`<p>${esc(a.action)}</p><p class="text-[11px] text-foreground-500">${esc((mods.find((m) => m.key === a.module) || {}).label || a.module)}</p>`)}${td(`<p>${esc(a.targetLabel)}</p>${a.detail ? `<p class="text-[11px] text-foreground-500">${esc(a.detail)}</p>` : ''}`)}${td(`<span class="rounded-full px-2 py-1 text-[11px] font-semibold ${LV[a.level][1]}">${LV[a.level][0]}</span>`)}</tr>`).join(''), 820) : `<div class="p-4">${emptyState('ri-history-line', 'Không có thao tác phù hợp')}</div>`}</div>`;
+          const root = main();
+  [['#au-q', 'q'], ['#au-mod', 'module'], ['#au-lv', 'level']].forEach(([s, k]) => root.querySelector(s).addEventListener('change', (e) => {f[k] = e.target.value; render(); }));
 }
 
-// =====================================================================
-// CẤU TRÚC SITEMAP ADMIN (Sub-tab cho Tài khoản, Sân, Thanh toán & đối soát,
-// Nội dung & khuyến mãi, Báo cáo doanh thu, Quản lý AI, Cấu hình hệ thống)
-// =====================================================================
-const adminSub = {};
+          // =====================================================================
+          // CẤU TRÚC SITEMAP ADMIN (Sub-tab cho Tài khoản, Sân, Thanh toán & đối soát,
+          // Nội dung & khuyến mãi, Báo cáo doanh thu, Quản lý AI, Cấu hình hệ thống)
+          // =====================================================================
+          const adminSub = { };
 const getAdminSub = (tab, def) => {
   if (!adminSub[tab]) adminSub[tab] = PAGE.tab === tab && PAGE.sub ? PAGE.sub : def;
-  return adminSub[tab];
+          return adminSub[tab];
 };
 
-function mountAdminSubBar(tab, items, active) {
+          function mountAdminSubBar(tab, items, active) {
   const host = main();
-  const bar = document.createElement('div');
-  bar.className = 'mb-5 flex flex-wrap items-center gap-1.5 rounded-lg border border-background-200 bg-white p-1.5';
-  bar.innerHTML = items
-    .map(
+          const bar = document.createElement('div');
+          bar.className = 'mb-5 flex flex-wrap items-center gap-1.5 rounded-lg border border-background-200 bg-white p-1.5';
+          bar.innerHTML = items
+          .map(
       ([k, label, icon]) => `<button type="button" data-ad-sub="${k}" class="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md px-3.5 py-2 text-xs font-semibold transition-colors ${
         active === k ? 'bg-primary-500 text-white shadow-sm' : 'text-foreground-600 hover:bg-background-100 hover:text-foreground-950'
       }"><i class="${icon} text-sm" aria-hidden="true"></i>${label}</button>`,
-    )
-    .join('');
-  host.prepend(bar);
+          )
+          .join('');
+          host.prepend(bar);
   bar.addEventListener('click', (e) => {
     const b = e.target.closest('[data-ad-sub]');
-    if (!b || b.dataset.adSub === active) return;
-    adminSub[tab] = b.dataset.adSub;
-    render();
+          if (!b || b.dataset.adSub === active) return;
+          adminSub[tab] = b.dataset.adSub;
+          render();
   });
 }
 
-async function renderSitemapAccounts() {
+          async function renderSitemapAccounts() {
   const sub = getAdminSub('accounts', 'all');
-  if (sub === 'owners') {
-    await renderOwners();
+          if (sub === 'owners') {
+            await renderOwners();
   } else {
-    const f = filter('accounts', { role: 'all', status: 'all', q: '', page: 1 });
-    if (sub === 'customers') f.role = 'customer';
-    else if (sub === 'admins') f.role = 'admin';
-    else if (sub === 'all' && f.role !== 'all' && !f._manual) f.role = 'all';
-    await renderAccounts();
+    const f = filter('accounts', {role: 'all', status: 'all', q: '', page: 1 });
+          if (sub === 'customers') f.role = 'customer';
+          else if (sub === 'admins') f.role = 'admin';
+          else if (sub === 'all' && f.role !== 'all' && !f._manual) f.role = 'all';
+          await renderAccounts();
   }
-  mountAdminSubBar(
-    'accounts',
-    [
-      ['all', 'Tất cả & Duyệt chủ sân', 'ri-group-line'],
-      ['customers', 'Tài khoản khách hàng', 'ri-user-line'],
-      ['owners', 'Tài khoản chủ sân', 'ri-store-2-line'],
-      ['admins', 'Quản trị viên & phân quyền', 'ri-shield-user-line'],
-    ],
-    sub,
-  );
+          mountAdminSubBar(
+          'accounts',
+          [
+          ['all', 'Tất cả & Duyệt chủ sân', 'ri-group-line'],
+          ['customers', 'Tài khoản khách hàng', 'ri-user-line'],
+          ['owners', 'Tài khoản chủ sân', 'ri-store-2-line'],
+          ['admins', 'Quản trị viên & phân quyền', 'ri-shield-user-line'],
+          ],
+          sub,
+          );
 }
 
-async function renderSitemapCourts() {
+          async function renderSitemapCourts() {
   const sub = getAdminSub('courts', 'all');
-  const d = await get('courts', 'courts');
-  if (sub === 'all') {
-    await renderCourts();
+          const d = await get('courts', 'courts');
+          if (sub === 'all') {
+            await renderCourts();
   } else if (sub === 'pending') {
     const pending = d.courts.filter((c) => !c.deletedAt && c.status === 'pending');
-    main().innerHTML = `<section class="${CARD} overflow-hidden">
-      ${sectionTitle(`Sân mới chờ duyệt (${pending.length})`, '<span class="text-xs text-foreground-500">Kiểm tra thông tin sân trước khi hiển thị công khai</span>')}
-      ${pending.length ? table(['Sân · địa chỉ', 'Chủ sân', 'Giá thuê', '>Thao tác'], pending.map((c) => `<tr>
+          main().innerHTML = `<section class="${CARD} overflow-hidden">
+            ${sectionTitle(`Sân mới chờ duyệt (${pending.length})`, '<span class="text-xs text-foreground-500">Kiểm tra thông tin sân trước khi hiển thị công khai</span>')}
+            ${pending.length ? table(['Sân · địa chỉ', 'Chủ sân', 'Giá thuê', '>Thao tác'], pending.map((c) => `<tr>
         ${td(`<p class="font-semibold">${esc(c.name)}</p><p class="text-xs text-foreground-500">${esc(c.sportLabel)} · ${esc(c.address)}</p>`)}
         ${td(esc(c.ownerName || 'Hệ thống'))}
         ${td(`${money(c.pricePerHour)}/giờ`)}
         ${td(`<div class="flex justify-end gap-1.5"><button type="button" data-approve-court="${c.id}" class="${BTN_SM_PRI}"><i class="ri-check-line"></i>Duyệt mở sân</button><button type="button" data-pause-court="${c.id}" class="${BTN_SM_DANGER}">Từ chối</button></div>`)}
       </tr>`).join(''), 720) : `<div class="p-6">${emptyState('ri-checkbox-circle-line', 'Không có sân mới nào đang chờ duyệt', 'Mọi sân đã được xét duyệt và hoạt động trên nền tảng.')}</div>`}
-    </section>`;
-    on(main(), 'click', '[data-approve-court]', (e, el) => run(() => api('admin', 'court_status', { id: el.dataset.approveCourt, status: 'active' }), 'Đã duyệt mở sân công khai.', 'courts'));
+          </section>`;
+    on(main(), 'click', '[data-approve-court]', (e, el) => run(() => api('admin', 'court_status', {id: el.dataset.approveCourt, status: 'active' }), 'Đã duyệt mở sân công khai.', 'courts'));
     on(main(), 'click', '[data-pause-court]', async (e, el) => {
-      const reason = await askNote('Từ chối / Tạm ngưng sân', 'Lý do (tối thiểu 5 ký tự)', { min: 5, confirm: 'Xác nhận', danger: true });
-      if (reason !== null) run(() => api('admin', 'court_status', { id: el.dataset.pauseCourt, status: 'paused', reason }), 'Đã tạm ngưng sân.', 'courts');
+      const reason = await askNote('Từ chối / Tạm ngưng sân', 'Lý do (tối thiểu 5 ký tự)', {min: 5, confirm: 'Xác nhận', danger: true });
+      if (reason !== null) run(() => api('admin', 'court_status', {id: el.dataset.pauseCourt, status: 'paused', reason }), 'Đã tạm ngưng sân.', 'courts');
     });
   } else {
     const paused = d.courts.filter((c) => c.deletedAt || c.status === 'paused');
-    main().innerHTML = `<section class="${CARD} overflow-hidden">
-      ${sectionTitle(`Sân đang tạm ngưng / gỡ vi phạm (${paused.length})`)}
-      ${paused.length ? table(['Sân · khu vực', 'Chủ sân', 'Trạng thái', '>Thao tác'], paused.map((c) => `<tr>
+          main().innerHTML = `<section class="${CARD} overflow-hidden">
+            ${sectionTitle(`Sân đang tạm ngưng / gỡ vi phạm (${paused.length})`)}
+            ${paused.length ? table(['Sân · khu vực', 'Chủ sân', 'Trạng thái', '>Thao tác'], paused.map((c) => `<tr>
         ${td(`<p class="font-semibold">${esc(c.name)}</p><p class="text-xs text-foreground-500">${esc(c.address)}</p>`)}
         ${td(esc(c.ownerName || 'Hệ thống'))}
         ${td(c.deletedAt ? '<span class="rounded-full bg-accent-100 px-2 py-0.5 text-[11px] font-bold text-accent-800">Đã gỡ</span>' : '<span class="rounded-full bg-accent-50 px-2 py-0.5 text-[11px] font-bold text-accent-700">Tạm ngưng</span>')}
         ${td(`<div class="flex justify-end gap-1.5">${c.deletedAt ? `<button type="button" data-res-c="${c.id}" class="${BTN_SM}"><i class="ri-arrow-go-back-line"></i>Khôi phục</button>` : `<button type="button" data-op-c="${c.id}" class="${BTN_SM_PRI}"><i class="ri-play-line"></i>Mở lại</button>`}</div>`)}
       </tr>`).join(''), 720) : `<div class="p-6">${emptyState('ri-shield-check-line', 'Không có sân nào đang bị tạm ngưng')}</div>`}
-    </section>`;
-    on(main(), 'click', '[data-op-c]', (e, el) => run(() => api('admin', 'court_status', { id: el.dataset.opC, status: 'active' }), 'Đã mở lại sân.', 'courts'));
-    on(main(), 'click', '[data-res-c]', (e, el) => run(() => api('admin', 'court_remove', { id: el.dataset.resC, restore: true }), 'Đã khôi phục sân.', 'courts'));
+          </section>`;
+    on(main(), 'click', '[data-op-c]', (e, el) => run(() => api('admin', 'court_status', {id: el.dataset.opC, status: 'active' }), 'Đã mở lại sân.', 'courts'));
+    on(main(), 'click', '[data-res-c]', (e, el) => run(() => api('admin', 'court_remove', {id: el.dataset.resC, restore: true }), 'Đã khôi phục sân.', 'courts'));
   }
-  mountAdminSubBar(
-    'courts',
-    [
-      ['all', 'Danh sách sân & Chi tiết', 'ri-football-line'],
-      ['pending', `Duyệt sân mới (${d.courts.filter((c) => !c.deletedAt && c.status === 'pending').length})`, 'ri-checkbox-circle-line'],
-      ['paused', 'Tạm ngưng sân vi phạm', 'ri-error-warning-line'],
-    ],
-    sub,
-  );
+          mountAdminSubBar(
+          'courts',
+          [
+          ['all', 'Danh sách sân & Chi tiết', 'ri-football-line'],
+          ['pending', `Duyệt sân mới (${d.courts.filter((c) => !c.deletedAt && c.status === 'pending').length})`, 'ri-checkbox-circle-line'],
+          ['paused', 'Tạm ngưng sân vi phạm', 'ri-error-warning-line'],
+          ],
+          sub,
+          );
 }
 
-async function renderSitemapPayments() {
+          async function renderSitemapPayments() {
   const sub = getAdminSub('payments', 'transactions');
-  if (sub === 'transactions') {
-    await renderInvoices();
+          if (sub === 'transactions') {
+            await renderInvoices();
   } else if (sub === 'payouts') {
     const data = await get('payouts', 'payouts');
-    actions().innerHTML = `<button type="button" id="po-new" class="${BTN}"><i class="ri-add-line"></i>Tạo phiếu đối soát</button>`;
+          actions().innerHTML = `<button type="button" id="po-new" class="${BTN}"><i class="ri-add-line"></i>Tạo phiếu đối soát</button>`;
     actions().querySelector('#po-new').onclick = () => {
       const m = modal('Tạo phiếu đối soát chuyển tiền chủ sân', `<form id="po-form" class="space-y-3">
-        <div><label class="${LABEL}">Chủ sân</label><select name="ownerId" class="${INPUT}">${data.owners.map((o) => `<option value="${o.id}" data-rev="${o.onlineRevenue}">${esc(o.name)} (Online: ${money(o.onlineRevenue)})</option>`).join('')}</select></div>
-        <div class="grid grid-cols-2 gap-3">
-          <div><label class="${LABEL}">Kỳ đối soát</label><input name="periodLabel" value="Tháng ${TODAY.slice(5, 7)}/${TODAY.slice(0, 4)}" class="${INPUT}"></div>
-          <div><label class="${LABEL}">Phí nền tảng (%)</label><input type="number" name="commissionRate" min="0" max="50" value="5" class="${INPUT}"></div>
-        </div>
-        <div><label class="${LABEL}">Doanh thu đối soát (đ)</label><input type="number" name="grossAmount" min="10000" step="10000" value="${data.owners[0]?.onlineRevenue || 1000000}" class="${INPUT}"></div>
-        <div><label class="${LABEL}">Ghi chú</label><input name="note" class="${INPUT}" placeholder="Số tài khoản nhận, mã giao dịch..."></div>
-      </form>`, `<button type="button" data-close class="${BTN_OUT}">Hủy</button><button type="button" data-ok class="${BTN}">Tạo phiếu</button>`, 'max-w-lg');
-      const sel = m.el.querySelector('[name=ownerId]');
-      sel.onchange = () => { m.el.querySelector('[name=grossAmount]').value = sel.selectedOptions[0]?.dataset.rev || 0; };
+            <div><label class="${LABEL}">Chủ sân</label><select name="ownerId" class="${INPUT}">${data.owners.map((o) => `<option value="${o.id}" data-rev="${o.onlineRevenue}">${esc(o.name)} (Online: ${money(o.onlineRevenue)})</option>`).join('')}</select></div>
+            <div class="grid grid-cols-2 gap-3">
+              <div><label class="${LABEL}">Kỳ đối soát</label><input name="periodLabel" value="Tháng ${TODAY.slice(5, 7)}/${TODAY.slice(0, 4)}" class="${INPUT}"></div>
+              <div><label class="${LABEL}">Phí nền tảng (%)</label><input type="number" name="commissionRate" min="0" max="50" value="5" class="${INPUT}"></div>
+            </div>
+            <div><label class="${LABEL}">Doanh thu đối soát (đ)</label><input type="number" name="grossAmount" min="10000" step="10000" value="${data.owners[0]?.onlineRevenue || 1000000}" class="${INPUT}"></div>
+            <div><label class="${LABEL}">Ghi chú</label><input name="note" class="${INPUT}" placeholder="Số tài khoản nhận, mã giao dịch..."></div>
+          </form>`, `<button type="button" data-close class="${BTN_OUT}">Hủy</button><button type="button" data-ok class="${BTN}">Tạo phiếu</button>`, 'max-w-lg');
+          const sel = m.el.querySelector('[name=ownerId]');
+      sel.onchange = () => {m.el.querySelector('[name=grossAmount]').value = sel.selectedOptions[0]?.dataset.rev || 0; };
       m.el.querySelector('[data-ok]').onclick = async () => {
         const f = formData(m.el.querySelector('#po-form'));
-        if (await run(api('admin', 'payout_create', { ...f, ownerId: Number(f.ownerId), grossAmount: Number(f.grossAmount), commissionRate: Number(f.commissionRate) }), 'Đã tạo phiếu đối soát.', 'payouts')) m.close();
+          if (await run(api('admin', 'payout_create', {...f, ownerId: Number(f.ownerId), grossAmount: Number(f.grossAmount), commissionRate: Number(f.commissionRate) }), 'Đã tạo phiếu đối soát.', 'payouts')) m.close();
       };
     };
     const pendingSum = data.payouts.filter((p) => p.status === 'pending').reduce((s, p) => s + p.netAmount, 0);
     const doneSum = data.payouts.filter((p) => p.status === 'transferred').reduce((s, p) => s + p.netAmount, 0);
-    main().innerHTML = `
-    <div class="grid grid-cols-1 gap-3 sm:grid-cols-3 mb-5">
-      ${statCard('ri-time-line', 'Chờ chuyển chủ sân', money(pendingSum), `${data.payouts.filter((p) => p.status === 'pending').length} phiếu chờ`, 'accent')}
-      ${statCard('ri-checkbox-circle-line', 'Đã chuyển khoản', money(doneSum), `${data.payouts.filter((p) => p.status === 'transferred').length} phiếu hoàn tất`)}
-      ${statCard('ri-store-2-line', 'Chủ sân có tài khoản nhận', data.owners.filter((o) => o.bankAccount).length, `/${data.owners.length} chủ sân`, 'secondary')}
-    </div>
-    <section class="${CARD} overflow-hidden">
-      ${sectionTitle('Danh sách đối soát & chuyển tiền chủ sân')}
-      ${data.payouts.length ? table(['Chủ sân · Kỳ', '>Doanh thu', '>Phí sàn', '>Thực chuyển', 'Trạng thái', '>Thao tác'], data.payouts.map((p) => `<tr>
+          main().innerHTML = `
+          <div class="grid grid-cols-1 gap-3 sm:grid-cols-3 mb-5">
+            ${statCard('ri-time-line', 'Chờ chuyển chủ sân', money(pendingSum), `${data.payouts.filter((p) => p.status === 'pending').length} phiếu chờ`, 'accent')}
+            ${statCard('ri-checkbox-circle-line', 'Đã chuyển khoản', money(doneSum), `${data.payouts.filter((p) => p.status === 'transferred').length} phiếu hoàn tất`)}
+            ${statCard('ri-store-2-line', 'Chủ sân có tài khoản nhận', data.owners.filter((o) => o.bankAccount).length, `/${data.owners.length} chủ sân`, 'secondary')}
+          </div>
+          <section class="${CARD} overflow-hidden">
+            ${sectionTitle('Danh sách đối soát & chuyển tiền chủ sân')}
+            ${data.payouts.length ? table(['Chủ sân · Kỳ', '>Doanh thu', '>Phí sàn', '>Thực chuyển', 'Trạng thái', '>Thao tác'], data.payouts.map((p) => `<tr>
         ${td(`<p class="font-semibold">${esc(p.ownerName)}</p><p class="text-xs text-foreground-500">${esc(p.periodLabel)}${p.note ? ` · ${esc(p.note)}` : ''}</p>`)}
         ${td(money(p.grossAmount), 'text-right')}
         ${td(`${money(p.commissionAmount)} (${p.commissionRate}%)`, 'text-right text-xs text-foreground-500')}
@@ -1416,261 +1729,245 @@ async function renderSitemapPayments() {
         ${td(p.status === 'transferred' ? '<span class="rounded-full bg-primary-50 px-2 py-0.5 text-[11px] font-bold text-primary-700">Đã chuyển</span>' : '<span class="rounded-full bg-accent-100 px-2 py-0.5 text-[11px] font-bold text-accent-800">Chờ chuyển</span>')}
         ${td(p.status === 'pending' ? `<button type="button" data-po-pay="${p.id}" class="${BTN_SM_PRI}"><i class="ri-check-double-line"></i>Xác nhận đã chuyển</button>` : `<span class="text-xs text-foreground-400">${p.transferredAt ? formatDateTime(p.transferredAt) : '—'}</span>`, 'text-right')}
       </tr>`).join(''), 820) : `<div class="p-6">${emptyState('ri-bank-card-line', 'Chưa có phiếu đối soát')}</div>`}
-    </section>`;
+          </section>`;
     on(main(), 'click', '[data-po-pay]', async (e, el) => {
-      const note = await askNote('Xác nhận đã chuyển tiền chủ sân', 'Mã tham chiếu / ghi chú chuyển khoản (không bắt buộc)', { confirm: 'Xác nhận đã chuyển' });
-      if (note !== null) run(api('admin', 'payout_transfer', { id: el.dataset.poPay, note }), 'Đã xác nhận chuyển tiền và gửi thông báo cho chủ sân.', 'payouts');
+      const note = await askNote('Xác nhận đã chuyển tiền chủ sân', 'Mã tham chiếu / ghi chú chuyển khoản (không bắt buộc)', {confirm: 'Xác nhận đã chuyển' });
+          if (note !== null) run(api('admin', 'payout_transfer', {id: el.dataset.poPay, note }), 'Đã xác nhận chuyển tiền và gửi thông báo cho chủ sân.', 'payouts');
     });
   } else {
     const data = await get('refunds_all', 'refunds_all');
-    main().innerHTML = `
-    <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 mb-5">
-      ${statCard('ri-error-warning-line', 'Đơn hủy cần kiểm tra hoàn tiền', data.pending.length, 'Đơn đã hủy nhưng ghi nhận đã cọc/thanh toán', 'accent')}
-      ${statCard('ri-refund-2-line', 'Tổng tiền đã hoàn cọc', money(data.refunds.reduce((s, r) => s + r.amount, 0)), `${data.refunds.length} giao dịch hoàn tiền`)}
-    </div>
-    <section class="${CARD} mb-5 overflow-hidden">
-      ${sectionTitle(`Đơn hủy có cọc chờ hoàn (${data.pending.length})`)}
-      ${data.pending.length ? table(['Mã đơn', 'Khách hàng', 'Sân · Ngày', '>Tiền cọc', 'Lý do hủy'], data.pending.map((b) => `<tr>${td(`<span class="font-mono text-xs font-bold">${esc(b.code)}</span>`)}${td(`${esc(b.customerName)}<br><span class="text-xs text-foreground-500">${esc(b.customerPhone)}</span>`)}${td(`${esc(b.courtName)}<br><span class="text-xs text-foreground-500">${dateText(b.date)}</span>`)}${td(`<b class="text-accent-700">${money(b.depositAmount || b.totalPrice)}</b>`, 'text-right')}${td(`<span class="text-xs">${esc(b.cancelReason || b.rejectReason || '—')}</span>`)}</tr>`).join(''), 720) : `<p class="px-4 py-5 text-sm text-foreground-500">Không có yêu cầu hoàn tiền nào đang tồn đọng.</p>`}
-    </section>
-    <section class="${CARD} overflow-hidden">
-      ${sectionTitle(`Lịch sử hoàn tiền toàn hệ thống (${data.refunds.length})`)}
-      ${data.refunds.length ? table(['Mã đơn', 'Khách hàng', 'Sân', '>Số tiền hoàn', 'Phương thức', 'Thời gian'], data.refunds.map((r) => `<tr>${td(`<span class="font-mono text-xs font-bold">${esc(r.bookingCode)}</span>`)}${td(esc(r.customerName))}${td(esc(r.courtName))}${td(`<b class="text-primary-700">${money(r.amount)}</b>`, 'text-right')}${td(esc(r.method))}${td(`<span class="text-xs text-foreground-500">${formatDateTime(r.createdAt)}</span>`)}</tr>`).join(''), 720) : `<p class="px-4 py-5 text-sm text-foreground-500">Chưa có giao dịch hoàn tiền.</p>`}
-    </section>`;
+          main().innerHTML = `
+          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 mb-5">
+            ${statCard('ri-error-warning-line', 'Đơn hủy cần kiểm tra hoàn tiền', data.pending.length, 'Đơn đã hủy nhưng ghi nhận đã cọc/thanh toán', 'accent')}
+            ${statCard('ri-refund-2-line', 'Tổng tiền đã hoàn cọc', money(data.refunds.reduce((s, r) => s + r.amount, 0)), `${data.refunds.length} giao dịch hoàn tiền`)}
+          </div>
+          <section class="${CARD} mb-5 overflow-hidden">
+            ${sectionTitle(`Đơn hủy có cọc chờ hoàn (${data.pending.length})`)}
+            ${data.pending.length ? table(['Mã đơn', 'Khách hàng', 'Sân · Ngày', '>Tiền cọc', 'Lý do hủy'], data.pending.map((b) => `<tr>${td(`<span class="font-mono text-xs font-bold">${esc(b.code)}</span>`)}${td(`${esc(b.customerName)}<br><span class="text-xs text-foreground-500">${esc(b.customerPhone)}</span>`)}${td(`${esc(b.courtName)}<br><span class="text-xs text-foreground-500">${dateText(b.date)}</span>`)}${td(`<b class="text-accent-700">${money(b.depositAmount || b.totalPrice)}</b>`, 'text-right')}${td(`<span class="text-xs">${esc(b.cancelReason || b.rejectReason || '—')}</span>`)}</tr>`).join(''), 720) : `<p class="px-4 py-5 text-sm text-foreground-500">Không có yêu cầu hoàn tiền nào đang tồn đọng.</p>`}
+          </section>
+          <section class="${CARD} overflow-hidden">
+            ${sectionTitle(`Lịch sử hoàn tiền toàn hệ thống (${data.refunds.length})`)}
+            ${data.refunds.length ? table(['Mã đơn', 'Khách hàng', 'Sân', '>Số tiền hoàn', 'Phương thức', 'Thời gian'], data.refunds.map((r) => `<tr>${td(`<span class="font-mono text-xs font-bold">${esc(r.bookingCode)}</span>`)}${td(esc(r.customerName))}${td(esc(r.courtName))}${td(`<b class="text-primary-700">${money(r.amount)}</b>`, 'text-right')}${td(esc(r.method))}${td(`<span class="text-xs text-foreground-500">${formatDateTime(r.createdAt)}</span>`)}</tr>`).join(''), 720) : `<p class="px-4 py-5 text-sm text-foreground-500">Chưa có giao dịch hoàn tiền.</p>`}
+          </section>`;
   }
-  mountAdminSubBar(
-    'payments',
-    [
-      ['transactions', 'Giao dịch toàn hệ thống', 'ri-receipt-line'],
-      ['payouts', 'Đối soát & chuyển tiền chủ sân', 'ri-exchange-dollar-line'],
-      ['refunds', 'Yêu cầu hoàn tiền', 'ri-refund-2-line'],
-    ],
-    sub,
-  );
+          mountAdminSubBar(
+          'payments',
+          [
+          ['transactions', 'Giao dịch toàn hệ thống', 'ri-receipt-line'],
+          ['payouts', 'Đối soát & chuyển tiền chủ sân', 'ri-exchange-dollar-line'],
+          ['refunds', 'Yêu cầu hoàn tiền', 'ri-refund-2-line'],
+          ],
+          sub,
+          );
 }
 
-async function renderSitemapContent() {
+          async function renderSitemapContent() {
   const sub = getAdminSub('content', 'contents');
-  if (sub === 'promotions') {
-    await renderPromotions();
+          if (sub === 'promotions') {
+            await renderPromotions();
   } else {
-    await renderContent();
+            await renderContent();
   }
-  mountAdminSubBar(
-    'content',
-    [
-      ['contents', 'Banner, Tin tức, FAQ & Chính sách', 'ri-article-line'],
-      ['promotions', 'Mã giảm giá', 'ri-coupon-3-line'],
-    ],
-    sub,
-  );
+          mountAdminSubBar(
+          'content',
+          [
+          ['contents', 'Banner, Tin tức, FAQ & Chính sách', 'ri-article-line'],
+          ['promotions', 'Mã giảm giá', 'ri-coupon-3-line'],
+          ],
+          sub,
+          );
 }
 
-let repDays = 30;
 async function renderSitemapReports() {
-  const d = await api('admin', 'reports_revenue', { days: repDays });
-  actions().innerHTML = `<div class="flex rounded-md border border-background-300 bg-white p-0.5">${[7, 30, 90].map((n) => `<button type="button" data-ad-days="${n}" class="cursor-pointer rounded px-3 py-1.5 text-xs font-semibold ${repDays === n ? 'bg-primary-500 text-white' : 'text-foreground-700'}">${n} ngày</button>`).join('')}</div><button type="button" id="ad-rep-csv" class="${BTN_OUT}"><i class="ri-file-excel-2-line"></i>Xuất Excel</button>`;
-  on(actions(), 'click', '[data-ad-days]', (e, el) => { repDays = Number(el.dataset.adDays); render(); });
-  actions().querySelector('#ad-rep-csv').onclick = () => downloadCsv([['Báo cáo doanh thu hệ thống', `${d.from} - ${d.to}`], [], ['Chủ sân', 'Số đơn', 'Doanh thu (VND)'], ...d.byOwner.map((o) => [o.name, o.bookings, o.revenue]), [], ['Sân', 'Môn', 'Số đơn', 'Doanh thu (VND)'], ...d.byCourt.map((c) => [c.name, c.sport, c.bookings, c.revenue])], `bao-cao-he-thong-${d.from}-${d.to}.csv`);
-  const entries = Object.entries(d.byDate || {});
-  const maxV = Math.max(1, ...entries.map(([, v]) => v));
-  const fbRev = d.bySport.football || 0;
-  const bdRev = d.bySport.badminton || 0;
-  main().innerHTML = `
-  <div class="grid grid-cols-2 gap-3 lg:grid-cols-4 mb-5">
-    ${statCard('ri-money-dollar-circle-line', `Doanh thu ${d.days} ngày`, money(d.totalRevenue), `${dateText(d.from)} – ${dateText(d.to)}`)}
-    ${statCard('ri-calendar-check-line', 'Tổng đơn hợp lệ', d.totalBookings, 'Đã xác nhận & hoàn thành', 'secondary')}
-    ${statCard('ri-scales-3-line', 'Trung bình / đơn', money(d.avgOrder), '', 'neutral')}
-    ${statCard('ri-football-line', 'Bóng đá / Cầu lông', `${d.totalRevenue ? Math.round((fbRev / d.totalRevenue) * 100) : 0}% / ${d.totalRevenue ? Math.round((bdRev / d.totalRevenue) * 100) : 0}%`, `${money(fbRev)} · ${money(bdRev)}`, 'accent')}
-  </div>
-  <section class="${CARD} mb-5">${sectionTitle(`Biểu đồ doanh thu theo ngày (${entries.length} ngày có đơn)`)}
-    <div class="p-4">${entries.length ? `<div class="flex h-52 items-end gap-1">${entries.map(([dt, v]) => `<div class="group flex h-full flex-1 flex-col justify-end" title="${dateText(dt)}: ${money(v)}"><div class="w-full rounded-t bg-primary-500 opacity-90 group-hover:opacity-100" style="height:${Math.max(4, Math.round((v / maxV) * 100))}%"></div></div>`).join('')}</div><div class="mt-2 flex gap-1 text-[10px] text-foreground-500">${entries.map(([dt], i) => `<span class="flex-1 text-center">${entries.length <= 12 || i % Math.ceil(entries.length / 8) === 0 ? dt.slice(5) : ''}</span>`).join('')}</div>` : '<p class="py-10 text-center text-sm text-foreground-500">Chưa có doanh thu trong khoảng thời gian này.</p>'}</div>
-  </section>
-  <div class="grid grid-cols-1 gap-5 lg:grid-cols-2">
-    <section class="${CARD} overflow-hidden">${sectionTitle('Doanh thu theo chủ sân')}${d.byOwner.length ? table(['Chủ sân', '>Đơn', '>Doanh thu'], d.byOwner.map((o) => `<tr>${td(`<b>${esc(o.name)}</b>`)}${td(o.bookings, 'text-right')}${td(`<b class="text-primary-700">${money(o.revenue)}</b>`, 'text-right')}</tr>`).join(''), 400) : '<p class="p-4 text-sm text-foreground-500">Chưa có dữ liệu.</p>'}</section>
-    <section class="${CARD} overflow-hidden">${sectionTitle('Top sân doanh thu cao nhất')}${d.byCourt.length ? table(['Sân', '>Đơn', '>Doanh thu'], d.byCourt.map((c) => `<tr>${td(`<b>${esc(c.name)}</b>`)}${td(c.bookings, 'text-right')}${td(`<b class="text-primary-700">${money(c.revenue)}</b>`, 'text-right')}</tr>`).join(''), 400) : '<p class="p-4 text-sm text-foreground-500">Chưa có dữ liệu.</p>'}</section>
-  </div>`;
-}
-
-async function renderSitemapAi() {
-  const cfg = await get('sys_settings', 'settings_get');
-  let qaList = Array.isArray(cfg.ai_custom_qa_list) ? [...cfg.ai_custom_qa_list] : [];
-  const quickText = (cfg.ai_quick_replies_list || []).join('\n');
-  const provider = cfg.chatbot_provider || cfg.ai_provider || 'gemini';
-  const isKeyConfigured = Boolean(cfg.chatbot_key_configured || cfg.ai_key_configured);
-  const currentModel = cfg.chatbot_model || cfg.ai_model || (provider === 'openai' ? 'gpt-4o-mini' : 'gemini-1.5-flash');
-
-  main().innerHTML = `<div class="space-y-5">
-    <div class="${CARD} p-5">
-      <div class="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
-        <div class="flex items-center gap-4">
-          <div class="flex h-12 w-12 items-center justify-center rounded-xl bg-primary-100 text-primary-600 text-2xl">
-            <i class="ri-robot-2-line"></i>
-          </div>
-          <div>
-            <div class="flex items-center gap-2">
-              <h3 class="font-heading text-base font-bold text-foreground-950">Trạng thái Nhà cung cấp AI</h3>
-              <span class="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold ${isKeyConfigured ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}">
-                <i class="${isKeyConfigured ? 'ri-checkbox-circle-line' : 'ri-error-warning-line'}"></i>
-                ${isKeyConfigured ? 'Đã cấu hình API Key' : 'Chế độ Fallback ngoại tuyến'}
-              </span>
-            </div>
-            <p class="text-xs text-foreground-600 mt-1">
-              Nhà cung cấp: <b class="text-foreground-900">${provider === 'openai' ? 'OpenAI (ChatGPT)' : 'Google Gemini'}</b> &bull; Model: <code class="rounded bg-background-200 px-1.5 py-0.5 text-xs text-primary-800 font-mono">${esc(currentModel)}</code>
-            </p>
-          </div>
-        </div>
-        <div class="flex items-center gap-2">
-          <button type="button" id="btn-ai-test" class="${BTN_OUT} text-xs">
-            <i class="ri-refresh-line"></i> Kiểm tra kết nối AI
-          </button>
-        </div>
-      </div>
-      <div id="ai-test-result" class="mt-3 hidden rounded-lg border p-3 text-xs"></div>
-    </div>
-
-    <div class="grid grid-cols-1 gap-5 lg:grid-cols-[1.15fr_1fr]">
-      <form id="ai-cfg-form" class="${CARD} p-6 space-y-4">
-        <div class="flex items-center justify-between gap-3"><h3 class="font-heading text-base font-bold text-foreground-950">Cấu hình Chatbot Trợ lý AI</h3>
-          <label class="inline-flex cursor-pointer items-center gap-2 text-xs font-bold text-primary-700"><input type="checkbox" name="ai_enabled" ${cfg.ai_enabled !== '0' ? 'checked' : ''} class="h-4 w-4 accent-primary-500">Bật Chatbot trên website</label></div>
-        
-        <div class="rounded-lg border border-background-200 bg-background-50 p-4 space-y-3">
-          <h4 class="text-xs font-bold text-foreground-900 uppercase tracking-wide">Nhà cung cấp LLM</h4>
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label class="${LABEL}">Nhà cung cấp (Provider)</label>
-              <select name="ai_provider" class="${INPUT}">
-                <option value="gemini" ${provider === 'gemini' ? 'selected' : ''}>Google Gemini (Khuyên dùng)</option>
-                <option value="openai" ${provider === 'openai' ? 'selected' : ''}>OpenAI (ChatGPT)</option>
-              </select>
-            </div>
-            <div>
-              <label class="${LABEL}">Tên Model (Tùy chọn)</label>
-              <input name="ai_model" value="${esc(cfg.ai_model || '')}" placeholder="Mặc định: ${provider === 'openai' ? 'gpt-4o-mini' : 'gemini-1.5-flash'}" class="${INPUT}">
-            </div>
-          </div>
-          <div>
-            <label class="${LABEL}">API Key ${isKeyConfigured ? '<span class="text-emerald-700 font-normal">(Đã cấu hình trong hệ thống)</span>' : '<span class="text-amber-700 font-normal">(Chưa cấu hình — đang chạy Fallback)</span>'}</label>
-            <input type="password" name="ai_api_key" placeholder="${isKeyConfigured ? '•••••••••••••••••••••••••••••••• (Nhập để thay đổi)' : 'Dán API Key (Google AI Studio hoặc OpenAI)...'}" class="${INPUT}">
-            <p class="text-[11px] text-foreground-500 mt-1">Để trống nếu giữ nguyên khóa hiện tại. Hoặc cấu hình qua biến môi trường <code>CHATBOT_API_KEY</code> trong <code>.env</code>.</p>
-          </div>
-        </div>
-
-        <div><label class="${LABEL}">Tên hiển thị của Trợ lý AI</label><input name="ai_bot_name" value="${esc(cfg.ai_bot_name || '')}" class="${INPUT}"></div>
-        <div><label class="${LABEL}">Lời chào mở đầu</label><textarea name="ai_greeting" rows="2" class="${INPUT}">${esc(cfg.ai_greeting || '')}</textarea></div>
-        <div><label class="${LABEL}">Các nút gợi ý nhanh (mỗi dòng 1 câu)</label><textarea name="ai_quick_replies" rows="4" class="${INPUT}">${esc(quickText)}</textarea></div>
-        <div><label class="${LABEL}">Câu trả lời mặc định (khi AI chưa hiểu câu hỏi)</label><textarea name="ai_fallback_reply" rows="2" class="${INPUT}">${esc(cfg.ai_fallback_reply || '')}</textarea></div>
-        <div class="flex justify-end"><button type="submit" class="${BTN}"><i class="ri-save-line"></i>Lưu cấu hình Chatbot AI</button></div>
-      </form>
-      <section class="${CARD} p-6 space-y-4">
-        <div class="flex items-center justify-between gap-2"><h3 class="font-heading text-base font-bold text-foreground-950">Kịch bản Hỏi – Đáp tùy chỉnh (${qaList.length})</h3>
-          <button type="button" id="ai-qa-add" class="${BTN_SM_PRI}"><i class="ri-add-line"></i>Thêm kịch bản</button></div>
-        <p class="text-xs text-foreground-500">Khi khách gõ bất kỳ từ khóa nào khớp, Trợ lý AI sẽ ưu tiên trả lời đúng nội dung này ngay lập tức.</p>
-        <div id="ai-qa-list" class="space-y-2.5">${qaList.map((q, i) => `<div class="rounded-md border border-background-200 bg-background-50 p-3 text-xs">
-          <div class="flex items-start justify-between gap-2"><p class="font-bold text-primary-700"><i class="ri-key-2-line mr-1"></i>${esc(q.keywords)}</p><button type="button" data-qa-del="${i}" class="text-accent-700 hover:underline font-semibold">Xóa</button></div>
-          <p class="mt-1 text-foreground-700 leading-relaxed">${esc(q.answer)}</p>
-        </div>`).join('') || '<p class="text-xs text-foreground-400 italic">Chưa có kịch bản tùy chỉnh.</p>'}</div>
-      </section>
-    </div>
-  </div>`;
-
-  const saveQa = async () => {
-    delete C.sys_settings;
-    await run(api('admin', 'settings_save', { ai_custom_qa: qaList }), 'Đã cập nhật kịch bản Chatbot AI.', 'sys_settings');
-    render();
-  };
-
-  const btnTest = main().querySelector('#btn-ai-test');
-  const resultBox = main().querySelector('#ai-test-result');
-  if (btnTest) {
-    btnTest.onclick = async () => {
-      btnTest.disabled = true;
-      btnTest.innerHTML = '<i class="ri-loader-4-line animate-spin"></i> Đang kiểm tra...';
-      resultBox.classList.add('hidden');
-      try {
-        const form = main().querySelector('#ai-cfg-form');
-        const formProvider = form ? form.ai_provider.value : provider;
-        const formModel = form ? form.ai_model.value : '';
-        const formKey = form ? form.ai_api_key.value : '';
-
-        const res = await api('admin', 'ai_test', {
-          ai_provider: formProvider,
-          ai_model: formModel,
-          ai_api_key: formKey,
-        });
-
-        resultBox.classList.remove('hidden');
-        if (res.connected) {
-          resultBox.className = 'mt-3 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800 space-y-1';
-          resultBox.innerHTML = `<div class="font-bold flex items-center gap-1.5"><i class="ri-checkbox-circle-fill text-emerald-600"></i> ${esc(res.message || 'Kết nối thành công!')}</div>${res.latency_ms ? `<div>Độ trễ phản hồi: <b>${res.latency_ms}ms</b></div>` : ''}`;
-          toast('Kết nối API AI hoạt động tốt!', 'success');
-        } else if (res.fallback) {
-          resultBox.className = 'mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800 space-y-1';
-          resultBox.innerHTML = `<div class="font-bold flex items-center gap-1.5"><i class="ri-error-warning-fill text-amber-600"></i> Chế độ Fallback ngoại tuyến</div><div>${esc(res.message || res.error || 'Chatbot sẵn sàng hoạt động ở chế độ giải đáp cơ bản.')}</div>`;
-          toast('Chatbot đang hoạt động ở chế độ Fallback.', 'warning');
-        } else {
-          resultBox.className = 'mt-3 rounded-lg border border-accent-200 bg-accent-50 p-3 text-xs text-accent-800 space-y-1';
-          resultBox.innerHTML = `<div class="font-bold flex items-center gap-1.5"><i class="ri-close-circle-fill text-accent-600"></i> Kiểm tra kết nối thất bại</div><div>${esc(res.error || 'Không thể kết nối tới nhà cung cấp AI.')}</div>`;
-          toast('Không thể kết nối tới nhà cung cấp AI.', 'error');
-        }
-      } catch (err) {
-        resultBox.classList.remove('hidden');
-        resultBox.className = 'mt-3 rounded-lg border border-accent-200 bg-accent-50 p-3 text-xs text-accent-800';
-        resultBox.innerHTML = `<div class="font-bold">Lỗi kiểm tra kết nối:</div><div>${esc(err.message || 'Lỗi mạng hoặc máy chủ không phản hồi')}</div>`;
-        toast(err.message || 'Lỗi kiểm tra kết nối', 'error');
-      } finally {
-        btnTest.disabled = false;
-        btnTest.innerHTML = '<i class="ri-refresh-line"></i> Kiểm tra kết nối AI';
-      }
-    };
-  }
-
-  main().querySelector('#ai-cfg-form').onsubmit = async (e) => {
-    e.preventDefault();
-    const f = e.target;
-    const quick = f.ai_quick_replies.value.split('\n').map((s) => s.trim()).filter(Boolean);
-    const postData = {
-      ai_enabled: f.ai_enabled.checked ? '1' : '0',
-      ai_bot_name: f.ai_bot_name.value.trim(),
-      ai_greeting: f.ai_greeting.value.trim(),
-      ai_quick_replies: quick,
-      ai_fallback_reply: f.ai_fallback_reply.value.trim(),
-      ai_provider: f.ai_provider.value.trim(),
-      ai_model: f.ai_model.value.trim(),
-    };
-    if (f.ai_api_key && f.ai_api_key.value.trim()) {
-      postData.ai_api_key = f.ai_api_key.value.trim();
-    }
-    delete C.sys_settings;
-    await run(api('admin', 'settings_save', postData), 'Đã lưu cấu hình Chatbot AI (áp dụng ngay trên hệ thống).', 'sys_settings');
-    render();
-  };
-  main().querySelector('#ai-qa-add').onclick = () => {
-    const m = modal('Thêm kịch bản Hỏi – Đáp AI', `<form id="qa-f" class="space-y-3">
-      <div><label class="${LABEL}">Từ khóa kích hoạt (cách nhau dấu phẩy)</label><input name="keywords" class="${INPUT}" placeholder="VD: giam gia, voucher, khuyen mai"></div>
-      <div><label class="${LABEL}">Câu trả lời của Chatbot</label><textarea name="answer" rows="3" class="${INPUT}" placeholder="Nhập câu trả lời tự động..."></textarea></div>
-    </form>`, `<button type="button" data-close class="${BTN_OUT}">Hủy</button><button type="button" data-ok class="${BTN}">Thêm</button>`, 'max-w-md');
-    m.el.querySelector('[data-ok]').onclick = async () => {
-      const f = formData(m.el.querySelector('#qa-f'));
-      if (!f.keywords || !f.answer) return toast('Nhập đủ từ khóa và câu trả lời.', 'error');
-      qaList.push({ keywords: f.keywords, answer: f.answer });
-      m.close();
-      await saveQa();
-    };
-  };
-  on(main(), 'click', '[data-qa-del]', async (e, el) => {
-    qaList.splice(Number(el.dataset.qaDel), 1);
-    await saveQa();
+  await mountStatsDashboard({
+    hostEl: main(),
+    actionsEl: actions(),
+    apiSource: 'admin',
+    mode: 'admin',
+    bookingsUrl: '?tab=bookings',
   });
 }
 
-async function renderSitemapSettings() {
+          async function renderSitemapAi() {
+  const cfg = await get('sys_settings', 'settings_get');
+          let qaList = Array.isArray(cfg.ai_custom_qa_list) ? [...cfg.ai_custom_qa_list] : [];
+          const quickText = (cfg.ai_quick_replies_list || []).join('\n');
+          const provider = cfg.chatbot_provider || cfg.ai_provider || 'gemini';
+          const isKeyConfigured = Boolean(cfg.chatbot_key_configured || cfg.ai_key_configured);
+          const currentModel = cfg.chatbot_model || cfg.ai_model || (provider === 'openai' ? 'gpt-4o-mini' : 'gemini-1.5-flash');
+
+          main().innerHTML = `<div class="space-y-5">
+            <div class="${CARD} p-5">
+              <div class="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
+                <div class="flex items-center gap-4">
+                  <div class="flex h-12 w-12 items-center justify-center rounded-xl bg-primary-100 text-primary-600 text-2xl">
+                    <i class="ri-robot-2-line"></i>
+                  </div>
+                  <div>
+                    <div class="flex items-center gap-2">
+                      <h3 class="font-heading text-base font-bold text-foreground-950">Trạng thái Nhà cung cấp AI</h3>
+                      <span class="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold ${isKeyConfigured ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}">
+                        <i class="${isKeyConfigured ? 'ri-checkbox-circle-line' : 'ri-error-warning-line'}"></i>
+                        ${isKeyConfigured ? 'Đã cấu hình API Key' : 'Chế độ Fallback ngoại tuyến'}
+                      </span>
+                    </div>
+                    <p class="text-xs text-foreground-600 mt-1">
+                      Nhà cung cấp: <b class="text-foreground-900">${provider === 'openai' ? 'OpenAI (ChatGPT)' : 'Google Gemini'}</b> &bull; Model: <code class="rounded bg-background-200 px-1.5 py-0.5 text-xs text-primary-800 font-mono">${esc(currentModel)}</code>
+                    </p>
+                  </div>
+                </div>
+                <div class="flex items-center gap-2">
+                  <button type="button" id="btn-ai-test" class="${BTN_OUT} text-xs">
+                    <i class="ri-refresh-line"></i> Kiểm tra kết nối AI
+                  </button>
+                </div>
+              </div>
+              <div id="ai-test-result" class="mt-3 hidden rounded-lg border p-3 text-xs"></div>
+            </div>
+
+            <div class="grid grid-cols-1 gap-5 lg:grid-cols-[1.15fr_1fr]">
+              <form id="ai-cfg-form" class="${CARD} p-6 space-y-4">
+                <div class="flex items-center justify-between gap-3"><h3 class="font-heading text-base font-bold text-foreground-950">Cấu hình Chatbot Trợ lý AI</h3>
+                  <label class="inline-flex cursor-pointer items-center gap-2 text-xs font-bold text-primary-700"><input type="checkbox" name="ai_enabled" ${cfg.ai_enabled !== '0' ? 'checked' : ''} class="h-4 w-4 accent-primary-500">Bật Chatbot trên website</label></div>
+
+                <div class="rounded-lg border border-background-200 bg-background-50 p-4 space-y-3">
+                  <h4 class="text-xs font-bold text-foreground-900 uppercase tracking-wide">Nhà cung cấp LLM</h4>
+                  <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label class="${LABEL}">Nhà cung cấp (Provider)</label>
+                      <select name="ai_provider" class="${INPUT}">
+                        <option value="gemini" ${provider === 'gemini' ? 'selected' : ''}>Google Gemini (Khuyên dùng)</option>
+                        <option value="openai" ${provider === 'openai' ? 'selected' : ''}>OpenAI (ChatGPT)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label class="${LABEL}">Tên Model (Tùy chọn)</label>
+                      <input name="ai_model" value="${esc(cfg.ai_model || '')}" placeholder="Mặc định: ${provider === 'openai' ? 'gpt-4o-mini' : 'gemini-1.5-flash'}" class="${INPUT}">
+                    </div>
+                  </div>
+                  <div>
+                    <label class="${LABEL}">API Key ${isKeyConfigured ? '<span class="text-emerald-700 font-normal">(Đã cấu hình trong hệ thống)</span>' : '<span class="text-amber-700 font-normal">(Chưa cấu hình — đang chạy Fallback)</span>'}</label>
+                    <input type="password" name="ai_api_key" placeholder="${isKeyConfigured ? '•••••••••••••••••••••••••••••••• (Nhập để thay đổi)' : 'Dán API Key (Google AI Studio hoặc OpenAI)...'}" class="${INPUT}">
+                      <p class="text-[11px] text-foreground-500 mt-1">Để trống nếu giữ nguyên khóa hiện tại. Hoặc cấu hình qua biến môi trường <code>CHATBOT_API_KEY</code> trong <code>.env</code>.</p>
+                  </div>
+                </div>
+
+                <div><label class="${LABEL}">Tên hiển thị của Trợ lý AI</label><input name="ai_bot_name" value="${esc(cfg.ai_bot_name || '')}" class="${INPUT}"></div>
+                <div><label class="${LABEL}">Lời chào mở đầu</label><textarea name="ai_greeting" rows="2" class="${INPUT}">${esc(cfg.ai_greeting || '')}</textarea></div>
+                <div><label class="${LABEL}">Các nút gợi ý nhanh (mỗi dòng 1 câu)</label><textarea name="ai_quick_replies" rows="4" class="${INPUT}">${esc(quickText)}</textarea></div>
+                <div><label class="${LABEL}">Câu trả lời mặc định (khi AI chưa hiểu câu hỏi)</label><textarea name="ai_fallback_reply" rows="2" class="${INPUT}">${esc(cfg.ai_fallback_reply || '')}</textarea></div>
+                <div class="flex justify-end"><button type="submit" class="${BTN}"><i class="ri-save-line"></i>Lưu cấu hình Chatbot AI</button></div>
+              </form>
+              <section class="${CARD} p-6 space-y-4">
+                <div class="flex items-center justify-between gap-2"><h3 class="font-heading text-base font-bold text-foreground-950">Kịch bản Hỏi – Đáp tùy chỉnh (${qaList.length})</h3>
+                  <button type="button" id="ai-qa-add" class="${BTN_SM_PRI}"><i class="ri-add-line"></i>Thêm kịch bản</button></div>
+                <p class="text-xs text-foreground-500">Khi khách gõ bất kỳ từ khóa nào khớp, Trợ lý AI sẽ ưu tiên trả lời đúng nội dung này ngay lập tức.</p>
+                <div id="ai-qa-list" class="space-y-2.5">${qaList.map((q, i) => `<div class="rounded-md border border-background-200 bg-background-50 p-3 text-xs">
+          <div class="flex items-start justify-between gap-2"><p class="font-bold text-primary-700"><i class="ri-key-2-line mr-1"></i>${esc(q.keywords)}</p><button type="button" data-qa-del="${i}" class="text-accent-700 hover:underline font-semibold">Xóa</button></div>
+          <p class="mt-1 text-foreground-700 leading-relaxed">${esc(q.answer)}</p>
+        </div>`).join('') || '<p class="text-xs text-foreground-400 italic">Chưa có kịch bản tùy chỉnh.</p>'}</div>
+              </section>
+            </div>
+          </div>`;
+
+  const saveQa = async () => {
+            delete C.sys_settings;
+          await run(api('admin', 'settings_save', {ai_custom_qa: qaList }), 'Đã cập nhật kịch bản Chatbot AI.', 'sys_settings');
+          render();
+  };
+
+          const btnTest = main().querySelector('#btn-ai-test');
+          const resultBox = main().querySelector('#ai-test-result');
+          if (btnTest) {
+            btnTest.onclick = async () => {
+              btnTest.disabled = true;
+              btnTest.innerHTML = '<i class="ri-loader-4-line animate-spin"></i> Đang kiểm tra...';
+              resultBox.classList.add('hidden');
+              try {
+                const form = main().querySelector('#ai-cfg-form');
+                const formProvider = form ? form.ai_provider.value : provider;
+                const formModel = form ? form.ai_model.value : '';
+                const formKey = form ? form.ai_api_key.value : '';
+
+                const res = await api('admin', 'ai_test', {
+                  ai_provider: formProvider,
+                  ai_model: formModel,
+                  ai_api_key: formKey,
+                });
+
+                resultBox.classList.remove('hidden');
+                if (res.connected) {
+                  resultBox.className = 'mt-3 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800 space-y-1';
+                  resultBox.innerHTML = `<div class="font-bold flex items-center gap-1.5"><i class="ri-checkbox-circle-fill text-emerald-600"></i> ${esc(res.message || 'Kết nối thành công!')}</div>${res.latency_ms ? `<div>Độ trễ phản hồi: <b>${res.latency_ms}ms</b></div>` : ''}`;
+                  toast('Kết nối API AI hoạt động tốt!', 'success');
+                } else if (res.fallback) {
+                  resultBox.className = 'mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800 space-y-1';
+                  resultBox.innerHTML = `<div class="font-bold flex items-center gap-1.5"><i class="ri-error-warning-fill text-amber-600"></i> Chế độ Fallback ngoại tuyến</div><div>${esc(res.message || res.error || 'Chatbot sẵn sàng hoạt động ở chế độ giải đáp cơ bản.')}</div>`;
+                  toast('Chatbot đang hoạt động ở chế độ Fallback.', 'warning');
+                } else {
+                  resultBox.className = 'mt-3 rounded-lg border border-accent-200 bg-accent-50 p-3 text-xs text-accent-800 space-y-1';
+                  resultBox.innerHTML = `<div class="font-bold flex items-center gap-1.5"><i class="ri-close-circle-fill text-accent-600"></i> Kiểm tra kết nối thất bại</div><div>${esc(res.error || 'Không thể kết nối tới nhà cung cấp AI.')}</div>`;
+                  toast('Không thể kết nối tới nhà cung cấp AI.', 'error');
+                }
+              } catch (err) {
+                resultBox.classList.remove('hidden');
+                resultBox.className = 'mt-3 rounded-lg border border-accent-200 bg-accent-50 p-3 text-xs text-accent-800';
+                resultBox.innerHTML = `<div class="font-bold">Lỗi kiểm tra kết nối:</div><div>${esc(err.message || 'Lỗi mạng hoặc máy chủ không phản hồi')}</div>`;
+                toast(err.message || 'Lỗi kiểm tra kết nối', 'error');
+              } finally {
+                btnTest.disabled = false;
+                btnTest.innerHTML = '<i class="ri-refresh-line"></i> Kiểm tra kết nối AI';
+              }
+            };
+  }
+
+  main().querySelector('#ai-cfg-form').onsubmit = async (e) => {
+            e.preventDefault();
+          const f = e.target;
+    const quick = f.ai_quick_replies.value.split('\n').map((s) => s.trim()).filter(Boolean);
+          const postData = {
+            ai_enabled: f.ai_enabled.checked ? '1' : '0',
+          ai_bot_name: f.ai_bot_name.value.trim(),
+          ai_greeting: f.ai_greeting.value.trim(),
+          ai_quick_replies: quick,
+          ai_fallback_reply: f.ai_fallback_reply.value.trim(),
+          ai_provider: f.ai_provider.value.trim(),
+          ai_model: f.ai_model.value.trim(),
+    };
+          if (f.ai_api_key && f.ai_api_key.value.trim()) {
+            postData.ai_api_key = f.ai_api_key.value.trim();
+    }
+          delete C.sys_settings;
+          await run(api('admin', 'settings_save', postData), 'Đã lưu cấu hình Chatbot AI (áp dụng ngay trên hệ thống).', 'sys_settings');
+          render();
+  };
+  main().querySelector('#ai-qa-add').onclick = () => {
+    const m = modal('Thêm kịch bản Hỏi – Đáp AI', `<form id="qa-f" class="space-y-3">
+            <div><label class="${LABEL}">Từ khóa kích hoạt (cách nhau dấu phẩy)</label><input name="keywords" class="${INPUT}" placeholder="VD: giam gia, voucher, khuyen mai"></div>
+            <div><label class="${LABEL}">Câu trả lời của Chatbot</label><textarea name="answer" rows="3" class="${INPUT}" placeholder="Nhập câu trả lời tự động..."></textarea></div>
+          </form>`, `<button type="button" data-close class="${BTN_OUT}">Hủy</button><button type="button" data-ok class="${BTN}">Thêm</button>`, 'max-w-md');
+    m.el.querySelector('[data-ok]').onclick = async () => {
+      const f = formData(m.el.querySelector('#qa-f'));
+          if (!f.keywords || !f.answer) return toast('Nhập đủ từ khóa và câu trả lời.', 'error');
+          qaList.push({keywords: f.keywords, answer: f.answer });
+          m.close();
+          await saveQa();
+    };
+  };
+  on(main(), 'click', '[data-qa-del]', async (e, el) => {
+            qaList.splice(Number(el.dataset.qaDel), 1);
+          await saveQa();
+  });
+}
+
+          async function renderSitemapSettings() {
   const sub = getAdminSub('settings', 'general');
-  if (sub === 'audit') {
-    await renderAudit();
+          if (sub === 'audit') {
+            await renderAudit();
   } else {
     const cfg = await get('sys_settings', 'settings_get');
-    if (sub === 'general') {
-      main().innerHTML = `<form id="sys-gen-form" class="${CARD} p-6 space-y-4 max-w-2xl">
+          if (sub === 'general') {
+            main().innerHTML = `<form id="sys-gen-form" class="${CARD} p-6 space-y-4 max-w-2xl">
         <h3 class="font-heading text-base font-bold text-foreground-950">Thông tin website</h3>
         <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div><label class="${LABEL}">Tên website</label><input name="site_name" value="${esc(cfg.site_name || '')}" class="${INPUT}"></div>
@@ -1681,12 +1978,12 @@ async function renderSitemapSettings() {
         <div class="flex justify-end"><button type="submit" class="${BTN}"><i class="ri-save-line"></i>Lưu thông tin website</button></div>
       </form>`;
       main().querySelector('#sys-gen-form').onsubmit = async (e) => {
-        e.preventDefault();
-        delete C.sys_settings;
-        await run(api('admin', 'settings_save', formData(e.target)), 'Đã lưu thông tin website.');
+            e.preventDefault();
+          delete C.sys_settings;
+          await run(api('admin', 'settings_save', formData(e.target)), 'Đã lưu thông tin website.');
       };
     } else if (sub === 'payment') {
-      main().innerHTML = `<form id="sys-pay-form" class="${CARD} p-6 space-y-4 max-w-2xl">
+            main().innerHTML = `<form id="sys-pay-form" class="${CARD} p-6 space-y-4 max-w-2xl">
         <h3 class="font-heading text-base font-bold text-foreground-950">Cổng thanh toán VietQR &amp; Tiền cọc</h3>
         <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div><label class="${LABEL}">Mã BIN ngân hàng (VietQR)</label><input name="bank_id" value="${esc(cfg.bank_id || '')}" class="${INPUT}"></div>
@@ -1699,86 +1996,86 @@ async function renderSitemapSettings() {
         <div class="flex justify-end"><button type="submit" class="${BTN}"><i class="ri-save-line"></i>Lưu cổng thanh toán</button></div>
       </form>`;
       main().querySelector('#sys-pay-form').onsubmit = async (e) => {
-        e.preventDefault();
-        delete C.sys_settings;
-        await run(api('admin', 'settings_save', formData(e.target)), 'Đã lưu cấu hình cổng thanh toán.');
+            e.preventDefault();
+          delete C.sys_settings;
+          await run(api('admin', 'settings_save', formData(e.target)), 'Đã lưu cấu hình cổng thanh toán.');
       };
     } else {
-      main().innerHTML = `<form id="sys-pol-form" class="${CARD} p-6 space-y-4 max-w-2xl">
+            main().innerHTML = `<form id="sys-pol-form" class="${CARD} p-6 space-y-4 max-w-2xl">
         <h3 class="font-heading text-base font-bold text-foreground-950">Chính sách chung toàn hệ thống</h3>
         <div><label class="${LABEL}">Mốc cho phép hủy miễn phí trước giờ chơi (giờ)</label><input type="number" name="cancel_cutoff_hours" min="1" max="48" value="${esc(cfg.cancel_cutoff_hours || '4')}" class="${INPUT} max-w-xs"></div>
         <div><label class="${LABEL}">Nội dung chính sách đặt, hủy, hoàn cọc (hiển thị tại trang Giới thiệu)</label><textarea name="general_policy" rows="6" class="${INPUT}">${esc(cfg.general_policy || '')}</textarea></div>
         <div class="flex justify-end"><button type="submit" class="${BTN}"><i class="ri-save-line"></i>Lưu chính sách chung</button></div>
       </form>`;
       main().querySelector('#sys-pol-form').onsubmit = async (e) => {
-        e.preventDefault();
-        delete C.sys_settings;
-        await run(api('admin', 'settings_save', formData(e.target)), 'Đã lưu chính sách chung.');
+            e.preventDefault();
+          delete C.sys_settings;
+          await run(api('admin', 'settings_save', formData(e.target)), 'Đã lưu chính sách chung.');
       };
     }
   }
-  mountAdminSubBar(
-    'settings',
-    [
-      ['general', 'Thông tin website', 'ri-global-line'],
-      ['payment', 'Cổng thanh toán', 'ri-bank-card-line'],
-      ['policy', 'Chính sách chung', 'ri-shield-check-line'],
-      ['audit', 'Nhật ký thao tác', 'ri-history-line'],
-    ],
-    sub,
-  );
+          mountAdminSubBar(
+          'settings',
+          [
+          ['general', 'Thông tin website', 'ri-global-line'],
+          ['payment', 'Cổng thanh toán', 'ri-bank-card-line'],
+          ['policy', 'Chính sách chung', 'ri-shield-check-line'],
+          ['audit', 'Nhật ký thao tác', 'ri-history-line'],
+          ],
+          sub,
+          );
 }
 
-// =====================================================================
-const RENDER = {
-  overview: renderOverview,
-  accounts: renderSitemapAccounts,
-  owners: renderOwners,
-  courts: renderSitemapCourts,
-  bookings: renderBookings,
-  payments: renderSitemapPayments,
-  invoices: renderInvoices,
-  categories: renderCategories,
-  content: renderSitemapContent,
-  moderation: renderModeration,
-  promotions: renderPromotions,
-  reports: renderSitemapReports,
-  ai: renderSitemapAi,
-  settings: renderSitemapSettings,
-  audit: renderAudit,
+          // =====================================================================
+          const RENDER = {
+            overview: renderOverview,
+          accounts: renderSitemapAccounts,
+          owners: renderOwners,
+          courts: renderSitemapCourts,
+          bookings: renderBookings,
+          payments: renderSitemapPayments,
+          invoices: renderInvoices,
+          categories: renderCategories,
+          content: renderSitemapContent,
+          moderation: renderModeration,
+          promotions: renderPromotions,
+          reports: renderSitemapReports,
+          ai: renderSitemapAi,
+          settings: renderSitemapSettings,
+          audit: renderAudit,
 };
 
-async function render() {
-  actions().innerHTML = '';
-  const fn = RENDER[PAGE.tab] || renderOverview;
-  const first = !Object.keys(C).length;
-  if (first) main().innerHTML = loadingBlock();
-  try {
-    await fn();
+          async function render() {
+            actions().innerHTML = '';
+          const fn = RENDER[PAGE.tab] || renderOverview;
+          const first = !Object.keys(C).length;
+          if (first) main().innerHTML = loadingBlock();
+          try {
+            await fn();
   } catch (e) {
-    main().innerHTML = errorBlock(e.message);
+            main().innerHTML = errorBlock(e.message);
   }
 }
 
-const sidebar = document.getElementById('owner-sidebar');
-const overlay = document.getElementById('owner-overlay');
+          const sidebar = document.getElementById('owner-sidebar');
+          const overlay = document.getElementById('owner-overlay');
 document.getElementById('owner-menu-btn')?.addEventListener('click', () => { 
-  if (sidebar) sidebar.classList.remove('-translate-x-full'); 
-  if (overlay) overlay.classList.remove('hidden'); 
+  if (sidebar) sidebar.classList.remove('-translate-x-full');
+          if (overlay) overlay.classList.remove('hidden'); 
 });
 overlay?.addEventListener('click', () => { 
-  if (sidebar) sidebar.classList.add('-translate-x-full'); 
-  if (overlay) overlay.classList.add('hidden'); 
+  if (sidebar) sidebar.classList.add('-translate-x-full');
+          if (overlay) overlay.classList.add('hidden'); 
 });
 
 // Huy hiệu số việc cần xử lý trên thanh bên
 api('admin', 'overview').then((d) => {
-  C.overview = d;
-  const set = (k, n) => { const el = document.querySelector(`[data-badge="${k}"]`); if (el && n) { el.textContent = n; el.classList.remove('hidden'); } };
-  set('bookings', d.statuses.pending);
-  set('moderation', d.totals.openReports + d.totals.pendingReviews);
-  set('accounts', d.totals.pendingOwnerRequests);
-  set('owners', d.totals.pendingOwnerRequests);
+            C.overview = d;
+  const set = (k, n) => { const el = document.querySelector(`[data-badge="${k}"]`); if (el && n) {el.textContent = n; el.classList.remove('hidden'); } };
+          set('bookings', d.statuses.pending);
+          set('moderation', d.totals.openReports + d.totals.pendingReviews);
+          set('accounts', d.totals.pendingOwnerRequests);
+          set('owners', d.totals.pendingOwnerRequests);
 }).catch(() => { });
 
-render();
+          render();

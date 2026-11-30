@@ -2,6 +2,7 @@
  * Kênh chủ sân — nhóm KINH DOANH: báo cáo, khách hàng, dịch vụ bán kèm, khuyến mãi, tiền cọc.
  */
 import { api, esc, toast, confirmBox, setBusy, formData, on, statusBadge, emptyState, loadingBlock, errorBlock, formatDateTime, downloadCsv } from '../core/ui.js?v=20261122_03';
+import { mountStatsDashboard } from '../core/statsDashboard.js?v=20261130_04';
 import { describeDiscount, describeConditions, promotionState, WEEKDAY_SHORT } from '../lib/promotions.js';
 import { hoursForDate, toMinutes } from '../lib/openingHours.js';
 import {
@@ -17,75 +18,14 @@ const table = (head, rows, min = 640) =>
 // BÁO CÁO DOANH THU
 // =====================================================================
 
-const rp = { days: 30 };
-
 export function renderReports() {
-  const to = TODAY;
-  const from = addDays(TODAY, -(rp.days - 1));
-  const prevFrom = addDays(from, -rp.days);
-  const prevTo = addDays(from, -1);
-  const done = (b) => isActive(b) && b.status !== 'pending';
-  const inRange = S.bookings.filter((b) => done(b) && b.date >= from && b.date <= to);
-  const prev = S.bookings.filter((b) => done(b) && b.date >= prevFrom && b.date <= prevTo);
-  const revenue = inRange.reduce((s, b) => s + b.totalPrice, 0);
-  const prevRev = prev.reduce((s, b) => s + b.totalPrice, 0);
-  const hours = inRange.reduce((s, b) => s + b.slots.length, 0);
-  const openHours = S.courts.reduce((s, c) => {
-    let t = 0;
-    for (let d = from; d <= to; d = addDays(d, 1)) { const h = hoursForDate(c, d); if (!h.closed) t += (toMinutes(h.close) - toMinutes(h.open)) / 60; }
-    return s + t;
-  }, 0);
-  const fill = openHours ? Math.round((hours / openHours) * 100) : 0;
-  const cancelled = S.bookings.filter((b) => b.status === 'cancelled' && b.date >= from && b.date <= to).length;
-  const growth = prevRev ? Math.round(((revenue - prevRev) / prevRev) * 100) : null;
-
-  // Gom theo ngày (≤31 ngày) hoặc theo tuần (90 ngày)
-  const step = rp.days > 31 ? 7 : 1;
-  const buckets = [];
-  for (let d = from; d <= to; d = addDays(d, step)) {
-    const end = step === 1 ? d : (addDays(d, step - 1) > to ? to : addDays(d, step - 1));
-    const v = inRange.filter((b) => b.date >= d && b.date <= end).reduce((s, b) => s + b.totalPrice, 0);
-    buckets.push({ label: step === 1 ? `${d.slice(8)}/${d.slice(5, 7)}` : `${d.slice(8)}/${d.slice(5, 7)}`, v, d, end });
-  }
-  const max = Math.max(1, ...buckets.map((b) => b.v));
-  const perCourt = S.courts.map((c) => {
-    const list = inRange.filter((b) => b.courtId === c.id);
-    let open = 0;
-    for (let d = from; d <= to; d = addDays(d, 1)) { const h = hoursForDate(c, d); if (!h.closed) open += (toMinutes(h.close) - toMinutes(h.open)) / 60; }
-    const hrs = list.reduce((s, b) => s + b.slots.length, 0);
-    return { c, n: list.length, hrs, rev: list.reduce((s, b) => s + b.totalPrice, 0), fill: open ? Math.round((hrs / open) * 100) : 0 };
-  }).sort((a, b) => b.rev - a.rev);
-  const bySport = ['football', 'badminton'].map((sp) => ({ sp, rev: inRange.filter((b) => b.sport === sp).reduce((s, b) => s + b.totalPrice, 0) }));
-  const online = inRange.filter((b) => b.source === 'online').length;
-
-  actions().innerHTML = `<div class="flex rounded-md border border-background-300 bg-white p-0.5">${[7, 30, 90].map((d) => `<button type="button" data-days="${d}" class="rounded px-3 py-1.5 text-xs font-semibold ${rp.days === d ? 'bg-primary-500 text-white' : 'text-foreground-700'}">${d} ngày</button>`).join('')}</div><button type="button" id="rp-csv" class="${BTN_OUT}"><i class="ri-file-excel-2-line"></i>Xuất Excel</button>`;
-  on(actions(), 'click', '[data-days]', (e, el) => { rp.days = Number(el.dataset.days); renderReports(); });
-  actions().querySelector('#rp-csv').onclick = () =>
-    downloadCsv([
-      ['Báo cáo doanh thu', `${dateText(from)} - ${dateText(to)}`],
-      [],
-      ['Sân', 'Số đơn', 'Số giờ', 'Tỷ lệ lấp đầy (%)', 'Doanh thu (VND)'],
-      ...perCourt.map((p) => [p.c.name, p.n, p.hrs, p.fill, p.rev]),
-      ['Tổng', inRange.length, hours, fill, revenue],
-      [],
-      ['Ngày', 'Mã đơn', 'Sân', 'Khách', 'Khung giờ', 'Nguồn', 'Doanh thu (VND)'],
-      ...inRange.sort((a, b) => a.date.localeCompare(b.date)).map((b) => [b.date, b.code, b.courtName, b.customerName, slotText(b), b.source === 'online' ? 'Online' : 'Tại quầy', b.totalPrice]),
-    ], `bao-cao-doanh-thu-${from}-${to}.csv`);
-
-  main().innerHTML = `
-  <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
-    ${statCard('ri-money-dollar-circle-line', `Doanh thu ${rp.days} ngày`, money(revenue), growth === null ? 'Chưa có kỳ trước để so sánh' : `${growth >= 0 ? '▲' : '▼'} ${Math.abs(growth)}% so với kỳ trước`)}
-    ${statCard('ri-calendar-check-line', 'Số đơn', inRange.length, `${online} online · ${inRange.length - online} tại quầy · ${cancelled} hủy`, 'secondary')}
-    ${statCard('ri-time-line', 'Tỷ lệ lấp đầy', `${fill}%`, `${hours} / ${Math.round(openHours)} giờ mở cửa`, 'accent')}
-    ${statCard('ri-scales-3-line', 'Trung bình / đơn', money(inRange.length ? Math.round(revenue / inRange.length) : 0), '', 'neutral')}
-  </div>
-  <section class="${CARD} mt-5">${sectionTitle(`Doanh thu theo ${step === 1 ? 'ngày' : 'tuần'}`, `<span class="text-xs text-foreground-500">${dateText(from)} – ${dateText(to)}</span>`)}
-    <div class="p-4"><div class="flex h-56 items-end gap-1">${buckets.map((b) => `<div class="group relative flex h-full flex-1 flex-col justify-end" title="${b.label}: ${money(b.v)}"><div class="w-full rounded-t ${b.d <= TODAY && b.end >= TODAY ? 'bg-accent-500' : 'bg-primary-500'} opacity-90 transition-opacity group-hover:opacity-100" style="height:${Math.max(b.v ? 3 : 0, (b.v / max) * 100)}%"></div></div>`).join('')}</div>
-    <div class="mt-2 flex gap-1 text-[10px] text-foreground-500">${buckets.map((b, i) => `<span class="flex-1 text-center">${buckets.length <= 14 || i % Math.ceil(buckets.length / 10) === 0 ? b.label : ''}</span>`).join('')}</div></div></section>
-  <div class="mt-5 grid grid-cols-1 gap-5 lg:grid-cols-[1.6fr_1fr]">
-    <section class="${CARD} overflow-hidden">${sectionTitle('Hiệu quả từng sân')}${table(['Sân', '>Đơn', '>Giờ', 'Lấp đầy', '>Doanh thu'], perCourt.map((p) => `<tr><td class="px-4 py-3 font-medium">${esc(p.c.name)}</td><td class="px-4 py-3 text-right">${p.n}</td><td class="px-4 py-3 text-right">${p.hrs}</td><td class="px-4 py-3"><div class="flex items-center gap-2"><div class="h-1.5 w-20 rounded-full bg-background-200"><div class="h-1.5 rounded-full bg-primary-500" style="width:${Math.min(100, p.fill)}%"></div></div><span class="text-xs">${p.fill}%</span></div></td><td class="px-4 py-3 text-right font-semibold">${money(p.rev)}</td></tr>`).join(''), 560)}</section>
-    <section class="${CARD}">${sectionTitle('Theo môn thể thao')}<div class="space-y-4 p-4">${bySport.map((x) => { const pct = revenue ? Math.round((x.rev / revenue) * 100) : 0; return `<div><div class="flex justify-between text-sm"><span class="font-medium">${x.sp === 'football' ? '⚽ Bóng đá' : '🏸 Cầu lông'}</span><span class="font-semibold">${money(x.rev)}</span></div><div class="mt-1.5 h-2.5 rounded-full bg-background-200"><div class="h-2.5 rounded-full ${x.sp === 'football' ? 'bg-primary-500' : 'bg-secondary-500'}" style="width:${pct}%"></div></div><p class="mt-1 text-xs text-foreground-500">${pct}% doanh thu</p></div>`; }).join('')}</div></section>
-  </div>`;
+  mountStatsDashboard({
+    hostEl: main(),
+    actionsEl: actions(),
+    apiSource: 'owner',
+    mode: 'owner',
+    bookingsUrl: '?tab=bookings',
+  });
 }
 
 // =====================================================================
