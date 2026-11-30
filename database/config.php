@@ -61,10 +61,10 @@ define('SEPAY_API_TOKEN', 'LANEZCK7GWTCZMDU1DJPMMB83LUVJLQLAUV2J9ARBYXM6C9VSPHYV
 define('PAYMENT_TEST_MODE', false);
 
 // ---- Cấu hình gửi thư điện tử (SMTP Gmail) ----
-define('SMTP_HOST', getenv('SMTP_HOST') ?: 'smtp.gmail.com');
-define('SMTP_PORT', (int)(getenv('SMTP_PORT') ?: 587));
-define('SMTP_USER', getenv('SMTP_USER') ?: '');
-define('SMTP_PASS', getenv('SMTP_PASS') ?: '');
-define('SMTP_FROM_NAME', getenv('SMTP_FROM_NAME') ?: SITE_NAME);
+define('SMTP_HOST', trim((string)(getenv('SMTP_HOST') ?: getenv('MAIL_HOST') ?: 'smtp.gmail.com')));
+define('SMTP_PORT', (int)(getenv('SMTP_PORT') ?: getenv('MAIL_PORT') ?: 587));
+define('SMTP_USER', trim((string)(getenv('SMTP_USER') ?: getenv('MAIL_USER') ?: '')));
+define('SMTP_PASS', preg_replace('/\s+/', '', (string)(getenv('SMTP_PASS') ?: getenv('MAIL_PASS') ?: '')));
+define('SMTP_FROM_NAME', trim((string)(getenv('SMTP_FROM_NAME') ?: getenv('MAIL_FROM_NAME') ?: SITE_NAME)));
 
 date_default_timezone_set('Asia/Ho_Chi_Minh');

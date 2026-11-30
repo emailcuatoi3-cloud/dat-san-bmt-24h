@@ -22,14 +22,15 @@ const todayIso = toIsoDate(new Date());
 const dateOptions = getUpcomingDates(14);
 const presetDate = preset.date && preset.date >= todayIso ? preset.date : todayIso;
 
+const initCourt = courts.find((c) => c.slug === preset.slug);
 const S = {
   step: 1,
-  courtSlug: courts.some((c) => c.slug === preset.slug) ? preset.slug : '',
+  courtSlug: initCourt ? preset.slug : '',
   date: presetDate,
   duration: 60,
   startSlot: preset.slot && !isPastSlot(presetDate, preset.slot) ? preset.slot : '',
-  fieldType: '', // Đa thuộc tính: 'Sân 5 người' | 'Sân 7 người'
-  spaceType: 'outdoor', // Đa thuộc tính: 'outdoor' (Ngoài trời) | 'indoor' (Có mái che)
+  fieldType: '', // Đa thuộc tính: 'Sân 5 người' | 'Sân 7 người' hoặc 'Sân tiêu chuẩn' | 'Sân VIP'
+  spaceType: (initCourt && initCourt.sport === 'badminton') ? 'indoor' : 'outdoor', // Đa thuộc tính: 'outdoor' (Ngoài trời) | 'indoor' (Có mái che/Trong nhà)
   bookingType: 'single', // Đa thuộc tính: 'single' (Đặt theo buổi) | 'recurring' (Lịch cố định)
   recurringWeekdays: [1, 3, 5], // Đa thuộc tính: Mặc định Thứ 2, 4, 6 (1=T2..7=CN)
   recurringWeeks: 4, // Đa thuộc tính: Thời hạn gói 1 tháng = 4 tuần
@@ -107,7 +108,10 @@ function restoreDraft() {
     if (draft.duration && [60, 90, 120].includes(draft.duration)) S.duration = draft.duration;
     if (draft.startSlot) S.startSlot = draft.startSlot;
     if (draft.fieldType) S.fieldType = draft.fieldType;
-    if (draft.spaceType) S.spaceType = draft.spaceType;
+    if (draft.spaceType) {
+      const c = court();
+      S.spaceType = (c && c.sport === 'badminton') ? 'indoor' : draft.spaceType;
+    }
     if (draft.bookingType) S.bookingType = draft.bookingType;
     if (Array.isArray(draft.recurringWeekdays) && draft.recurringWeekdays.length > 0) S.recurringWeekdays = draft.recurringWeekdays;
     if (draft.recurringWeeks && [4, 8, 12].includes(draft.recurringWeeks)) S.recurringWeeks = draft.recurringWeeks;
@@ -266,13 +270,16 @@ const recurringSessionCount = () => {
   return daysCount * weeks;
 };
 
-/** Lấy phân loại kích thước sân hiện tại (Sân 5 người / Sân 7 người) */
+/** Lấy phân loại kích thước sân hiện tại (Sân 5 người / Sân 7 người hoặc Sân tiêu chuẩn / Sân VIP) */
 const currentFieldType = () => {
   const c = court();
   if (!c) return 'Sân tiêu chuẩn';
   const types = (c.fieldTypes && c.fieldTypes.length > 0) ? c.fieldTypes : (c.sport === 'football' ? ['Sân 5 người', 'Sân 7 người'] : ['Sân tiêu chuẩn', 'Sân VIP']);
   if (!S.fieldType || !types.includes(S.fieldType)) {
     S.fieldType = types[0];
+  }
+  if (c.sport === 'badminton' && S.spaceType !== 'indoor') {
+    S.spaceType = 'indoor';
   }
   return S.fieldType;
 };
@@ -281,7 +288,7 @@ const currentFieldType = () => {
 const slotPrice = (c, slot) => {
   if (!c || !slot) return 0;
   let base = calcCourtPriceForRange(c, slot, S.duration);
-  // 1. Kích thước sân (Sân 5 / Sân 7)
+  // 1. Kích thước sân (Sân 5 / Sân 7 / Sân VIP)
   const types = (c.fieldTypes && c.fieldTypes.length > 0) ? c.fieldTypes : (c.sport === 'football' ? ['Sân 5 người', 'Sân 7 người'] : ['Sân tiêu chuẩn', 'Sân VIP']);
   const fType = currentFieldType();
   const fIdx = types.indexOf(fType);
@@ -289,8 +296,8 @@ const slotPrice = (c, slot) => {
     const step = typeof fieldPriceStep === 'function' ? fieldPriceStep(c) : (c.sport === 'football' ? 140000 : 30000);
     base += (step * (S.duration / 60)) * fIdx;
   }
-  // 2. Không gian sân (Có mái che: +30k/h tránh mưa dông Đắk Lắk)
-  if (S.spaceType === 'indoor') {
+  // 2. Không gian sân (Có mái che: +30k/h tránh mưa dông Đắk Lắk - CHỈ ÁP DỤNG CHO BÓNG ĐÁ)
+  if (S.spaceType === 'indoor' && c.sport === 'football') {
     base += 30000 * (S.duration / 60);
   }
   // 3. Hình thức đặt (Lịch cố định: giảm 10% tiền sân mỗi buổi)
@@ -496,11 +503,11 @@ function renderSummary() {
       ${row('Ngày chơi', formatLongDate(S.date))}
       ${row('Khung giờ', S.startSlot ? formatTimeRange(S.startSlot, S.duration) : 'Chưa chọn')}
       ${row('Thời lượng', `${S.duration} phút`)}
-      ${row('Kích thước sân', esc(currentFieldType()))}
-      ${row('Không gian', S.spaceType === 'indoor' ? 'Có mái che (+30k/h)' : 'Ngoài trời (Tiêu chuẩn)')}
+      ${row(c.sport === 'badminton' ? 'Hạng sân' : 'Kích thước sân', esc(currentFieldType()))}
+      ${row('Không gian', c.sport === 'badminton' ? 'Trong nhà (Có mái che)' : (S.spaceType === 'indoor' ? 'Có mái che (+30k/h)' : 'Ngoài trời (Tiêu chuẩn)'))}
       ${row('Hình thức đặt', S.bookingType === 'recurring' ? 'Lịch cố định (Giảm 10%)' : 'Theo buổi')}
       ${S.bookingType === 'recurring' ? `
-        ${row('Lịch đá cố định', (S.recurringWeekdays || []).map((d) => WEEKDAY_NAMES[d] || `T${d}`).join(', '))}
+        ${row(c.sport === 'badminton' ? 'Lịch chơi cố định' : 'Lịch đá cố định', (S.recurringWeekdays || []).map((d) => WEEKDAY_NAMES[d] || `T${d}`).join(', '))}
         ${row('Thời hạn gói', `${(S.recurringWeeks || 4) / 4} tháng (${recurringSessionCount()} buổi)`)}
         ${row('Chu kỳ', `${safeFormatShortDate(S.date)} – ${safeFormatShortDate(calcEndDate(S.date, S.recurringWeeks))}`)}
         ${S.startSlot ? row('Giá mỗi buổi', `${formatVnd(slotPrice(c, S.startSlot))}/buổi`, 'text-primary-700 font-semibold') : ''}
@@ -657,9 +664,10 @@ function renderCourtAttributes() {
     el.innerHTML = '';
     return;
   }
-  const types = (c.fieldTypes && c.fieldTypes.length > 0) ? c.fieldTypes : (c.sport === 'football' ? ['Sân 5 người', 'Sân 7 người'] : ['Sân tiêu chuẩn', 'Sân VIP']);
+  const isBadminton = c.sport === 'badminton';
+  const types = (c.fieldTypes && c.fieldTypes.length > 0) ? c.fieldTypes : (isBadminton ? ['Sân tiêu chuẩn', 'Sân VIP'] : ['Sân 5 người', 'Sân 7 người']);
   const curType = currentFieldType();
-  const step = typeof fieldPriceStep === 'function' ? fieldPriceStep(c) : (c.sport === 'football' ? 140000 : 30000);
+  const step = typeof fieldPriceStep === 'function' ? fieldPriceStep(c) : (isBadminton ? 30000 : 140000);
 
   // So sánh mảng các thứ
   const eqArr = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
@@ -677,7 +685,7 @@ function renderCourtAttributes() {
   let singleBase = calcCourtPriceForRange(c, testSlot, S.duration);
   const fIdx = types.indexOf(curType);
   if (fIdx > 0) singleBase += (step * (S.duration / 60)) * fIdx;
-  if (S.spaceType === 'indoor') singleBase += 30000 * (S.duration / 60);
+  if (S.spaceType === 'indoor' && !isBadminton) singleBase += 30000 * (S.duration / 60);
   const singleBaseFee = Math.round(singleBase / 1000) * 1000;
 
   el.innerHTML = `
@@ -692,13 +700,13 @@ function renderCourtAttributes() {
       </div>
 
       <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
-        <!-- 1. Kích thước sân -->
+        <!-- 1. Kích thước / Hạng sân -->
         <div class="rounded-md bg-white p-3 border border-background-200 shadow-2xs">
           <div class="flex items-center justify-between gap-1 mb-2">
             <span class="text-xs font-bold text-foreground-900 flex items-center gap-1">
-              <i class="ri-ruler-line text-primary-600"></i>Kích thước:
+              <i class="${isBadminton ? 'ri-medal-line' : 'ri-ruler-line'} text-primary-600"></i>${isBadminton ? 'Hạng sân:' : 'Kích thước:'}
             </span>
-            <span class="text-[10px] text-foreground-500">Sân 5 vs Sân 7</span>
+            <span class="text-[10px] text-foreground-500">${isBadminton ? (types.length > 1 ? 'Tiêu chuẩn / VIP' : 'Thảm chuẩn BWF') : 'Sân 5 vs Sân 7'}</span>
           </div>
           <div class="flex flex-wrap gap-1.5">
             ${types.map((t, idx) => {
@@ -717,15 +725,21 @@ function renderCourtAttributes() {
             <span class="text-xs font-bold text-foreground-900 flex items-center gap-1">
               <i class="ri-sun-cloudy-line text-primary-600"></i>Không gian sân:
             </span>
-            <span class="text-[10px] text-foreground-500">Tránh mưa dông</span>
+            <span class="text-[10px] text-foreground-500">${isBadminton ? '100% Trong nhà' : 'Tránh mưa dông'}</span>
           </div>
-          <div class="flex flex-wrap gap-1.5">
-            <button type="button" data-opt-space-type="outdoor" class="cursor-pointer rounded-md px-2.5 py-1.5 text-xs font-semibold transition-all ${S.spaceType !== 'indoor' ? 'bg-primary-600 text-white shadow-xs' : 'bg-background-100 text-foreground-700 hover:bg-background-200 border border-background-200'}">
-              Ngoài trời (Tiêu chuẩn)
-            </button>
-            <button type="button" data-opt-space-type="indoor" class="cursor-pointer rounded-md px-2.5 py-1.5 text-xs font-semibold transition-all ${S.spaceType === 'indoor' ? 'bg-primary-600 text-white shadow-xs' : 'bg-background-100 text-foreground-700 hover:bg-background-200 border border-background-200'}">
-              <i class="ri-home-wifi-line mr-0.5"></i>Có mái che (+30k/h)
-            </button>
+          <div class="flex flex-wrap gap-1.5 items-center">
+            ${isBadminton ? `
+              <div class="inline-flex items-center gap-1.5 rounded-md bg-primary-50 px-3 py-1.5 text-xs font-semibold text-primary-800 border border-primary-200">
+                <i class="ri-home-wifi-line text-primary-600"></i>Trong nhà (Có mái che)
+              </div>
+            ` : `
+              <button type="button" data-opt-space-type="outdoor" class="cursor-pointer rounded-md px-2.5 py-1.5 text-xs font-semibold transition-all ${S.spaceType !== 'indoor' ? 'bg-primary-600 text-white shadow-xs' : 'bg-background-100 text-foreground-700 hover:bg-background-200 border border-background-200'}">
+                Ngoài trời (Tiêu chuẩn)
+              </button>
+              <button type="button" data-opt-space-type="indoor" class="cursor-pointer rounded-md px-2.5 py-1.5 text-xs font-semibold transition-all ${S.spaceType === 'indoor' ? 'bg-primary-600 text-white shadow-xs' : 'bg-background-100 text-foreground-700 hover:bg-background-200 border border-background-200'}">
+                <i class="ri-home-wifi-line mr-0.5"></i>Có mái che (+30k/h)
+              </button>
+            `}
           </div>
         </div>
 
@@ -757,7 +771,7 @@ function renderCourtAttributes() {
                 <i class="ri-repeat-2-line"></i>
               </span>
               <h4 class="font-heading text-xs font-bold text-foreground-950 uppercase tracking-wide">
-                Thiết lập lịch đá cố định hằng tuần (Ưu đãi giảm 10% tiền sân)
+                Thiết lập lịch ${isBadminton ? 'chơi' : 'đá'} cố định hằng tuần (Ưu đãi giảm 10% tiền sân)
               </h4>
             </div>
             <span class="inline-flex items-center gap-1 rounded-full bg-primary-50 px-2.5 py-0.5 text-[11px] font-bold text-primary-700 border border-primary-200">
@@ -2332,6 +2346,12 @@ app.addEventListener('click', async (event) => {
       S.startSlot = '';
       S.fieldType = '';
       S.error = '';
+      const c = court();
+      if (c && c.sport === 'badminton') {
+        S.spaceType = 'indoor';
+      } else if (c && c.sport === 'football') {
+        S.spaceType = 'outdoor';
+      }
       setupBookingRealtime();
       // Lọc bỏ các dịch vụ đã chọn nếu không thuộc môn thể thao của sân mới:
       const validSids = new Set(currentServices().map((s) => s.id));
@@ -2357,7 +2377,12 @@ app.addEventListener('click', async (event) => {
     return revalidatePromo();
   }
   if (el('[data-opt-space-type]')) {
-    S.spaceType = el('[data-opt-space-type]').dataset.optSpaceType;
+    const c = court();
+    if (c && c.sport === 'badminton') {
+      S.spaceType = 'indoor';
+    } else {
+      S.spaceType = el('[data-opt-space-type]').dataset.optSpaceType;
+    }
     if (S.startSlot && slotState(S.startSlot) !== 'free') {
       S.startSlot = '';
     }

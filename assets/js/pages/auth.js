@@ -10,16 +10,18 @@ function setErrors(form, errors) {
   $$('[data-field]', form).forEach((field) => {
     const name = field.dataset.field;
     const message = errors[name];
-    const input = $('input', field);
+    const inputs = $$('input', field);
     const box = $('[data-error]', field);
     if (box) {
       box.textContent = message || '';
       box.classList.toggle('hidden', !message);
     }
-    if (input && input.type !== 'checkbox') {
-      input.classList.toggle('border-accent-400', Boolean(message));
-      input.classList.toggle('border-background-300', !message);
-    }
+    inputs.forEach((input) => {
+      if (input.type !== 'checkbox') {
+        input.classList.toggle('border-accent-400', Boolean(message));
+        input.classList.toggle('border-background-300', !message);
+      }
+    });
   });
 }
 
@@ -37,7 +39,10 @@ document.addEventListener('input', (event) => {
   if (!field) return;
   const box = $('[data-error]', field);
   if (box) box.classList.add('hidden');
-  event.target.classList.remove('border-accent-400');
+  $$('input', field).forEach((input) => {
+    input.classList.remove('border-accent-400');
+    input.classList.add('border-background-300');
+  });
 });
 
 // Nút Google / Facebook (chưa mở trong bản này)
@@ -54,16 +59,22 @@ $$('[data-social]').forEach((wrap) => {
   );
 });
 
+// Hiện/ẩn mật khẩu dùng chung cho tất cả form xác thực
+document.addEventListener('click', (event) => {
+  const toggleBtn = event.target.closest('[data-toggle-password]');
+  if (!toggleBtn) return;
+  const field = toggleBtn.closest('[data-field]') || toggleBtn.parentElement;
+  const input = $('input', field);
+  if (!input) return;
+  const show = input.type === 'password';
+  input.type = show ? 'text' : 'password';
+  toggleBtn.innerHTML = `<i class="${show ? 'ri-eye-off-line' : 'ri-eye-line'}" aria-hidden="true"></i>`;
+  toggleBtn.setAttribute('aria-label', show ? 'Ẩn mật khẩu' : 'Hiện mật khẩu');
+});
+
 // ---------------- Đăng nhập ----------------
 const loginForm = $('#login-form');
 if (loginForm) {
-  $('[data-toggle-password]', loginForm).addEventListener('click', (event) => {
-    const input = $('#login-password');
-    const show = input.type === 'password';
-    input.type = show ? 'text' : 'password';
-    event.currentTarget.innerHTML = `<i class="${show ? 'ri-eye-off-line' : 'ri-eye-line'}" aria-hidden="true"></i>`;
-    event.currentTarget.setAttribute('aria-label', show ? 'Ẩn mật khẩu' : 'Hiện mật khẩu');
-  });
 
   $$('[data-demo]', loginForm).forEach((btn) =>
     btn.addEventListener('click', () => {
@@ -277,42 +288,233 @@ if (registerForm) {
   });
 }
 
-// ---------------- Quên mật khẩu ----------------
+// ---------------- Quên mật khẩu (3 bước OTP) ----------------
 const forgotForm = $('#forgot-form');
 if (forgotForm) {
-  const sent = $('#forgot-sent');
+  const otpForm = $('#otp-form');
+  const forgotResetForm = $('#forgot-reset-form');
+  const otpBoxes = $$('[data-otp-box]', otpForm);
+  const resendBtn = $('[data-resend-otp]', otpForm);
+  let targetEmail = '';
+  let verifiedResetToken = '';
+  let resendTimer = 0;
+
+  const paintStep = (step) => {
+    forgotForm.classList.toggle('hidden', step !== 1);
+    otpForm.classList.toggle('hidden', step !== 2);
+    forgotResetForm.classList.toggle('hidden', step !== 3);
+    $$('[data-step-ind]').forEach((el) => {
+      const n = Number(el.dataset.stepInd);
+      const active = n === step;
+      const done = n < step;
+      el.className = `rounded-md border px-2 py-1.5 ${
+        active
+          ? 'border-primary-200 bg-primary-50 text-primary-700'
+          : done
+            ? 'border-primary-500 bg-primary-500 text-white'
+            : 'border-transparent bg-background-100 text-foreground-500'
+      }`;
+    });
+  };
+
+  const startResendCooldown = (seconds = 60) => {
+    clearInterval(resendTimer);
+    let left = seconds;
+    const renderBtn = () => {
+      if (left > 0) {
+        resendBtn.disabled = true;
+        resendBtn.textContent = `Gửi lại mã OTP (${left}s)`;
+      } else {
+        resendBtn.disabled = false;
+        resendBtn.textContent = 'Gửi lại mã OTP';
+        clearInterval(resendTimer);
+      }
+    };
+    renderBtn();
+    resendTimer = setInterval(() => {
+      left -= 1;
+      renderBtn();
+    }, 1000);
+  };
+
+  const getOtpValue = () => otpBoxes.map((b) => b.value.replace(/\D/g, '')).join('');
+  const clearOtpBoxes = () => {
+    otpBoxes.forEach((b) => (b.value = ''));
+    otpBoxes[0]?.focus();
+  };
+
+  // Điều hướng mượt giữa 6 ô nhập OTP (gõ tự nhảy, Backspace lùi, hỗ trợ dán 6 số, auto-submit)
+  otpBoxes.forEach((box, idx) => {
+    box.addEventListener('input', (e) => {
+      const digits = e.target.value.replace(/\D/g, '');
+      if (digits.length > 1) {
+        digits
+          .slice(0, 6)
+          .split('')
+          .forEach((d, offset) => {
+            if (otpBoxes[idx + offset]) otpBoxes[idx + offset].value = d;
+          });
+        const fullOtp = getOtpValue();
+        const nextIdx = Math.min(5, idx + digits.length);
+        otpBoxes[nextIdx]?.focus();
+        if (fullOtp.length === 6) {
+          setTimeout(() => {
+            if (otpForm.requestSubmit) otpForm.requestSubmit();
+            else $('button[type=submit]', otpForm)?.click();
+          }, 60);
+        }
+        return;
+      }
+      box.value = digits;
+      if (digits && idx < 5) {
+        otpBoxes[idx + 1]?.focus();
+      } else if (digits && idx === 5) {
+        if (getOtpValue().length === 6) {
+          setTimeout(() => {
+            if (otpForm.requestSubmit) otpForm.requestSubmit();
+            else $('button[type=submit]', otpForm)?.click();
+          }, 60);
+        }
+      }
+    });
+
+    box.addEventListener('keydown', (e) => {
+      if (e.key === 'Backspace') {
+        if (!box.value && idx > 0) {
+          e.preventDefault();
+          otpBoxes[idx - 1].value = '';
+          otpBoxes[idx - 1].focus();
+        }
+      } else if (e.key === 'ArrowLeft' && idx > 0) {
+        otpBoxes[idx - 1].focus();
+      } else if (e.key === 'ArrowRight' && idx < 5) {
+        otpBoxes[idx + 1].focus();
+      }
+    });
+
+    box.addEventListener('paste', (e) => {
+      const pasted = (e.clipboardData?.getData('text') || '').replace(/\D/g, '');
+      if (!pasted) return;
+      e.preventDefault();
+      pasted
+        .slice(0, 6)
+        .split('')
+        .forEach((d, i) => {
+          if (otpBoxes[i]) otpBoxes[i].value = d;
+        });
+      const fullOtp = getOtpValue();
+      otpBoxes[Math.min(5, Math.max(0, pasted.length - 1))]?.focus();
+      if (fullOtp.length === 6) {
+        setTimeout(() => {
+          if (otpForm.requestSubmit) otpForm.requestSubmit();
+          else $('button[type=submit]', otpForm)?.click();
+        }, 60);
+      }
+    });
+  });
+
+  // Bước 1: Gửi mã OTP qua email
   forgotForm.addEventListener('submit', async (event) => {
     event.preventDefault();
-    const email = forgotForm.email.value.trim();
+    const email = forgotForm.email.value.trim().toLowerCase();
     if (!EMAIL_RE.test(email)) {
       setErrors(forgotForm, { email: 'Email chưa đúng định dạng. Ví dụ: minhquan@gmail.com.' });
       return;
     }
     setErrors(forgotForm, {});
+    showAlert(forgotForm, '[data-server-error]', '');
     const btn = $('button[type=submit]', forgotForm);
-    setBusy(btn, true, 'Đang gửi...');
+    setBusy(btn, true, 'Đang gửi mã OTP...');
     try {
       const data = await api('auth', 'forgot', { email });
-      $('[data-sent-email]', sent).textContent = email;
-      const link = $('[data-demo-link]', sent);
-      if (data.demoLink) {
-        link.href = data.demoLink;
-        link.classList.remove('hidden');
-        link.classList.add('inline-block');
-      } else {
-        link.classList.add('hidden');
-      }
-      forgotForm.classList.add('hidden');
-      sent.classList.remove('hidden');
+      targetEmail = data.email || email;
+      $('[data-otp-email]', otpForm).textContent = targetEmail;
+      showAlert(otpForm, '[data-server-error]', '');
+      showAlert(otpForm, '[data-server-ok]', '');
+      paintStep(2);
+      clearOtpBoxes();
+      startResendCooldown(data.cooldownSeconds || 60);
     } catch (error) {
-      setErrors(forgotForm, { email: error.message });
+      showAlert(forgotForm, '[data-server-error]', error.message);
     } finally {
       setBusy(btn, false);
     }
   });
-  $('[data-resend]', sent).addEventListener('click', () => {
-    sent.classList.add('hidden');
-    forgotForm.classList.remove('hidden');
+
+  // Gửi lại mã OTP ở Bước 2
+  resendBtn.addEventListener('click', async () => {
+    if (!targetEmail || resendBtn.disabled) return;
+    resendBtn.disabled = true;
+    showAlert(otpForm, '[data-server-error]', '');
+    showAlert(otpForm, '[data-server-ok]', '');
+    try {
+      const data = await api('auth', 'forgot', { email: targetEmail });
+      showAlert(otpForm, '[data-server-ok]', 'Đã gửi lại mã OTP mới tới hộp thư của bạn.');
+      clearOtpBoxes();
+      startResendCooldown(data.cooldownSeconds || 60);
+    } catch (error) {
+      showAlert(otpForm, '[data-server-error]', error.message);
+      resendBtn.disabled = false;
+    }
+  });
+
+  // Đổi email khác
+  $('[data-change-email]', otpForm).addEventListener('click', () => {
+    clearInterval(resendTimer);
+    paintStep(1);
+    forgotForm.email.focus();
+  });
+
+  // Bước 2: Xác thực OTP 6 số
+  otpForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const otp = getOtpValue();
+    if (!/^\d{6}$/.test(otp)) {
+      setErrors(otpForm, { otp: 'Vui lòng nhập đủ 6 chữ số OTP.' });
+      return;
+    }
+    setErrors(otpForm, {});
+    showAlert(otpForm, '[data-server-error]', '');
+    showAlert(otpForm, '[data-server-ok]', '');
+    const btn = $('button[type=submit]', otpForm);
+    setBusy(btn, true, 'Đang xác thực...');
+    try {
+      const data = await api('auth', 'verify_otp', { email: targetEmail, otp });
+      verifiedResetToken = data.resetToken;
+      clearInterval(resendTimer);
+      $('[data-reset-email]', forgotResetForm).textContent = targetEmail;
+      paintStep(3);
+      $('#forgot-new-password')?.focus();
+    } catch (error) {
+      showAlert(otpForm, '[data-server-error]', error.message);
+    } finally {
+      setBusy(btn, false);
+    }
+  });
+
+  // Bước 3: Lưu mật khẩu mới
+  forgotResetForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const errors = {};
+    if (forgotResetForm.password.value.length < 6) errors.password = 'Mật khẩu cần ít nhất 6 ký tự.';
+    if (forgotResetForm.confirm.value !== forgotResetForm.password.value) errors.confirm = 'Mật khẩu nhập lại không khớp.';
+    setErrors(forgotResetForm, errors);
+    showAlert(forgotResetForm, '[data-server-error]', '');
+    if (Object.keys(errors).length) return;
+    const btn = $('button[type=submit]', forgotResetForm);
+    setBusy(btn, true, 'Đang lưu...');
+    try {
+      const data = await api('auth', 'reset', {
+        token: verifiedResetToken,
+        password: forgotResetForm.password.value,
+        confirm: forgotResetForm.confirm.value,
+      });
+      showAlert(forgotResetForm, '[data-server-ok]', 'Đổi mật khẩu thành công! Đang chuyển tới trang đăng nhập...');
+      setTimeout(() => (window.location.href = data.redirect), 1200);
+    } catch (error) {
+      showAlert(forgotResetForm, '[data-server-error]', error.message);
+      setBusy(btn, false);
+    }
   });
 }
 
@@ -330,8 +532,12 @@ if (resetForm) {
     const btn = $('button[type=submit]', resetForm);
     setBusy(btn, true, 'Đang lưu...');
     try {
-      const data = await api('auth', 'reset', { token: PAGE.token, password: resetForm.password.value });
-      showAlert(resetForm, '[data-server-ok]', 'Đã đổi mật khẩu. Đang chuyển tới trang đăng nhập...');
+      const data = await api('auth', 'reset', {
+        token: PAGE.token,
+        password: resetForm.password.value,
+        confirm: resetForm.confirm.value,
+      });
+      showAlert(resetForm, '[data-server-ok]', 'Đã lưu mật khẩu mới. Đang chuyển tới trang đăng nhập...');
       setTimeout(() => (window.location.href = data.redirect), 1200);
     } catch (error) {
       showAlert(resetForm, '[data-server-error]', error.message);

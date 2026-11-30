@@ -169,8 +169,8 @@ function court_price(array $court, string $start, int $duration, string $fieldTy
         }
     }
 
-    // 2. Không gian sân (Có mái che: +30k/h tránh mưa dông Đắk Lắk)
-    if ($spaceType === 'indoor') {
+    // 2. Không gian sân (Có mái che: +30k/h tránh mưa dông Đắk Lắk - chỉ áp dụng cho bóng đá ngoài trời nâng cấp mái che)
+    if ($spaceType === 'indoor' && ($court['sport'] ?? '') === 'football') {
         $total += (int) (30000 * ($duration / 60));
     }
 
@@ -334,7 +334,7 @@ run_api([
         $start = in_str('startSlot');
         $duration = in_int('duration', 60);
         $fieldType = in_str('fieldType');
-        $spaceType = in_str('spaceType') === 'indoor' ? 'indoor' : 'outdoor';
+        $spaceType = ($court['sport'] ?? '') === 'badminton' ? 'indoor' : (in_str('spaceType') === 'indoor' ? 'indoor' : 'outdoor');
         $bookingType = in_str('bookingType') === 'recurring' ? 'recurring' : 'single';
         $recurringWeekdays = array_values(array_unique(array_filter(array_map('intval', in_arr('recurringWeekdays')), fn($d) => $d >= 1 && $d <= 7)));
         if ($bookingType === 'recurring' && empty($recurringWeekdays)) {
@@ -499,7 +499,7 @@ run_api([
         $start = in_str('startSlot');
         $duration = in_int('duration', 60);
         $fieldType = in_str('fieldType');
-        $spaceType = in_str('spaceType') === 'indoor' ? 'indoor' : 'outdoor';
+        $spaceType = ($court['sport'] ?? '') === 'badminton' ? 'indoor' : (in_str('spaceType') === 'indoor' ? 'indoor' : 'outdoor');
         $bookingType = in_str('bookingType') === 'recurring' ? 'recurring' : 'single';
         $name = in_str('name');
         $phone = preg_replace('/\s/', '', in_str('phone'));
@@ -522,7 +522,12 @@ run_api([
             ? $court['fieldTypes']
             : ($court['sport'] === 'football' ? ['Sân 5 người', 'Sân 7 người'] : ['Sân tiêu chuẩn', 'Sân VIP']);
         $actualFieldType = ($fieldType && in_array($fieldType, $types, true)) ? $fieldType : $types[0];
-        $spaceLabel = $spaceType === 'indoor' ? 'Có mái che' : 'Ngoài trời';
+        if (($court['sport'] ?? '') === 'badminton') {
+            $spaceType = 'indoor';
+            $spaceLabel = 'Trong nhà';
+        } else {
+            $spaceLabel = $spaceType === 'indoor' ? 'Có mái che' : 'Ngoài trời';
+        }
 
         $slots = slots_in_range($start, $duration);
         $clash = array_values(array_intersect($slots, taken_slots($court['id'], $date, '', $actualFieldType, $spaceType)));

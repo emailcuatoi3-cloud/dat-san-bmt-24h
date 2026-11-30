@@ -223,7 +223,7 @@ function extract_booking_attributes(?string $courtName, ?string $note = ''): arr
     }
 
     $spaceType = '';
-    if (str_contains($combined, 'Có mái che') || str_contains($combined, 'indoor')) {
+    if (str_contains($combined, 'Có mái che') || str_contains($combined, 'indoor') || str_contains($combined, 'Trong nhà')) {
         $spaceType = 'indoor';
     } elseif (str_contains($combined, 'Ngoài trời') || str_contains($combined, 'outdoor')) {
         $spaceType = 'outdoor';

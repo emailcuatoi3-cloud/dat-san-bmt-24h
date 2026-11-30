@@ -29,6 +29,18 @@ function url(string $path = '/'): string
     return base_path() . ($path === '' ? '/' : $path);
 }
 
+/** Tạo URL tuyệt đối đầy đủ (dùng trong email, liên kết chia sẻ): https://domain/base/path */
+function full_url(string $path = '/'): string
+{
+    if (preg_match('#^https?://#i', $path)) return $path;
+    $isHttps = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
+        || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https')
+        || ((int) ($_SERVER['SERVER_PORT'] ?? 0) === 443);
+    $scheme = $isHttps ? 'https' : 'http';
+    $host = $_SERVER['HTTP_HOST'] ?? 'localhost';
+    return $scheme . '://' . $host . url($path);
+}
+
 /** URL tài nguyên tĩnh kèm phiên bản để tránh cache cũ. */
 function asset(string $path): string
 {
