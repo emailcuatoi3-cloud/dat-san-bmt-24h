@@ -3,6 +3,7 @@
  * API KÊNH CHỦ SÂN — mọi thao tác chỉ áp dụng cho sân thuộc chủ sân đang đăng nhập (owner_id = tài khoản).
  */
 require_once __DIR__ . '/../includes/bootstrap.php';
+require_once __DIR__ . '/../includes/stats.php';
 
 $OWNER = api_require_owner();
 
@@ -858,5 +859,22 @@ run_api([
         if (is_staff()) fail('Chỉ chủ sân mới có quyền xóa nhân viên.');
         q('DELETE FROM owner_staff WHERE id = ? AND owner_id = ?', [in_str('id'), $OWNER['id']]);
         return true;
+    },
+
+    // Thống kê & Báo cáo chuyên sâu (theo đúng phạm vi sân được phép quản lý)
+    'reports_analytics' => function () {
+        $ids = my_court_ids();
+        $courtId = in_str('courtId');
+        if ($courtId !== '' && !in_array($courtId, $ids, true)) {
+            fail('Bạn không có quyền xem thống kê của sân này.');
+        }
+        return stats_compute([
+            'allowedCourtIds' => $ids,
+            'courtId' => $courtId,
+            'sport' => in_str('sport') ?: 'all',
+            'preset' => in_str('preset') ?: '30d',
+            'from' => in_str('from'),
+            'to' => in_str('to'),
+        ]);
     },
 ]);
