@@ -5,6 +5,7 @@
 require_once __DIR__ . '/../includes/bootstrap.php';
 
 $ADMIN = api_require_admin();
+ensure_owner_requests_table();
 const ROLE_LABELS = ['customer' => 'Khách hàng', 'owner' => 'Chủ sân', 'admin' => 'Quản trị viên'];
 
 function need(string ...$modules): void
@@ -654,13 +655,26 @@ run_api([
     // ---------------- Kiểm duyệt ----------------
     'moderation' => function () {
         need('moderation');
+        $reviews = array_map('map_review', q_all(REVIEW_SELECT . ' ORDER BY FIELD(r.moderation_status, "pending", "hidden", "approved"), r.created_at DESC'));
+        $reportsRaw = q_all('SELECT rp.*,
+            rv.comment AS review_comment, rv.rating AS review_rating, rv.customer_name AS review_author, rv.moderation_status AS review_mod_status
+            FROM reports rp
+            LEFT JOIN reviews rv ON (rp.target_type = "review" AND rv.id = rp.target_id)
+            ORDER BY FIELD(rp.status, "open", "reviewing", "resolved", "rejected"), rp.created_at DESC');
+
+        $reports = array_map(fn($r) => [
+            'id' => $r['id'], 'targetType' => $r['target_type'], 'targetId' => $r['target_id'], 'targetLabel' => $r['target_label'],
+            'reporterName' => $r['reporter_name'], 'reporterContact' => $r['reporter_contact'], 'reason' => $r['reason'], 'detail' => (string) $r['detail'],
+            'severity' => $r['severity'], 'status' => $r['status'], 'resolutionNote' => $r['resolution_note'], 'resolvedAt' => iso($r['resolved_at']), 'createdAt' => iso($r['created_at']),
+            'reviewComment' => $r['review_comment'] ?? '',
+            'reviewRating' => (int) ($r['review_rating'] ?? 0),
+            'reviewAuthor' => $r['review_author'] ?? '',
+            'reviewModStatus' => $r['review_mod_status'] ?? '',
+        ], $reportsRaw);
+
         return [
-            'reviews' => array_map('map_review', q_all(REVIEW_SELECT . ' ORDER BY FIELD(r.moderation_status, "pending", "hidden", "approved"), r.created_at DESC')),
-            'reports' => array_map(fn($r) => [
-                'id' => $r['id'], 'targetType' => $r['target_type'], 'targetId' => $r['target_id'], 'targetLabel' => $r['target_label'],
-                'reporterName' => $r['reporter_name'], 'reporterContact' => $r['reporter_contact'], 'reason' => $r['reason'], 'detail' => (string) $r['detail'],
-                'severity' => $r['severity'], 'status' => $r['status'], 'resolutionNote' => $r['resolution_note'], 'resolvedAt' => iso($r['resolved_at']), 'createdAt' => iso($r['created_at']),
-            ], q_all('SELECT * FROM reports ORDER BY FIELD(status, "open", "reviewing", "resolved", "rejected"), created_at DESC')),
+            'reviews' => $reviews,
+            'reports' => $reports,
         ];
     },
 
@@ -683,8 +697,22 @@ run_api([
         $r = q_one('SELECT * FROM reports WHERE id = ?', [in_str('id')]) ?: fail('Không tìm thấy báo cáo.');
         $status = in_array(in_str('status'), ['open', 'reviewing', 'resolved', 'rejected'], true) ? in_str('status') : 'reviewing';
         $note = mb_substr(in_str('note'), 0, 500);
-        if (in_array($status, ['resolved', 'rejected'], true) && mb_strlen($note) < 5) fail('Vui lòng ghi kết quả xử lý (ít nhất 5 ký tự).');
+        $hideReview = !empty(input()['hideReview']);
+        if (in_array($status, ['resolved', 'rejected'], true) && mb_strlen($note) < 3) fail('Vui lòng ghi kết quả xử lý hoặc lý do.');
         q('UPDATE reports SET status = ?, resolution_note = ?, resolved_at = ? WHERE id = ?', [$status, $note, in_array($status, ['resolved', 'rejected'], true) ? now_sql() : null, $r['id']]);
+
+        // Nếu quản trị viên xử lý báo cáo về đánh giá và chọn ẩn đánh giá luôn
+        if ($r['target_type'] === 'review' && ($hideReview || $status === 'resolved')) {
+            $rv = q_one('SELECT r.*, c.name court_name FROM reviews r JOIN courts c ON c.id = r.court_id WHERE r.id = ?', [$r['target_id']]);
+            if ($rv && $rv['moderation_status'] !== 'hidden' && $hideReview) {
+                q("UPDATE reviews SET moderation_status = 'hidden', moderation_note = ?, moderated_by = ? WHERE id = ?",
+                    ['Ẩn theo khiếu nại ' . $r['id'] . ($note ? (': ' . $note) : ''), admin_access()['actorName'], $rv['id']]);
+                $agg = q_one("SELECT COUNT(*) n, AVG(rating) avg FROM reviews WHERE court_id = ? AND moderation_status = 'approved'", [$rv['court_id']]);
+                if ($agg['n'] > 0) q('UPDATE courts SET rating = ?, review_count = ? WHERE id = ?', [round($agg['avg'], 1), $agg['n'], $rv['court_id']]);
+                audit('moderation', 'Ẩn đánh giá theo khiếu nại', $rv['customer_name'] . ' · ' . $rv['court_name'], $note, 'warning');
+            }
+        }
+
         $labels = ['open' => 'Mở lại báo cáo', 'reviewing' => 'Tiếp nhận báo cáo', 'resolved' => 'Xử lý xong báo cáo', 'rejected' => 'Bác bỏ báo cáo'];
         audit('moderation', $labels[$status], $r['target_label'], $note, $status === 'resolved' ? 'success' : 'info');
         return true;

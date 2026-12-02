@@ -232,7 +232,20 @@ run_api([
     'reviews' => function () {
         $ids = my_court_ids();
         if (!$ids) return [];
-        return array_map('map_review', q_all(REVIEW_SELECT . " WHERE r.court_id IN (" . in_list($ids) . ") AND r.moderation_status <> 'hidden' ORDER BY r.created_at DESC", $ids));
+        $rows = q_all(REVIEW_SELECT . " WHERE r.court_id IN (" . in_list($ids) . ") AND r.moderation_status <> 'hidden' ORDER BY r.created_at DESC", $ids);
+        $reviewIds = array_column($rows, 'id');
+        $reportsMap = [];
+        if ($reviewIds) {
+            $rps = q_all("SELECT target_id, status, reason, resolution_note FROM reports WHERE target_type = 'review' AND target_id IN (" . in_list($reviewIds) . ")", $reviewIds);
+            foreach ($rps as $rp) {
+                $reportsMap[$rp['target_id']] = $rp;
+            }
+        }
+        return array_map(function ($r) use ($reportsMap) {
+            $item = map_review($r);
+            $item['report'] = $reportsMap[$r['id']] ?? null;
+            return $item;
+        }, $rows);
     },
 
     'review_reply' => function () {
@@ -243,6 +256,29 @@ run_api([
         if ($text !== '' && mb_strlen($text) < 5) fail('Phản hồi cần ít nhất 5 ký tự để khách hiểu rõ nội dung.');
         q('UPDATE reviews SET owner_reply = ?, owner_replied_at = ? WHERE id = ?', [$text ?: null, $text ? now_sql() : null, $r['id']]);
         return map_review(q_one(REVIEW_SELECT . ' WHERE r.id = ?', [$r['id']]));
+    },
+
+    'review_report' => function () {
+        global $OWNER;
+        $ids = my_court_ids();
+        $r = $ids ? q_one(REVIEW_SELECT . ' WHERE r.id = ? AND r.court_id IN (' . in_list($ids) . ')', array_merge([in_str('id')], $ids)) : null;
+        if (!$r) fail('Không tìm thấy đánh giá này.');
+        $reason = trim(in_str('reason'));
+        $detail = trim(in_str('detail'));
+        if (mb_strlen($reason) < 3) fail('Vui lòng chọn hoặc nhập lý do khiếu nại.');
+
+        $existing = q_one("SELECT id, status FROM reports WHERE target_type = 'review' AND target_id = ? AND status IN ('open', 'reviewing')", [$r['id']]);
+        if ($existing) fail('Bạn đã gửi khiếu nại cho đánh giá này rồi. Quản trị viên đang xem xét.');
+
+        $rpId = uid('rp-');
+        $ownerName = 'Chủ sân ' . ($r['court_name'] ?: ($OWNER['business_name'] ?: $OWNER['full_name']));
+        $contact = $OWNER['phone'] ?: $OWNER['email'];
+        q("INSERT INTO reports (id, target_type, target_id, target_label, reporter_name, reporter_contact, reason, detail, severity, status) 
+           VALUES (?, 'review', ?, ?, ?, ?, ?, ?, 'high', 'open')",
+           [$rpId, $r['id'], "Đánh giá của {$r['customer_name']} – {$r['court_name']}", $ownerName, $contact, $reason, $detail]);
+
+        audit('owners', 'Khiếu nại đánh giá', $r['court_name'], "Chủ sân khiếu nại đánh giá ID {$r['id']}: $reason", 'warning');
+        return ['ok' => true, 'id' => $rpId, 'status' => 'open', 'reason' => $reason];
     },
 
     // ---------------- Hóa đơn & cọc ----------------

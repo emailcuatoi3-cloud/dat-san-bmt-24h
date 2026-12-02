@@ -387,6 +387,35 @@ function approve_deposit(array $b, string $status): void
 // ===================== YÊU CẦU ĐĂNG KÝ CHỦ SÂN =====================
 const OWNER_REQUEST_SPORTS = ['football' => 'Bóng đá', 'badminton' => 'Cầu lông', 'both' => 'Bóng đá & cầu lông'];
 
+/** Tự tạo bảng owner_requests nếu CSDL cũ chưa có. */
+function ensure_owner_requests_table(): void
+{
+    static $checked = false;
+    if ($checked) return;
+    $checked = true;
+    if (q_val("SHOW TABLES LIKE 'owner_requests'")) return;
+
+    q("CREATE TABLE IF NOT EXISTS owner_requests (
+      id VARCHAR(40) PRIMARY KEY,
+      user_id INT NOT NULL,
+      business_name VARCHAR(160) NOT NULL,
+      contact_name VARCHAR(120) NOT NULL DEFAULT '',
+      phone VARCHAR(30) NOT NULL DEFAULT '',
+      email VARCHAR(190) NOT NULL DEFAULT '',
+      address VARCHAR(255) NOT NULL DEFAULT '',
+      sports VARCHAR(40) NOT NULL DEFAULT 'football',
+      court_count INT NOT NULL DEFAULT 1,
+      note TEXT NULL,
+      status ENUM('pending','approved','rejected') NOT NULL DEFAULT 'pending',
+      admin_note VARCHAR(255) NOT NULL DEFAULT '',
+      reviewed_by VARCHAR(120) NOT NULL DEFAULT '',
+      reviewed_at DATETIME NULL,
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      KEY (user_id), KEY (status),
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
+}
+
 function map_owner_request(?array $r): ?array
 {
     if (!$r) return null;
@@ -402,12 +431,14 @@ function map_owner_request(?array $r): ?array
 /** Yêu cầu gần nhất của 1 tài khoản */
 function latest_owner_request(int $userId): ?array
 {
+    ensure_owner_requests_table();
     return map_owner_request(q_one('SELECT * FROM owner_requests WHERE user_id = ? ORDER BY created_at DESC LIMIT 1', [$userId]));
 }
 
 /** Kiểm tra dữ liệu và tạo yêu cầu (trạng thái chờ duyệt) */
 function create_owner_request(array $user, array $d): array
 {
+    ensure_owner_requests_table();
     $business = trim((string) ($d['businessName'] ?? ''));
     $address = trim((string) ($d['address'] ?? ''));
     $sports = isset(OWNER_REQUEST_SPORTS[$d['sports'] ?? '']) ? $d['sports'] : 'football';

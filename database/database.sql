@@ -20,8 +20,11 @@ SET FOREIGN_KEY_CHECKS = 1;
 CREATE TABLE users (
   id INT AUTO_INCREMENT PRIMARY KEY,
   email VARCHAR(190) NOT NULL UNIQUE,
+  google_id VARCHAR(120) NULL UNIQUE,
+  facebook_id VARCHAR(120) NULL UNIQUE,
   password_hash VARCHAR(255) NOT NULL,
   full_name VARCHAR(120) NOT NULL DEFAULT '',
+  avatar VARCHAR(500) NOT NULL DEFAULT '',
   phone VARCHAR(30) NOT NULL DEFAULT '',
   address VARCHAR(255) NOT NULL DEFAULT '',
   role ENUM('customer','owner','admin') NOT NULL DEFAULT 'customer',

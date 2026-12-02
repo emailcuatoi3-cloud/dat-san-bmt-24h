@@ -2,6 +2,7 @@
 import { $, $$, APP, PAGE, api, esc, url, toast, openModal, statusBadge, setBusy, formatVnd, loadingBlock } from '../core/ui.js';
 import { bindFavoriteButtons, courtCard, getFavorites } from '../core/components.js';
 import { openReviewModal } from '../core/reviewModal.js';
+import { openReportModal } from '../core/reportModal.js';
 import { ticketData, ticketQrUrl, downloadTicket } from '../core/ticket.js';
 import { invoiceBadge, openInvoiceModal, exportInvoices, slotRange } from '../core/invoice.js';
 import { formatLongDate, formatRelativeDay, formatShortDate, isTodayOrLater, parseIsoDate, slotEndTime } from '../lib/format.js';
@@ -10,7 +11,7 @@ import { CANCEL_CUTOFF_HOURS, cancelLockedNotice, cancelPolicyFull, formatCancel
 import { HOTLINE } from '../lib/payment.js';
 
 const user = APP.user;
-const st = { tab: PAGE.tab, bookings: [], reviewed: new Set(), loading: true, error: '', historyFilter: 'all', invoices: null, invoiceFilter: 'all' };
+const st = { tab: PAGE.tab, bookings: [], reviewed: new Set(), reports: {}, loading: true, error: '', historyFilter: 'all', invoices: null, invoiceFilter: 'all' };
 const main = $('#account-main');
 
 // ---------------- Dữ liệu ----------------
@@ -21,6 +22,7 @@ async function load() {
     const data = await api('account', 'bookings', { codes: readMyBookingCodes() });
     st.bookings = data.bookings;
     st.reviewed = new Set(data.reviewed);
+    st.reports = data.reports || {};
     st.error = '';
   } catch {
     st.error = 'Chưa tải được các đơn đã đặt trên thiết bị này. Vui lòng thử lại.';
@@ -274,14 +276,35 @@ function openDetail(b) {
       <p class="mt-4 text-xs font-bold uppercase tracking-wide text-foreground-500">Trạng thái đơn</p>
       <ol class="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-3">${steps.map(([t, n, done], i) => `<li class="flex gap-2.5"><span class="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full ${b.status === 'cancelled' && i === 2 ? 'bg-accent-100 text-accent-700' : done ? 'bg-primary-100 text-primary-700' : 'bg-background-200 text-foreground-400'}"><i class="text-[11px] ${b.status === 'cancelled' && i === 2 ? 'ri-close-line' : done ? 'ri-check-line' : 'ri-time-line'}" aria-hidden="true"></i></span><div class="min-w-0"><p class="text-sm font-semibold text-foreground-900">${t}</p><p class="text-xs leading-relaxed text-foreground-500">${esc(n)}</p></div></li>`).join('')}</ol>
       ${active ? `<p class="mt-4 rounded-md bg-background-50 px-3 py-2 text-xs text-foreground-600"><span class="font-semibold">Hạn hủy vé: </span>${formatCancelDeadline(b.date, b.slots[0]) || 'Đã qua mốc hủy vé'}</p>` : ''}
+      ${st.reports && st.reports[b.code] ? `
+        <div class="mt-4 rounded-md border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-900">
+          <div class="flex items-center justify-between font-bold">
+            <span class="flex items-center gap-1.5"><i class="ri-alarm-warning-line text-amber-600"></i> Khiếu nại của bạn: ${esc(st.reports[b.code].reason)}</span>
+            <span class="rounded-full px-2 py-0.5 text-[10px] ${st.reports[b.code].status === 'resolved' ? 'bg-primary-100 text-primary-800' : (st.reports[b.code].status === 'rejected' ? 'bg-background-200 text-foreground-700' : 'bg-amber-200 text-amber-800')}">${st.reports[b.code].status === 'resolved' ? 'Đã giải quyết' : (st.reports[b.code].status === 'rejected' ? 'Bị từ chối' : 'Đang xử lý')}</span>
+          </div>
+          ${st.reports[b.code].resolutionNote ? `<p class="mt-1.5 text-foreground-800"><b>Phản hồi từ Ban Quản trị:</b> ${esc(st.reports[b.code].resolutionNote)}</p>` : `<p class="mt-1 text-foreground-600">Ban Quản trị đang đối soát và sẽ liên hệ hỗ trợ bạn.</p>`}
+        </div>` : ''}
     </div>
     <div class="flex flex-col-reverse gap-2 border-t border-background-200 px-5 py-4 sm:flex-row sm:justify-end">
       <a href="${url(`/don-dat-san/${b.code}`)}" class="inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-background-300 px-4 py-2.5 text-sm font-semibold text-foreground-800 hover:border-primary-400 hover:text-primary-700"><i class="ri-external-link-line" aria-hidden="true"></i>Mở trang đơn</a>
+      ${!st.reports?.[b.code] ? `<button type="button" data-dispute class="inline-flex cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-accent-300 px-4 py-2.5 text-sm font-semibold text-accent-700 hover:bg-accent-50"><i class="ri-flag-line" aria-hidden="true"></i>Khiếu nại</button>` : ''}
       ${b.status === 'completed' && !st.reviewed.has(b.code) ? `<button type="button" data-rv class="inline-flex cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-accent-300 bg-accent-50 px-4 py-2.5 text-sm font-semibold text-accent-800 hover:bg-accent-100"><i class="ri-star-smile-line" aria-hidden="true"></i>Đánh giá lượt chơi</button>` : ''}
       ${canCancel ? `<button type="button" data-cx class="inline-flex cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-accent-300 px-4 py-2.5 text-sm font-semibold text-accent-800 hover:bg-accent-50"><i class="ri-close-circle-line" aria-hidden="true"></i>Hủy đơn</button>` : ''}
     </div>`,
   });
   modal.el.querySelector('[data-dl]')?.addEventListener('click', () => downloadTicket(ticketData(b)).catch((e) => toast(e.message, 'error')));
+  modal.el.querySelector('[data-dispute]')?.addEventListener('click', () => {
+    modal.close();
+    openReportModal({
+      targetType: 'booking',
+      targetId: b.code,
+      targetLabel: `Đơn ${b.code} (${b.courtName})`,
+      onSubmitted: () => {
+        st.reports[b.code] = { status: 'open', reason: 'Đang gửi khiếu nại' };
+        render();
+      },
+    });
+  });
   modal.el.querySelector('[data-cx]')?.addEventListener('click', () => {
     modal.close();
     openCancel(b);
@@ -340,6 +363,7 @@ function openCancel(b) {
 function review(b) {
   openReviewModal({
     courtName: b.courtName,
+    courtSlug: b.courtSlug || '',
     bookingCode: b.code,
     onSubmitted: (r) => {
       st.reviewed.add(b.code);

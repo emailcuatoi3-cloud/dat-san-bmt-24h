@@ -8,7 +8,7 @@ render_page(['title' => 'Đăng nhập - ' . SITE_NAME, 'layout' => 'bare', 'scr
         'Đăng nhập tài khoản',
         'Khách hàng, chủ sân và quản trị viên đều đăng nhập tại đây. Hệ thống tự nhận vai trò và mở đúng khu vực của bạn.',
         function () {
-            social_auth_buttons('login'); ?>
+            social_auth_buttons('login', (string) ($_GET['redirect'] ?? '')); ?>
 <form id="login-form" novalidate>
   <?php auth_field('login-email', 'email', 'Email', 'email', 'ban@example.com', 'username'); ?>
   <div class="mt-4" data-field="password">

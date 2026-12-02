@@ -2,6 +2,7 @@
  * Kênh chủ sân — nhóm VẬN HÀNH: tổng quan, đơn đặt sân, sân của tôi, lịch & khung giờ, đánh giá, hóa đơn.
  */
 import { api, esc, toast, confirmBox, setBusy, formData, on, statusBadge, emptyState, loadingBlock, errorBlock, formatDateTime } from '../core/ui.js';
+import { openReportModal } from '../core/reportModal.js';
 import { openInvoiceModal, invoiceBadge, filterByDate, exportInvoices } from '../core/invoice.js';
 import { detectBookingConflicts, collectConflictIds } from '../lib/bookingConflicts.js';
 import { parseTicketPayload } from '../lib/checkin.js';
@@ -660,6 +661,11 @@ export async function renderReviews() {
         ${(r.tags || []).length ? `<div class="mt-2 flex flex-wrap gap-1.5">${r.tags.map((t) => `<span class="rounded-full bg-background-100 px-2 py-0.5 text-[11px] text-foreground-600">${esc(t)}</span>`).join('')}</div>` : ''}
         ${r.ownerReply ? `<div class="mt-3 rounded-md border-l-4 border-primary-400 bg-primary-50 px-3 py-2"><p class="text-[11px] font-bold text-primary-800">Phản hồi của bạn · ${formatDateTime(r.ownerRepliedAt)}</p><p class="mt-1 text-sm text-foreground-800">${esc(r.ownerReply)}</p><button type="button" data-reply="${r.id}" class="mt-1 text-xs font-semibold text-primary-700">Sửa phản hồi</button></div>`
           : `<form data-reply-form="${r.id}" class="mt-3 flex flex-col gap-2 sm:flex-row"><input name="reply" class="${INPUT}" placeholder="Viết phản hồi công khai cho khách..."><button class="${BTN}">Gửi phản hồi</button></form>`}
+        <div class="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-background-100 pt-2 text-xs">
+          ${r.report
+            ? `<span class="inline-flex items-center gap-1.5 rounded-full bg-accent-50 border border-accent-200 px-2.5 py-1 text-[11px] font-semibold text-accent-800"><i class="ri-flag-fill text-accent-600"></i>Đã khiếu nại (${r.report.status === 'resolved' ? 'Admin đã xử lý' : (r.report.status === 'rejected' ? 'Bị bác bỏ' : 'Đang chờ Admin duyệt')})</span>`
+            : `<button type="button" data-report="${r.id}" class="inline-flex cursor-pointer items-center gap-1 text-foreground-500 hover:text-accent-700 transition-colors"><i class="ri-flag-line"></i>Khiếu nại đánh giá vi phạm</button>`}
+        </div>
       </article>`).join('') : emptyState('ri-star-smile-line', 'Chưa có đánh giá phù hợp', 'Đánh giá của khách sau khi chơi sẽ hiển thị tại đây.')}</div>
   </div>`;
 
@@ -686,5 +692,18 @@ export async function renderReviews() {
     const r = rf.list.find((x) => x.id === el.dataset.reply);
     const m = modal('Sửa phản hồi', `<textarea rows="4" class="${INPUT}">${esc(r.ownerReply)}</textarea><p class="mt-2 text-xs text-foreground-500">Để trống rồi lưu để gỡ phản hồi.</p>`, `<button type="button" data-close class="${BTN_OUT}">Hủy</button><button type="button" data-ok class="${BTN}">Lưu</button>`);
     m.el.querySelector('[data-ok]').addEventListener('click', (ev) => { save(r.id, m.el.querySelector('textarea').value.trim(), ev.currentTarget).then(() => m.close()); });
+  });
+  on(root, 'click', '[data-report]', (e, el) => {
+    const r = rf.list.find((x) => x.id === el.dataset.report);
+    if (!r) return;
+    openReportModal({
+      targetType: 'review',
+      targetId: r.id,
+      targetLabel: `Đánh giá của ${r.name} tại ${r.courtName}`,
+      onSubmitted: () => {
+        r.report = { status: 'open', reason: 'Chủ sân khiếu nại' };
+        renderReviews();
+      },
+    });
   });
 }

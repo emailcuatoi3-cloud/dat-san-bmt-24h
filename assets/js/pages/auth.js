@@ -40,18 +40,26 @@ document.addEventListener('input', (event) => {
   event.target.classList.remove('border-accent-400');
 });
 
-// Nút Google / Facebook (chưa mở trong bản này)
+// Nút đăng nhập / đăng ký bằng Google & Facebook (OAuth 2.0)
 $$('[data-social]').forEach((wrap) => {
-  const action = wrap.dataset.social;
-  $$('[data-provider]', wrap).forEach((btn) =>
-    btn.addEventListener('click', () => {
-      const notice = $('[data-social-notice]', wrap);
-      const verb = action === 'login' ? 'Đăng nhập' : 'Đăng ký';
-      $('p', notice).textContent = `${verb} bằng ${btn.dataset.provider} sẽ mở trong bản cập nhật tới. Hiện tại bạn vui lòng dùng email ở bên dưới.`;
-      notice.classList.remove('hidden');
-      notice.classList.add('flex');
-    }),
-  );
+  $$('[data-provider]', wrap).forEach((link) => {
+    const label = $('[data-provider-label]', link);
+    if (label) link.dataset.originalLabel = label.textContent;
+    link.addEventListener('click', () => {
+      if (link.dataset.busy === '1') return;
+      link.dataset.busy = '1';
+      link.classList.add('pointer-events-none', 'opacity-70');
+      if (label) label.textContent = `Đang chuyển tới ${link.dataset.provider}...`;
+    });
+  });
+});
+window.addEventListener('pageshow', () => {
+  $$('[data-social] [data-provider]').forEach((link) => {
+    link.dataset.busy = '0';
+    link.classList.remove('pointer-events-none', 'opacity-70');
+    const label = $('[data-provider-label]', link);
+    if (label && link.dataset.originalLabel) label.textContent = link.dataset.originalLabel;
+  });
 });
 
 // ---------------- Đăng nhập ----------------
@@ -123,6 +131,11 @@ if (registerForm) {
       ? 'và chính sách hoa hồng của Đặt Sân BMT 24H.'
       : 'và chính sách bảo mật của Đặt Sân BMT 24H.';
     $('[data-submit-label]', registerForm).textContent = owner ? 'Gửi đăng ký chủ sân' : 'Tạo tài khoản';
+    $$('[data-social="register"] [data-oauth-base]').forEach((link) => {
+      const qs = new URLSearchParams({ mode: 'register' });
+      if (owner) qs.set('redirect', '/dang-ky-chu-san');
+      link.href = `${link.dataset.oauthBase}?${qs.toString()}`;
+    });
   };
   $$('[data-role]', registerForm).forEach((btn) =>
     btn.addEventListener('click', () => {

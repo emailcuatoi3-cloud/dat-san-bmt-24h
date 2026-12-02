@@ -49,7 +49,14 @@ run_api([
         $list = array_map('map_booking', $rows);
         $codes = array_column($list, 'code');
         $reviewed = $codes ? array_column(q_all('SELECT booking_code FROM reviews WHERE booking_id IS NOT NULL AND booking_code IN (' . in_list($codes) . ')', $codes), 'booking_code') : [];
-        return ['bookings' => $list, 'reviewed' => $reviewed];
+        $reportsMap = [];
+        if ($codes) {
+            $rps = q_all("SELECT target_id, status, reason, resolution_note, resolved_at FROM reports WHERE target_type = 'booking' AND target_id IN (" . in_list($codes) . ")", $codes);
+            foreach ($rps as $rp) {
+                $reportsMap[$rp['target_id']] = $rp;
+            }
+        }
+        return ['bookings' => $list, 'reviewed' => $reviewed, 'reports' => $reportsMap];
     },
 
     'lookup' => function () {
@@ -58,7 +65,9 @@ run_api([
         $row = q_one(BOOKING_SELECT . ' WHERE b.code = ?', [$code]);
         if (!$row) fail('Không tìm thấy đơn với mã này. Bạn kiểm tra lại mã in trên vé điện tử nhé.');
         if (preg_replace('/\s/', '', $row['customer_phone']) !== $phone) fail('Số điện thoại không khớp với đơn đặt sân này. Vui lòng thử lại.');
-        return map_booking($row);
+        $res = map_booking($row);
+        $res['report'] = q_one("SELECT id, status, reason, resolution_note, resolved_at FROM reports WHERE target_type = 'booking' AND target_id = ? ORDER BY created_at DESC LIMIT 1", [$code]);
+        return $res;
     },
 
     'cancel' => function () {

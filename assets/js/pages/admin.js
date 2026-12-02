@@ -1139,8 +1139,9 @@ async function renderModeration() {
     <div class="mb-3 flex flex-wrap gap-2">${[['all', 'Tất cả'], ...Object.entries(RSTATUS).map(([k, [l]]) => [k, l])].map(([k, l]) => `<button type="button" data-ps="${k}" class="${chip(f.ps === k)}">${l}<span class="opacity-75">${d.reports.filter((r) => k === 'all' || r.status === k).length}</span></button>`).join('')}</div>
     <div class="space-y-3">${reports.map((r) => `<article class="${CARD} p-4"><div class="flex flex-wrap items-start justify-between gap-2"><div><p class="text-sm font-semibold"><i class="ri-flag-2-fill text-accent-600"></i> ${esc(r.reason)}</p><p class="text-xs text-foreground-500">${TTYPE[r.targetType]}: <b>${esc(r.targetLabel)}</b> · Người báo: ${esc(r.reporterName)}${r.reporterContact ? ` (${esc(r.reporterContact)})` : ''} · ${formatDateTime(r.createdAt)}</p></div><div class="flex items-center gap-2"><span class="text-xs ${SEV[r.severity][1]}">Mức ${SEV[r.severity][0]}</span><span class="rounded-full px-2.5 py-1 text-[11px] font-semibold ${RSTATUS[r.status][1]}">${RSTATUS[r.status][0]}</span></div></div>
       ${r.detail ? `<p class="mt-2 text-sm text-foreground-700">${esc(r.detail)}</p>` : ''}
+      ${r.reviewComment ? `<div class="mt-2.5 rounded-md border-l-4 border-accent-400 bg-background-100 p-2.5 text-xs text-foreground-800"><p class="font-semibold text-foreground-950">${esc(r.reviewAuthor)} <span class="text-accent-600">${'★'.repeat(r.reviewRating)}</span> · Trạng thái: ${MSTATUS[r.reviewModStatus]?.[0] || r.reviewModStatus}</p><p class="mt-1 italic text-foreground-700">"${esc(r.reviewComment)}"</p></div>` : ''}
       ${r.resolutionNote ? `<p class="mt-2 rounded bg-primary-50 px-2.5 py-1.5 text-xs text-primary-800"><b>Kết quả:</b> ${esc(r.resolutionNote)}${r.resolvedAt ? ` · ${formatDateTime(r.resolvedAt)}` : ''}</p>` : ''}
-      <div class="mt-3 flex flex-wrap gap-1.5">${r.status === 'open' ? `<button type="button" data-rp="${r.id}" data-to="reviewing" class="${BTN_SM}"><i class="ri-hand-heart-line"></i>Tiếp nhận</button>` : ''}${['open', 'reviewing'].includes(r.status) ? `<button type="button" data-rp="${r.id}" data-to="resolved" class="${BTN_SM_PRI}"><i class="ri-check-line"></i>Đã xử lý</button><button type="button" data-rp="${r.id}" data-to="rejected" class="${BTN_SM}"><i class="ri-close-line"></i>Bác bỏ</button>` : `<button type="button" data-rp="${r.id}" data-to="open" class="${BTN_SM}"><i class="ri-arrow-go-back-line"></i>Mở lại</button>`}</div></article>`).join('') || emptyState('ri-flag-line', 'Không có báo cáo')}</div>`}`;
+      <div class="mt-3 flex flex-wrap gap-1.5">${r.status === 'open' ? `<button type="button" data-rp="${r.id}" data-to="reviewing" class="${BTN_SM}"><i class="ri-hand-heart-line"></i>Tiếp nhận</button>` : ''}${['open', 'reviewing'].includes(r.status) ? `<button type="button" data-rp="${r.id}" data-to="resolved" class="${BTN_SM_PRI}"><i class="ri-check-line"></i>Đã xử lý</button>${r.targetType === 'review' && r.reviewModStatus !== 'hidden' ? `<button type="button" data-rp="${r.id}" data-to="resolved" data-hide="1" class="${BTN_SM_DANGER}"><i class="ri-eye-off-line"></i>Ẩn review & Đã xử lý</button>` : ''}<button type="button" data-rp="${r.id}" data-to="rejected" class="${BTN_SM}"><i class="ri-close-line"></i>Bác bỏ</button>` : `<button type="button" data-rp="${r.id}" data-to="open" class="${BTN_SM}"><i class="ri-arrow-go-back-line"></i>Mở lại</button>`}</div></article>`).join('') || emptyState('ri-flag-line', 'Không có báo cáo')}</div>`}`;
   const root = main();
   on(root, 'click', '[data-view]', (e, el) => { f.view = el.dataset.view; render(); });
   on(root, 'click', '[data-rs]', (e, el) => { f.rs = el.dataset.rs; render(); });
@@ -1152,13 +1153,15 @@ async function renderModeration() {
   });
   on(root, 'click', '[data-rp]', async (e, el) => {
     const to = el.dataset.to;
+    const hideReview = el.dataset.hide === '1';
     const rep = d.reports.find((r) => r.id === el.dataset.rp);
     let note = rep.resolutionNote;
     if (to === 'resolved' || to === 'rejected') {
-      note = await askNote(to === 'resolved' ? 'Ghi kết quả xử lý' : 'Lý do bác bỏ', 'Nội dung', { min: 5, value: rep.resolutionNote });
+      const promptTitle = hideReview ? 'Ghi kết quả xử lý (Đồng thời sẽ ẩn đánh giá này)' : (to === 'resolved' ? 'Ghi kết quả xử lý' : 'Lý do bác bỏ');
+      note = await askNote(promptTitle, 'Nội dung', { min: 3, value: rep.resolutionNote || (hideReview ? 'Đánh giá vi phạm tiêu chuẩn cộng đồng, đã ẩn khỏi trang sân.' : '') });
       if (note === null) return;
     }
-    run(api('admin', 'report_update', { id: rep.id, status: to, note }), 'Đã cập nhật báo cáo.', 'moderation');
+    run(api('admin', 'report_update', { id: rep.id, status: to, note, hideReview: hideReview ? 1 : 0 }), 'Đã cập nhật báo cáo.', 'moderation');
   });
 }
 

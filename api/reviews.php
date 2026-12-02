@@ -14,6 +14,31 @@ function refresh_court_rating(string $courtId): void
     }
 }
 
+function review_clean_phone(?string $phone): string
+{
+    return preg_replace('/\D/', '', (string) $phone);
+}
+
+/** Kiểm tra đơn đặt sân có thuộc về người đang thao tác (tài khoản đang đăng nhập hoặc mã đơn trên thiết bị) hay không. */
+function viewer_owns_booking(array $b, ?array $u, array $codes): bool
+{
+    $code = strtoupper(trim((string) ($b['code'] ?? '')));
+    $codes = array_map(fn($c) => strtoupper(trim((string) $c)), $codes);
+    if ($u) {
+        if ($b['customer_id'] !== null && (int) $b['customer_id'] === (int) $u['id']) return true;
+        $uPhone = review_clean_phone($u['phone'] ?? '');
+        $bPhone = review_clean_phone($b['customer_phone'] ?? '');
+        if ($uPhone !== '' && $bPhone !== '' && $uPhone === $bPhone) return true;
+        $uEmail = mb_strtolower(trim((string) ($u['email'] ?? '')));
+        $bEmail = mb_strtolower(trim((string) ($b['customer_email'] ?? '')));
+        if ($uEmail !== '' && $bEmail !== '' && $uEmail === $bEmail) return true;
+    }
+    if ($b['customer_id'] === null && $code !== '' && in_array($code, $codes, true)) {
+        return true;
+    }
+    return false;
+}
+
 run_api([
     // Đánh giá công khai của một sân (ẩn các đánh giá bị kiểm duyệt)
     'list' => function () {
@@ -22,37 +47,132 @@ run_api([
         return array_map('map_review', $rows);
     },
 
+    // Kiểm tra người dùng hiện tại đã trải nghiệm sân (có đơn đã hoàn thành chưa đánh giá) hay chưa
+    'eligibility' => function () {
+        auto_complete_bookings();
+        $slug = trim((string) ($_GET['slug'] ?? in_str('slug')));
+        $court = find_court($slug);
+        if (!$court) fail('Không tìm thấy sân.');
+
+        $u = current_user();
+        $codes = array_values(array_unique(array_filter(array_map(
+            fn($c) => strtoupper(trim((string) $c)),
+            in_arr('codes')
+        ))));
+
+        $where = [];
+        $params = [$court['id']];
+        if ($u) {
+            $sub = ['b.customer_id = ?'];
+            $params[] = (int) $u['id'];
+            $phone = review_clean_phone($u['phone'] ?? '');
+            if ($phone !== '') {
+                $sub[] = "REPLACE(REPLACE(REPLACE(b.customer_phone, ' ', ''), '-', ''), '.', '') = ?";
+                $params[] = $phone;
+            }
+            if (!empty($u['email'])) {
+                $sub[] = 'LOWER(b.customer_email) = ?';
+                $params[] = mb_strtolower($u['email']);
+            }
+            $where[] = '(' . implode(' OR ', $sub) . ')';
+        }
+        if ($codes) {
+            $where[] = '(b.customer_id IS NULL AND b.code IN (' . in_list($codes) . '))';
+            $params = array_merge($params, $codes);
+        }
+
+        $eligible = [];
+        $reviewedCount = 0;
+        $upcomingCount = 0;
+
+        if ($where) {
+            $sql = "SELECT b.*, r.id AS review_id
+                    FROM bookings b
+                    LEFT JOIN reviews r ON r.booking_id = b.id
+                    WHERE b.court_id = ? AND b.status <> 'cancelled' AND (" . implode(' OR ', $where) . ')
+                    ORDER BY b.booking_date DESC, b.start_slot DESC';
+            $rows = q_all($sql, $params);
+            foreach ($rows as $b) {
+                $slots = jd($b['slots']);
+                $finished = $b['status'] === 'completed' || ($b['status'] === 'confirmed' && session_ended($b['booking_date'], $slots));
+                if ($finished) {
+                    if (!empty($b['review_id'])) {
+                        $reviewedCount++;
+                    } else {
+                        $slotLabel = $slots ? ($slots[0] . ' - ' . slot_end(end($slots))) : $b['start_slot'];
+                        $dateLabel = date('d/m/Y', strtotime($b['booking_date']));
+                        $eligible[] = [
+                            'code' => $b['code'],
+                            'date' => $b['booking_date'],
+                            'dateLabel' => $dateLabel,
+                            'slotLabel' => $slotLabel,
+                            'label' => "{$b['code']} · {$dateLabel} ({$slotLabel})",
+                        ];
+                    }
+                } elseif (in_array($b['status'], ['pending', 'confirmed'], true) && !is_expired_hold($b)) {
+                    $upcomingCount++;
+                }
+            }
+        }
+
+        return [
+            'canReview' => count($eligible) > 0,
+            'eligibleBookings' => $eligible,
+            'alreadyReviewed' => count($eligible) === 0 && $reviewedCount > 0,
+            'hasUpcoming' => $upcomingCount > 0,
+            'loggedIn' => (bool) $u,
+        ];
+    },
+
     'submit' => function () {
+        auto_complete_bookings();
         $code = strtoupper(in_str('bookingCode'));
         $slug = in_str('courtSlug');
         $rating = in_int('rating');
         $comment = mb_substr(in_str('comment'), 0, 500);
-        $name = mb_substr(in_str('customerName'), 0, 60);
         $tags = array_values(array_slice(array_filter(in_arr('tags'), 'is_string'), 0, 4));
+        $codes = array_values(array_filter(in_arr('codes'), 'is_string'));
+
         if ($rating < 1 || $rating > 5) fail('Hãy chọn số sao cho lượt chơi này (từ 1 đến 5 sao).');
         if (mb_strlen($comment) < 10) fail('Vui lòng chia sẻ thêm vài dòng cảm nhận (ít nhất 10 ký tự).');
-        if (!$code && !$slug) fail('Chưa xác định được sân cần đánh giá. Bạn tải lại trang sân rồi thử lại nhé.');
-        $id = uid('rv-');
+        if (!$code) fail('Chỉ khách hàng đã đặt sân và hoàn thành lượt chơi tại sân mới có thể đánh giá.');
 
-        if ($code) {
-            $b = q_one('SELECT * FROM bookings WHERE code = ?', [$code]);
-            if (!$b) fail('Không tìm thấy đơn với mã này. Bạn kiểm tra lại mã in trên vé giúp mình nhé.');
-            $slots = jd($b['slots']);
-            if ($b['status'] === 'cancelled') fail('Đơn này đã bị hủy nên không thể đánh giá. Bạn đặt lượt chơi mới để chia sẻ cảm nhận nhé.');
-            $finished = $b['status'] === 'completed' || ($b['status'] === 'confirmed' && session_ended($b['booking_date'], $slots));
-            if (!$finished) fail('Bạn chỉ có thể đánh giá sau khi lượt chơi kết thúc. Hãy quay lại sau giờ chơi nhé.');
-            if (q_val('SELECT id FROM reviews WHERE booking_id = ?', [$b['id']])) fail('Đơn này đã được đánh giá rồi. Cảm ơn bạn đã chia sẻ cùng cộng đồng.');
-            $label = $slots ? $slots[0] . ' - ' . slot_end(end($slots)) . ' · ' . count($slots) . ' giờ' : 'Lượt chơi đã hoàn thành';
-            q('INSERT INTO reviews (id, booking_id, booking_code, court_id, customer_name, booking_label, rating, comment, tags) VALUES (?,?,?,?,?,?,?,?,?)',
-                [$id, $b['id'], $b['code'], $b['court_id'], $b['customer_name'] ?: 'Khách chơi', $label, $rating, $comment, j($tags)]);
-            refresh_court_rating($b['court_id']);
-        } else {
+        $b = q_one('SELECT * FROM bookings WHERE code = ?', [$code]);
+        if (!$b) fail('Không tìm thấy đơn đặt sân hợp lệ để đánh giá.');
+
+        if ($slug) {
             $court = find_court($slug);
-            if (!$court) fail('Chưa tìm thấy sân này để gửi đánh giá. Bạn tải lại trang rồi thử lại nhé.');
-            q('INSERT INTO reviews (id, booking_id, booking_code, court_id, customer_name, booking_label, rating, comment, tags) VALUES (?,?,?,?,?,?,?,?,?)',
-                [$id, null, 'GUEST', $court['id'], $name ?: 'Khách ghé sân', 'Khách ghé sân', $rating, $comment, j($tags)]);
-            refresh_court_rating($court['id']);
+            if (!$court || $b['court_id'] !== $court['id']) {
+                fail('Đơn đặt sân này không thuộc sân bạn đang xem.');
+            }
         }
+
+        $u = current_user();
+        if (!viewer_owns_booking($b, $u, $codes)) {
+            if ($b['customer_id'] !== null && !$u) {
+                fail('Vui lòng đăng nhập đúng tài khoản đã đặt sân để gửi đánh giá.');
+            }
+            fail('Bạn không có quyền đánh giá cho đơn đặt sân này.');
+        }
+
+        $slots = jd($b['slots']);
+        if ($b['status'] === 'cancelled' || is_expired_hold($b)) {
+            fail('Đơn này đã bị hủy nên không thể đánh giá. Bạn đặt lượt chơi mới để chia sẻ cảm nhận nhé.');
+        }
+        $finished = $b['status'] === 'completed' || ($b['status'] === 'confirmed' && session_ended($b['booking_date'], $slots));
+        if (!$finished) {
+            fail('Bạn chỉ có thể đánh giá sau khi đã trải nghiệm (lượt chơi kết thúc). Hãy quay lại sau giờ chơi nhé.');
+        }
+        if (q_val('SELECT id FROM reviews WHERE booking_id = ?', [$b['id']])) {
+            fail('Đơn này đã được đánh giá rồi. Cảm ơn bạn đã chia sẻ cùng cộng đồng.');
+        }
+
+        $id = uid('rv-');
+        $label = $slots ? $slots[0] . ' - ' . slot_end(end($slots)) . ' · ' . count($slots) . ' giờ' : 'Lượt chơi đã hoàn thành';
+        q('INSERT INTO reviews (id, booking_id, booking_code, court_id, customer_name, booking_label, rating, comment, tags) VALUES (?,?,?,?,?,?,?,?,?)',
+            [$id, $b['id'], $b['code'], $b['court_id'], $b['customer_name'] ?: 'Khách chơi', $label, $rating, $comment, j($tags)]);
+        refresh_court_rating($b['court_id']);
+
         return map_review(q_one(REVIEW_SELECT . ' WHERE r.id = ?', [$id]));
     },
 
@@ -61,5 +181,41 @@ run_api([
         $codes = array_values(array_filter(in_arr('codes'), 'is_string'));
         if (!$codes) return [];
         return array_column(q_all('SELECT booking_code FROM reviews WHERE booking_id IS NOT NULL AND booking_code IN (' . in_list($codes) . ')', $codes), 'booking_code');
+    },
+
+    // Gửi báo cáo / khiếu nại (User & Chủ sân)
+    'report_submit' => function () {
+        $u = current_user();
+        $targetType = in_str('targetType', 'review');
+        if (!in_array($targetType, ['review', 'court', 'account', 'booking'], true)) {
+            fail('Loại đối tượng khiếu nại chưa đúng.');
+        }
+        $targetId = trim(in_str('targetId'));
+        $targetLabel = mb_substr(trim(in_str('targetLabel')), 0, 200);
+        $reason = mb_substr(trim(in_str('reason')), 0, 255);
+        $detail = trim(in_str('detail'));
+        $severity = in_array(in_str('severity'), ['low', 'medium', 'high'], true) ? in_str('severity') : 'medium';
+        $name = mb_substr(trim(in_str('reporterName')), 0, 120);
+        $contact = mb_substr(trim(in_str('reporterContact')), 0, 160);
+
+        if ($u) {
+            if (!$name) $name = $u['full_name'] ?: $u['email'];
+            if (!$contact) $contact = $u['phone'] ?: $u['email'];
+        }
+
+        if (mb_strlen($reason) < 3) fail('Vui lòng chọn hoặc nhập lý do khiếu nại.');
+        if (!$contact) fail('Vui lòng nhập số điện thoại hoặc email liên hệ để nhận phản hồi từ quản trị viên.');
+
+        // Kiểm tra trùng lặp gần đây
+        if ($targetId) {
+            $dup = q_val("SELECT id FROM reports WHERE target_type = ? AND target_id = ? AND reporter_contact = ? AND status IN ('open','reviewing') AND created_at > NOW() - INTERVAL 10 MINUTE", [$targetType, $targetId, $contact]);
+            if ($dup) fail('Bạn vừa gửi khiếu nại cho nội dung này rồi. Ban Quản trị đang xem xét.');
+        }
+
+        $id = uid('rp-');
+        q("INSERT INTO reports (id, target_type, target_id, target_label, reporter_name, reporter_contact, reason, detail, severity, status) VALUES (?,?,?,?,?,?,?,?,?,'open')",
+            [$id, $targetType, $targetId, $targetLabel, $name ?: 'Khách hàng', $contact, $reason, $detail, $severity]);
+
+        return ['ok' => true, 'id' => $id];
     },
 ]);

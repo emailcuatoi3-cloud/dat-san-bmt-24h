@@ -40,11 +40,14 @@ define('AUTO_CONFIRM_SECONDS', 5);
 /** Chỉ cho hủy khi còn cách giờ chơi từ số giờ này trở lên */
 define('CANCEL_CUTOFF_HOURS', 4);
 
-// ---- Key API (điền trong .env) ----
+// ---- Key API & OAuth (điền trong .env) ----
+define('APP_URL', rtrim(getenv('APP_URL') ?: '', '/'));
 define('GOOGLE_CLIENT_ID', getenv('GOOGLE_CLIENT_ID') ?: '');
 define('GOOGLE_CLIENT_SECRET', getenv('GOOGLE_CLIENT_SECRET') ?: '');
+define('GOOGLE_REDIRECT_URI', getenv('GOOGLE_REDIRECT_URI') ?: '');
 define('FACEBOOK_APP_ID', getenv('FACEBOOK_APP_ID') ?: '');
 define('FACEBOOK_APP_SECRET', getenv('FACEBOOK_APP_SECRET') ?: '');
+define('FACEBOOK_REDIRECT_URI', getenv('FACEBOOK_REDIRECT_URI') ?: '');
 define('CHATBOT_API_KEY', getenv('CHATBOT_API_KEY') ?: '');
 
 date_default_timezone_set('Asia/Ho_Chi_Minh');

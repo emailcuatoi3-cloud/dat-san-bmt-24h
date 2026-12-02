@@ -49,17 +49,28 @@ function auth_layout(string $title, string $subtitle, callable $children, string
 <?php
 }
 
-function social_auth_buttons(string $action = 'login'): void
+function social_auth_buttons(string $action = 'login', string $redirect = ''): void
 {
     $verb = $action === 'login' ? 'Đăng nhập với' : 'Đăng ký với';
     $btn = 'flex w-full cursor-pointer items-center justify-center gap-2.5 whitespace-nowrap rounded-md border border-background-300 bg-white px-3 py-2.5 text-sm font-semibold text-foreground-900 transition-colors hover:border-primary-300 hover:bg-primary-50/50';
+    $query = ['mode' => $action === 'register' ? 'register' : 'login'];
+    if ($redirect !== '' && $redirect[0] === '/' && strpos($redirect, '//') !== 0) {
+        $query['redirect'] = $redirect;
+    }
+    $qs = '?' . http_build_query($query);
+    $googleUrl = url('/auth/google') . $qs;
+    $facebookUrl = url('/auth/facebook') . $qs;
+    $oauthError = oauth_consume_error();
+    $noticeCls = $oauthError !== ''
+        ? 'mt-3 flex items-start gap-2.5 rounded-md border border-accent-300 bg-accent-50 px-3.5 py-2.5'
+        : 'mt-3 hidden items-start gap-2.5 rounded-md border border-accent-300 bg-accent-50 px-3.5 py-2.5';
     ?>
 <div data-social="<?= e($action) ?>">
   <div class="flex flex-col gap-3">
-    <button type="button" data-provider="Google" class="<?= $btn ?>"><span class="flex h-5 w-5 items-center justify-center text-accent-600"><i class="ri-google-fill text-base" aria-hidden="true"></i></span><?= $verb ?> Google</button>
-    <button type="button" data-provider="Facebook" class="<?= $btn ?>"><span class="flex h-5 w-5 items-center justify-center text-primary-600"><i class="ri-facebook-circle-fill text-base" aria-hidden="true"></i></span><?= $verb ?> Facebook</button>
+    <a href="<?= e($googleUrl) ?>" data-provider="Google" data-oauth-base="<?= e(url('/auth/google')) ?>" class="<?= $btn ?>"><span class="flex h-5 w-5 items-center justify-center text-accent-600"><i class="ri-google-fill text-base" aria-hidden="true"></i></span><span data-provider-label><?= $verb ?> Google</span></a>
+    <a href="<?= e($facebookUrl) ?>" data-provider="Facebook" data-oauth-base="<?= e(url('/auth/facebook')) ?>" class="<?= $btn ?>"><span class="flex h-5 w-5 items-center justify-center text-primary-600"><i class="ri-facebook-circle-fill text-base" aria-hidden="true"></i></span><span data-provider-label><?= $verb ?> Facebook</span></a>
   </div>
-  <div data-social-notice class="mt-3 hidden items-start gap-2.5 rounded-md border border-primary-200 bg-primary-50 px-3.5 py-2.5"><i class="ri-information-line mt-0.5 text-primary-600" aria-hidden="true"></i><p class="text-xs leading-relaxed text-primary-800"></p></div>
+  <div data-social-notice class="<?= $noticeCls ?>"><i class="ri-error-warning-line mt-0.5 text-accent-700" aria-hidden="true"></i><p class="text-xs leading-relaxed text-accent-900"><?= e($oauthError) ?></p></div>
 </div>
 <div class="my-5 flex items-center gap-3"><span class="h-px flex-1 bg-background-200"></span><span class="whitespace-nowrap text-xs text-foreground-500">hoặc dùng email</span><span class="h-px flex-1 bg-background-200"></span></div>
 <?php
