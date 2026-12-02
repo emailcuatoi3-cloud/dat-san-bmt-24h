@@ -7,7 +7,7 @@ function current_user(): ?array
         $loaded = true;
         $id = $_SESSION['user_id'] ?? null;
         if ($id) {
-            $user = q_one('SELECT id, email, full_name, phone, address, role, business_name, status, favorites, created_at FROM users WHERE id = ?', [$id]);
+            $user = q_one('SELECT id, email, full_name, phone, address, role, business_name, status, oauth_provider, avatar, favorites, created_at FROM users WHERE id = ?', [$id]);
             if ($user && $user['role'] === 'customer') {
                 // Tự động đồng bộ quyền chủ sân nếu người dùng đã có yêu cầu đăng ký chủ sân được duyệt
                 $approvedReq = q_one("SELECT business_name FROM owner_requests WHERE user_id = ? AND status = 'approved' ORDER BY reviewed_at DESC, id DESC LIMIT 1", [$id]);
@@ -206,7 +206,7 @@ function activate_sudo(int $seconds = 900): void
  */
 function get_auth_redirect_target(?string $explicit = null, ?string $role = null): string
 {
-    $authPages = ['/dang-nhap', '/dang-ky', '/dang-ky-chu-san', '/quen-mat-khau', '/dat-lai-mat-khau', '/dang-xuat'];
+    $authPages = ['/dang-nhap', '/dang-ky', '/dang-ky-chu-san', '/quen-mat-khau', '/dat-lai-mat-khau', '/dang-xuat', '/auth/google', '/auth/google/callback', '/auth/facebook', '/auth/facebook/callback'];
     $cleanPath = function (?string $target) use ($authPages): ?string {
         if (!$target) return null;
         $target = trim(rawurldecode($target));
@@ -284,6 +284,8 @@ function public_profile(?array $u): ?array
         'role' => $u['role'],
         'businessName' => $u['business_name'],
         'status' => $u['status'],
+        'oauthProvider' => $u['oauth_provider'] ?? null,
+        'avatar' => $u['avatar'] ?? '',
         'favorites' => jd($u['favorites']),
         'createdAt' => iso($u['created_at']),
     ];

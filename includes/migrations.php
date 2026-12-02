@@ -97,6 +97,14 @@ function ensure_sitemap_schema(): void
         }
     } catch (Throwable $e) {}
 
+    // Bổ sung cột đăng nhập mạng xã hội (Google / Facebook OAuth) cho users
+    try {
+        $hasOauthProvider = $pdo->query("SHOW COLUMNS FROM users LIKE 'oauth_provider'")->fetchColumn();
+        if (!$hasOauthProvider) {
+            $pdo->exec("ALTER TABLE users ADD COLUMN oauth_provider VARCHAR(20) NULL DEFAULT NULL AFTER status, ADD COLUMN oauth_id VARCHAR(120) NULL DEFAULT NULL AFTER oauth_provider, ADD COLUMN avatar VARCHAR(500) NOT NULL DEFAULT '' AFTER oauth_id, ADD INDEX idx_users_oauth (oauth_provider, oauth_id)");
+        }
+    } catch (Throwable $e) {}
+
     // Bổ sung bảng lưu lịch sử hội thoại chatbot
     try {
         $pdo->exec("CREATE TABLE IF NOT EXISTS `chatbot_history` (

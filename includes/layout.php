@@ -231,6 +231,24 @@ function render_page(array $opt, callable $content): void
 <?php
 }
 
+/** CSS dùng chung cho thanh bên (sidebar) của Kênh chủ sân và Trang quản trị. */
+function render_dashboard_sidebar_styles(): void
+{
+    ?>
+<style>
+  #owner-sidebar {
+    background: linear-gradient(180deg, #063829 0%, #05271d 55%, #041310 100%) !important;
+    color: #ffffff !important;
+    border-right: 1px solid rgba(255, 255, 255, 0.1) !important;
+  }
+  #owner-sidebar .ow-nav-group { color: rgba(167, 243, 208, 0.55); }
+  #owner-sidebar .ow-nav-item { color: rgba(236, 253, 245, 0.84); }
+  #owner-sidebar .ow-nav-item:hover { background: rgba(255, 255, 255, 0.1); color: #ffffff; }
+  #owner-sidebar .ow-nav-item.is-active { background: #0B9664 !important; color: #ffffff !important; box-shadow: 0 4px 12px rgba(11, 150, 100, 0.3); }
+</style>
+<?php
+}
+
 function render_toast_root(): void
 {
     echo '<div id="toast-root" class="pointer-events-none fixed inset-x-0 bottom-5 z-[130] flex flex-col items-center gap-2 px-4"></div><div id="modal-root"></div>';

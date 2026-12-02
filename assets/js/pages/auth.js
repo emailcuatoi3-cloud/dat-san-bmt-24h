@@ -45,16 +45,62 @@ document.addEventListener('input', (event) => {
   });
 });
 
-// Nút Google / Facebook (chưa mở trong bản này)
+function resolveAuthRedirect() {
+  const urlParams = new URLSearchParams(window.location.search);
+  let targetRedirect = urlParams.get('redirect') || (PAGE.redirect && PAGE.redirect !== '/' ? PAGE.redirect : '');
+  if (!targetRedirect) {
+    try {
+      const stored = sessionStorage.getItem('bmt24h_auth_return_url');
+      if (stored && stored !== '/') targetRedirect = stored;
+    } catch (e) { }
+  }
+  if (!targetRedirect && document.referrer) {
+    try {
+      const ref = new URL(document.referrer);
+      if (ref.origin === window.location.origin) {
+        let refPath = ref.pathname;
+        const base = (window.APP && window.APP.base) || '';
+        if (base && refPath.startsWith(base)) {
+          refPath = refPath.slice(base.length);
+          if (!refPath.startsWith('/')) refPath = '/' + refPath;
+        }
+        refPath = (refPath || '/') + (ref.search || '');
+        const authRoutes = ['/dang-nhap', '/dang-ky', '/dang-ky-chu-san', '/quen-mat-khau', '/dat-lai-mat-khau', '/dang-xuat'];
+        if (!authRoutes.some((r) => refPath.includes(r)) && refPath !== '/') {
+          targetRedirect = refPath;
+        }
+      }
+    } catch (e) { }
+  }
+  return targetRedirect || '';
+}
+
+// Nút Google / Facebook OAuth 2.0
 $$('[data-social]').forEach((wrap) => {
-  const action = wrap.dataset.social;
+  const action = wrap.dataset.social || 'login';
   $$('[data-provider]', wrap).forEach((btn) =>
     btn.addEventListener('click', () => {
       const notice = $('[data-social-notice]', wrap);
-      const verb = action === 'login' ? 'Đăng nhập' : 'Đăng ký';
-      $('p', notice).textContent = `${verb} bằng ${btn.dataset.provider} sẽ mở trong bản cập nhật tới. Hiện tại bạn vui lòng dùng email ở bên dưới.`;
-      notice.classList.remove('hidden');
-      notice.classList.add('flex');
+      const configured = btn.dataset.oauthConfigured === '1';
+      const oauthUrl = btn.dataset.oauthUrl;
+
+      if (!configured || !oauthUrl) {
+        const providerKey = btn.dataset.oauthKey || '';
+        const envHint = providerKey === 'google'
+          ? 'GOOGLE_CLIENT_ID và GOOGLE_CLIENT_SECRET'
+          : 'FACEBOOK_APP_ID và FACEBOOK_APP_SECRET';
+        const verb = action === 'login' ? 'Đăng nhập' : 'Đăng ký';
+        $('p', notice).textContent = `${verb} bằng ${btn.dataset.provider} chưa được cấu hình. Vui lòng điền ${envHint} trong file .env.`;
+        notice.classList.remove('hidden');
+        notice.classList.add('flex');
+        return;
+      }
+
+      const targetRedirect = resolveAuthRedirect();
+      const params = new URLSearchParams({ source: action });
+      if (targetRedirect) params.set('redirect', targetRedirect);
+      setBusy(btn, true, `Đang chuyển tới ${btn.dataset.provider}...`);
+      window.location.href = `${oauthUrl}?${params.toString()}`;
     }),
   );
 });
@@ -96,34 +142,9 @@ if (loginForm) {
     const btn = $('button[type=submit]', loginForm);
     setBusy(btn, true, 'Đang đăng nhập...');
     try {
-      const urlParams = new URLSearchParams(window.location.search);
-      let targetRedirect = urlParams.get('redirect') || (PAGE.redirect && PAGE.redirect !== '/' ? PAGE.redirect : '');
-      if (!targetRedirect) {
-        try {
-          const stored = sessionStorage.getItem('bmt24h_auth_return_url');
-          if (stored && stored !== '/') targetRedirect = stored;
-        } catch (e) {}
-      }
-      if (!targetRedirect && document.referrer) {
-        try {
-          const ref = new URL(document.referrer);
-          if (ref.origin === window.location.origin) {
-            let refPath = ref.pathname;
-            const base = (window.APP && window.APP.base) || '';
-            if (base && refPath.startsWith(base)) {
-              refPath = refPath.slice(base.length);
-              if (!refPath.startsWith('/')) refPath = '/' + refPath;
-            }
-            refPath = (refPath || '/') + (ref.search || '');
-            const authRoutes = ['/dang-nhap', '/dang-ky', '/dang-ky-chu-san', '/quen-mat-khau', '/dat-lai-mat-khau', '/dang-xuat'];
-            if (!authRoutes.some((r) => refPath.includes(r)) && refPath !== '/') {
-              targetRedirect = refPath;
-            }
-          }
-        } catch (e) {}
-      }
-      const data = await api('auth', 'login', { email, password, redirect: targetRedirect || '' });
-      try { sessionStorage.removeItem('bmt24h_auth_return_url'); } catch (e) {}
+      const targetRedirect = resolveAuthRedirect();
+      const data = await api('auth', 'login', { email, password, redirect: targetRedirect });
+      try { sessionStorage.removeItem('bmt24h_auth_return_url'); } catch (e) { }
       window.location.href = data.redirect;
     } catch (error) {
       showAlert(loginForm, '[data-server-error]', error.message);
@@ -279,7 +300,7 @@ if (registerForm) {
         };
       }
       const data = await api('auth', 'register', payload);
-      try { sessionStorage.removeItem('bmt24h_auth_return_url'); } catch (e) {}
+      try { sessionStorage.removeItem('bmt24h_auth_return_url'); } catch (e) { }
       window.location.href = data.redirect;
     } catch (error) {
       showAlert(f, '[data-server-error]', error.message);

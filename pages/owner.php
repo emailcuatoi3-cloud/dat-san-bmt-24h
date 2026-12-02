@@ -90,19 +90,9 @@ render_page([
     ],
 ], function () use ($u, $staff, $groups, $meta, $tab, $subTab, $business) {
     $imp = impersonating_admin();
+    render_dashboard_sidebar_styles();
     ?>
-<style>
-  #owner-sidebar {
-    background: linear-gradient(180deg, #063829 0%, #05271d 55%, #041310 100%) !important;
-    color: #ffffff !important;
-    border-right: 1px solid rgba(255, 255, 255, 0.1) !important;
-  }
-  #owner-sidebar .ow-nav-group { color: rgba(167, 243, 208, 0.55); }
-  #owner-sidebar .ow-nav-item { color: rgba(236, 253, 245, 0.84); }
-  #owner-sidebar .ow-nav-item:hover { background: rgba(255, 255, 255, 0.1); color: #ffffff; }
-  #owner-sidebar .ow-nav-item.is-active { background: #0B9664 !important; color: #ffffff !important; box-shadow: 0 4px 12px rgba(11, 150, 100, 0.3); }
-</style>
-<div class="min-h-screen" style="background-color:#F5F8F7;color:#172B24;<?= $imp ? 'padding-top: var(--ghost-banner-height, 44px);' : '' ?>">
+<div class="min-h-screen bg-background-100" <?= $imp ? 'style="padding-top: var(--ghost-banner-height, 44px);"' : '' ?>>
   <!-- Thanh bên -->
   <div id="owner-overlay" class="fixed inset-0 z-40 hidden bg-black/40 lg:hidden"></div>
   <aside id="owner-sidebar" class="fixed inset-y-0 left-0 z-50 flex w-[264px] -translate-x-full flex-col transition-transform lg:translate-x-0" <?= $imp ? 'style="top: var(--ghost-banner-height, 44px);"' : '' ?>>
@@ -184,8 +174,8 @@ render_page([
       <div class="mb-5 flex flex-wrap items-end justify-between gap-3">
         <div>
           <?php if ($tab === 'overview' && $subTab === 'reports'): ?>
-            <h1 class="flex items-center gap-2.5 font-heading text-2xl font-extrabold md:text-3xl" style="color:#172B24"><i class="ri-bar-chart-box-fill" style="color:#0B9664" aria-hidden="true"></i>Thống kê &amp; Báo cáo</h1>
-            <p class="mt-1 text-sm" style="color:#64748B">Tổng quan hiệu quả kinh doanh</p>
+            <h1 class="flex items-center gap-2.5 font-heading text-2xl font-extrabold text-foreground-950 md:text-3xl"><i class="ri-bar-chart-box-fill text-primary-500" aria-hidden="true"></i>Thống kê &amp; Báo cáo</h1>
+            <p class="mt-1 text-sm text-foreground-600">Tổng quan hiệu quả kinh doanh</p>
           <?php else: ?>
             <h1 class="font-heading text-2xl font-extrabold text-foreground-950 md:text-3xl"><?= $meta[$tab][0] ?></h1>
             <p class="mt-1.5 max-w-2xl text-sm leading-relaxed text-foreground-600"><?= $meta[$tab][1] ?></p>
