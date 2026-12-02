@@ -1,14 +1,14 @@
 /**
  * TRANG QUẢN TRỊ — vẽ từng mục theo ?tab=, dữ liệu lấy từ api/admin.php.
  */
-import { api, esc, toast, confirmBox, setBusy, formData, on, statusBadge, emptyState, loadingBlock, errorBlock, formatDateTime, downloadCsv } from '../core/ui.js?v=20261122_03';
+import { api, esc, toast, confirmBox, setBusy, formData, on, statusBadge, emptyState, loadingBlock, errorBlock, formatDateTime, downloadCsv } from '../core/ui.js?v=20261123_04';
 import { openInvoiceModal, invoiceBadge, filterByDate, exportInvoices } from '../core/invoice.js';
 import { mountStatsDashboard } from '../core/statsDashboard.js?v=20261130_04';
 import { describeDiscount, describeConditions, promotionState } from '../lib/promotions.js';
 import {
   PAGE, TODAY, main, actions, BTN, BTN_OUT, BTN_SM, BTN_SM_PRI, BTN_SM_DANGER, INPUT, LABEL, CARD,
   chip, statCard, sectionTitle, modal, slotText, dateText, longDate, money, sourceBadge,
-} from './owner-shared.js?v=20261122_03';
+} from './owner-shared.js?v=20261202_02';
 
 const ROLE = { customer: 'Khách hàng', owner: 'Chủ sân', admin: 'Quản trị viên' };
 const C = {}; // bộ nhớ đệm dữ liệu từng mục
@@ -856,8 +856,8 @@ async function renderAccounts() {
                 const me = u.id === d.me;
                 return `<tr class="${u.status === 'suspended' ? 'bg-accent-50/40' : ''}">
       ${td(`<p class="font-semibold">${esc(u.fullName || '—')} ${me ? '<span class="rounded bg-primary-50 px-1.5 text-[10px] text-primary-700">Bạn</span>' : ''}</p><p class="text-xs text-foreground-500">${esc(u.email)}${u.phone ? ' · ' + esc(u.phone) : ''}</p>${u.businessName && u.role === 'owner' ? `<p class="text-xs text-secondary-700">${esc(u.businessName)}</p>` : ''}`)}
-      ${td(`<select data-role="${u.id}" ${me ? 'disabled' : ''} class="rounded-md border border-background-300 bg-white px-2 py-1.5 text-xs font-semibold">${Object.entries(ROLE).map(([k, l]) => `<option value="${k}" ${u.role === k ? 'selected' : ''}>${l}</option>`).join('')}</select>`)}
-      ${td(u.role === 'admin' ? `<select data-arole="${u.id}" class="max-w-[180px] rounded-md border border-background-300 bg-white px-2 py-1.5 text-xs">${`<option value="">Toàn quyền (mặc định)</option>`}${d.roles.map((r) => `<option value="${r.key}" ${u.adminRole === r.key ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}</select>` : '<span class="text-xs text-foreground-400">—</span>')}
+      ${td(`<select data-role="${u.id}" ${me ? 'disabled' : ''} class="rounded-md border border-background-300 bg-white px-2 py-1.5 text-xs font-semibold text-foreground-900">${Object.entries(ROLE).map(([k, l]) => `<option value="${k}" ${u.role === k ? 'selected' : ''}>${l}</option>`).join('')}</select>`)}
+      ${td(u.role === 'admin' ? `<select data-arole="${u.id}" class="max-w-[180px] rounded-md border border-background-300 bg-white px-2 py-1.5 text-xs text-foreground-900">${`<option value="">Toàn quyền (mặc định)</option>`}${d.roles.map((r) => `<option value="${r.key}" ${u.adminRole === r.key ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}</select>` : '<span class="text-xs text-foreground-400">—</span>')}
       ${td(`<span class="text-xs text-foreground-600">${u.role === 'owner' ? `${u.courtCount} sân` : `${u.bookingCount} đơn`}<br>Từ ${dateText((u.createdAt || '').slice(0, 10))}</span>`)}
       ${td(u.status === 'active' ? '<span class="rounded-full bg-primary-50 px-2 py-1 text-[11px] font-semibold text-primary-700">Hoạt động</span>' : '<span class="rounded-full bg-accent-100 px-2 py-1 text-[11px] font-semibold text-accent-800">Tạm khóa</span>')}
       ${td(`<div class="flex items-center justify-end gap-1.5">
@@ -1268,7 +1268,7 @@ async function renderCourts() {
   <div class="mb-4">${search('ct-q', f.q, 'Tìm tên sân, địa chỉ, chủ sân...')}</div>
   <div class="${CARD} overflow-hidden">${list.length ? table(['Sân', 'Chủ sân', '>Đơn · doanh thu', 'Đánh giá', 'Trạng thái', '>Thao tác'], list.map((c) => `<tr class="${c.deletedAt ? 'opacity-60' : ''}">
     ${td(`<div class="flex items-center gap-3"><img src="${esc(c.image)}" alt="" class="h-10 w-14 rounded bg-background-200 object-cover" loading="lazy"><div class="min-w-0"><a href="${esc((window.APP.base || '') + '/san/' + c.slug)}" target="_blank" class="font-semibold hover:text-primary-700">${esc(c.name)}</a>${c.featured ? ' <i class="ri-star-fill text-accent-500" title="Nổi bật"></i>' : ''}<p class="truncate text-xs text-foreground-500">${esc(c.sportLabel)} · ${esc(c.area)}</p></div></div>`)}
-    ${td(`<select data-owner="${c.id}" class="max-w-[170px] rounded-md border border-background-300 bg-white px-2 py-1.5 text-xs"><option value="0">Hệ thống</option>${d.owners.map((o) => `<option value="${o.id}" ${c.ownerId === o.id ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}</select>`)}
+    ${td(`<select data-owner="${c.id}" class="max-w-[170px] rounded-md border border-background-300 bg-white px-2 py-1.5 text-xs text-foreground-900"><option value="0">Hệ thống</option>${d.owners.map((o) => `<option value="${o.id}" ${c.ownerId === o.id ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}</select>`)}
     ${td(`${c.bookingCount} đơn<br><b>${money(c.revenue)}</b>`, 'text-right text-xs')}
     ${td(`<i class="ri-star-fill text-accent-500"></i> ${c.rating.toFixed(1)} <span class="text-xs text-foreground-500">(${c.reviewCount})</span>`, 'whitespace-nowrap')}
     ${td(c.deletedAt ? '<span class="rounded-full bg-background-200 px-2 py-1 text-[11px] font-semibold">Đã gỡ</span>' : statusBadge(c.status))}
