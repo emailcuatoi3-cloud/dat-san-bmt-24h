@@ -3,7 +3,7 @@
 -- https://www.phpmyadmin.net/
 --
 -- Host: localhost:3306
--- Generation Time: Dec 01, 2026 at 07:24 AM
+-- Generation Time: Dec 02, 2026 at 10:37 AM
 -- Server version: 8.4.3
 -- PHP Version: 8.3.36
 
@@ -135,7 +135,12 @@ INSERT INTO `audit_logs` (`id`, `actor_id`, `actor_name`, `actor_role`, `module`
 (44, 1, 'Quản trị viên BMT', 'super_admin', 'bookings', 'Duyệt đơn đặt sân', 'BMT20261125-5087 · Sân bóng đá Điện Biên (Sân 5 người - Ngoài trời - Theo buổi)', '', 'success', '2026-11-25 17:18:54'),
 (45, 1, 'Quản trị viên BMT', 'super_admin', 'bookings', 'Duyệt đơn đặt sân', 'BMT20261125-8839 · Cầu lông Khánh Xuân (Sân tiêu chuẩn - Ngoài trời - Theo buổi)', '', 'success', '2026-11-25 17:48:18'),
 (46, 1, 'Quản trị viên BMT', 'super_admin', 'accounts', 'Xác thực Sudo Mode', 'admin@bmt24h.vn', 'Mở khóa phiên quản trị nhạy cảm thành công (15 phút)', 'info', '2026-11-30 16:44:43'),
-(47, 1, 'Quản trị viên BMT', 'super_admin', 'accounts', 'Đổi vai trò tài khoản', 'admin@gmail.com', 'Khách hàng → Quản trị viên', 'warning', '2026-11-30 16:44:43');
+(47, 1, 'Quản trị viên BMT', 'super_admin', 'accounts', 'Đổi vai trò tài khoản', 'admin@gmail.com', 'Khách hàng → Quản trị viên', 'warning', '2026-11-30 16:44:43'),
+(48, 8, 'admin', 'super_admin', 'accounts', 'Xác thực Sudo Mode', 'admin@gmail.com', 'Mở khóa phiên quản trị nhạy cảm thành công (15 phút)', 'info', '2026-12-02 17:25:45'),
+(49, 8, 'admin', 'super_admin', 'accounts', 'Ghost Login (Đăng nhập danh nghĩa)', 'abc@gmail.com', 'Quản trị viên admin bắt đầu phiên giả lập tài khoản ID 7', 'warning', '2026-12-02 17:25:45'),
+(50, 7, 'Nguyễn Văn A', 'super_admin', 'accounts', 'Thoát Ghost Login', 'abc@gmail.com', 'Quản trị viên đã kết thúc phiên giả lập và trở lại tài khoản quản trị.', 'info', '2026-12-02 17:25:47'),
+(51, 8, 'admin', 'super_admin', 'accounts', 'Ghost Login (Đăng nhập danh nghĩa)', 'abc@gmail.com', 'Quản trị viên admin bắt đầu phiên giả lập tài khoản ID 7', 'warning', '2026-12-02 17:28:06'),
+(52, 7, 'Nguyễn Văn A', 'super_admin', 'accounts', 'Thoát Ghost Login', 'abc@gmail.com', 'Quản trị viên đã kết thúc phiên giả lập và trở lại tài khoản quản trị.', 'info', '2026-12-02 17:28:10');
 
 -- --------------------------------------------------------
 
@@ -356,7 +361,8 @@ INSERT INTO `chatbot_history` (`id`, `user_id`, `session_id`, `user_message`, `b
 ('ch-261125154501-e27f90', 2, 'sess_1795596278739_hi48', 'Vòng quay ưu đãi', 'Dạ hiện tại nền tảng \"Đặt Sân BMT 24H\" chưa tích hợp tính năng Vòng quay ưu đãi. Tuy nhiên, chúng tôi luôn có mức giá tốt nhất cho khách hàng đặt sân thường xuyên và cố định! \n\nBạn muốn tìm sân bóng đá hay sân cầu lông tại Buôn Ma Thuột để mình tư vấn và hỗ trợ giữ chỗ luôn nhé? Cần gấp, bạn cứ gọi Hotline **0262 399 8888** nhé!', 'gemini', 0, '2026-11-25 15:45:01'),
 ('ch-261125155155-16c5c1', NULL, 'qonoomb7m1vdj26l3ki8vnlfmd', 'Gia san bong da', 'Giá thuê sân bóng đá tại Buôn Ma Thuột dao động từ **150.000đ - 400.000đ/giờ** (tùy khung giờ thường hay giờ cao điểm). \n\nDưới đây là một số cụm sân tiêu biểu:\n• **Sân bóng Thắng Lợi** (15 Mai Hắc Đế): 200.000đ - 250.000đ/h | 05:00-23:00 (4.9★)\n• **Sân bóng BMT Arena** (23 Lê Duẩn): 180.000đ - 240.000đ/h | 05:00-23:00 (4.8★)\n• **Sân bóng Tân Thành** (88 Phan Chu Trinh): 250.000đ - 300.000đ/h | 06:00-23:00 (4.6★)\n• **Sân bóng FC Đắk Lắk** (45 Nguyễn Tất Thành): 350.000đ - 400.000đ/h | 06:00-22:30 (4.7★)\n\nHôm nay các sân vẫn còn nhiều khung giờ trống. Bạn có muốn đặt sân hoặc cần tư vấn mã giảm giá không? Hãy liên hệ Hotline **0262 399 8888** để được hỗ trợ nhanh nhất nhé!', 'gemini', 0, '2026-11-25 15:51:55'),
 ('ch-261125155336-0db3d3', 2, 'sess_1795596278739_hi48', 'Vòng quay ưu đãi', 'Dạ, tính năng **Vòng quay ưu đãi** đã có sẵn trên website tại mục **Ưu đãi → Vòng quay ưu đãi** rồi ạ! \n\n* **Thể lệ:** Khách hàng đã đăng nhập được quay miễn phí **1 lượt mỗi 48 giờ**.\n* **Phần thưởng hấp dẫn:** QUAY10 (Giảm 10%), QUAY20K, QUAY50K, NUOCFREE (Nước suối miễn phí), QUAY15 và THEM30P. Mã trúng thưởng sẽ tự động lưu vào **Tài khoản → Ví voucher** trong 48 giờ.\n\nNgoài ra, bạn cũng có thể săn ngay các mã đang hot như `CHAOMUNG` (Giảm 15%) hay `GIOVANG` (Giảm 20% buổi sáng). \n\nBạn hãy ghé mục **Ưu đãi** trên website để trải nghiệm ngay hoặc liên hệ Hotline **0262 399 8888** nếu cần hỗ trợ đặt sân nhé!', 'gemini', 0, '2026-11-25 15:53:36'),
-('ch-261125155414-34ff30', 2, 'sess_1795596278739_hi48', 'Chính sách hủy', 'Chính sách hủy sân tại Đặt Sân BMT 24H như sau:\n\n* **Hoàn 100% tiền cọc:** Khi bạn hủy sân trước giờ chơi từ **4 giờ trở lên**.\n* **Dưới 4 giờ trước giờ chơi:** Tính năng hủy online sẽ tự động khóa. Bạn vui lòng liên hệ trực tiếp Hotline **0262 399 8888** để được chủ sân hỗ trợ.\n\nBạn cần tư vấn hoặc đặt sân nào tại Buôn Ma Thuột cứ nhắn mình nhé!', 'gemini', 0, '2026-11-25 15:54:14');
+('ch-261125155414-34ff30', 2, 'sess_1795596278739_hi48', 'Chính sách hủy', 'Chính sách hủy sân tại Đặt Sân BMT 24H như sau:\n\n* **Hoàn 100% tiền cọc:** Khi bạn hủy sân trước giờ chơi từ **4 giờ trở lên**.\n* **Dưới 4 giờ trước giờ chơi:** Tính năng hủy online sẽ tự động khóa. Bạn vui lòng liên hệ trực tiếp Hotline **0262 399 8888** để được chủ sân hỗ trợ.\n\nBạn cần tư vấn hoặc đặt sân nào tại Buôn Ma Thuột cứ nhắn mình nhé!', 'gemini', 0, '2026-11-25 15:54:14'),
+('ch-261202172510-972570', NULL, 'sde8o8mn9pgftq17hg13sjdhhp', 'Gia san bong da', 'Mức giá thuê sân bóng đá tại Buôn Ma Thuột dao động từ **150.000đ đến 400.000đ/giờ** (tùy thuộc vào khung giờ thường hay giờ cao điểm). \n\nDưới đây là một số sân tiêu biểu:\n*   **Sân bóng BMT Arena** (23 Lê Duẩn, Tân Lợi): 180.000đ/h (Cao điểm: 240.000đ/h)\n*   **Sân bóng FC Đắk Lắk** (45 Nguyễn Tất Thành, Tân An): 350.000đ/h (Cao điểm: 400.000đ/h)\n*   **Sân bóng Thắng Lợi** (15 Mai Hắc Đế, Thắng Lợi): 200.000đ/h (Cao điểm: 250.000đ/h)\n*   **Sân bóng Hòa Thắng** (12 Trường Chinh, Hòa Thắng): 150.000đ/h (Cao điểm: 180.000đ/h)\n\nMời bạn truy cập mục **Tìm sân** trên website để chọn giờ và đặt sân, hoặc gọi Hotline **0262 399 8888** để được hỗ trợ nhanh nhất nhé!', 'gemini', 0, '2026-12-02 17:25:10');
 
 -- --------------------------------------------------------
 
@@ -656,8 +662,8 @@ CREATE TABLE `owner_staff` (
 --
 
 INSERT INTO `owner_staff` (`id`, `owner_id`, `court_id`, `full_name`, `phone`, `email`, `password_hash`, `role_name`, `permissions`, `status`, `created_at`) VALUES
-('st-01', 2, 'c01', 'Nguyễn Văn Tài', '0935 111 222', 'tai.nv@hungsport.vn', '$2y$10$WDOt.9ErHNHVUJMQHd/pc.h4kRjdDpU7L6vrHCWnOCrZV2A7Iz6SS', 'Quản lý', '[\"overview\",\"bookings\",\"courts\",\"services\",\"payments\",\"promotions\",\"customers\"]', 'active', '2026-11-18 19:53:53'),
-('st-02', 2, 'c01', 'Lê Thị Ngọc', '0935 333 444', 'ngoc.lt@hungsport.vn', '$2y$10$WDOt.9ErHNHVUJMQHd/pc.h4kRjdDpU7L6vrHCWnOCrZV2A7Iz6SS', 'Lễ tân & thu ngân', '[\"bookings\",\"services\"]', 'active', '2026-11-18 19:53:53');
+('st-01', 2, NULL, 'Nguyễn Văn Tài', '0935 111 222', 'tai.nv@hungsport.vn', '$2y$10$WDOt.9ErHNHVUJMQHd/pc.h4kRjdDpU7L6vrHCWnOCrZV2A7Iz6SS', 'Quản lý ca tối', '[\"bookings\",\"services\",\"payments\"]', 'active', '2026-11-18 19:53:53'),
+('st-02', 2, NULL, 'Lê Thị Ngọc', '0935 333 444', 'ngoc.lt@hungsport.vn', '$2y$10$WDOt.9ErHNHVUJMQHd/pc.h4kRjdDpU7L6vrHCWnOCrZV2A7Iz6SS', 'Lễ tân & thu ngân', '[\"bookings\",\"services\"]', 'active', '2026-11-18 19:53:53');
 
 -- --------------------------------------------------------
 
@@ -1138,7 +1144,8 @@ ALTER TABLE `owner_settings`
 --
 ALTER TABLE `owner_staff`
   ADD PRIMARY KEY (`id`),
-  ADD KEY `idx_staff_owner` (`owner_id`);
+  ADD KEY `idx_staff_owner` (`owner_id`),
+  ADD KEY `idx_staff_court` (`court_id`);
 
 --
 -- Indexes for table `payouts`
@@ -1228,7 +1235,7 @@ ALTER TABLE `wheel_spins`
 -- AUTO_INCREMENT for table `audit_logs`
 --
 ALTER TABLE `audit_logs`
-  MODIFY `id` int NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=48;
+  MODIFY `id` int NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=53;
 
 --
 -- AUTO_INCREMENT for table `blocked_slots`
@@ -1246,7 +1253,7 @@ ALTER TABLE `contact_messages`
 -- AUTO_INCREMENT for table `users`
 --
 ALTER TABLE `users`
-  MODIFY `id` int NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=15;
+  MODIFY `id` int NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=19;
 
 --
 -- Constraints for dumped tables
