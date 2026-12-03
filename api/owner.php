@@ -75,7 +75,9 @@ run_api([
         if ($status === 'confirmed') {
             $slots = jd($b['slots']);
             $bAttrs = extract_booking_attributes($b['court_name'] ?? '', $b['note'] ?? '');
-            $unavailable = array_intersect($slots, taken_slots($b['court_id'], $b['booking_date'], $b['id'], $bAttrs['fieldType'], $bAttrs['spaceType']));
+            $startSlot = (string) ($b['start_slot'] ?: ($slots[0] ?? '00:00'));
+            $durMin = (int) ($b['duration_minutes'] ?: (max(1, count($slots)) * 60));
+            $unavailable = slots_conflict($b['court_id'], $b['booking_date'], $startSlot, $durMin, $b['id'], $bAttrs['fieldType'], $bAttrs['spaceType']);
             if (!empty($unavailable)) {
                 fail('Không thể xác nhận đơn vì khung giờ ' . implode(', ', $unavailable) . ' ngày ' . $b['booking_date'] . ' đã bị trùng lịch với đơn khác hoặc đang bị khóa.');
             }

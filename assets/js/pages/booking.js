@@ -7,19 +7,20 @@
 
 import { $, $$, PAGE, APP, api, esc, url, cx, formatVnd, copyText, openModal, toast } from '../core/ui.js';
 import { ticketData, ticketQrUrl, downloadTicket, openShareSheet } from '../core/ticket.js';
-import { buildDaySlots, calcCourtPriceForRange, getPriceBands, lowestPrice, priceBandAt, fieldPriceStep } from '../lib/courtPricing.js';
-import { DURATION_OPTIONS, calcDeposit, endTimeOf, extraServices, formatCountdown, formatTimeRange, remainingHoldSeconds, slotsInRange } from '../lib/booking.js';
-import { formatLongDate, formatShortDate, getUpcomingDates, isPastSlot, isTodayIso, toIsoDate } from '../lib/format.js';
+import { buildDaySlots, calcCourtPriceForRange, calcRawCourtPriceForRange, getPriceBands, getPriceBandsInRange, lowestPrice, priceBandAt, fieldPriceStep } from '../lib/courtPricing.js';
+import { DURATION_OPTIONS, calcDeposit, endTimeOf, extraServices, formatCountdown, formatTimeRange, remainingHoldSeconds, slotsInRange, timeToMinutes } from '../lib/booking.js';
+import { formatLongDate, formatShortDate, getUpcomingDates, isPastSlot, isTodayIso, parseIsoDate, toIsoDate } from '../lib/format.js';
 import { describeDiscount, describeConditions, computeDiscount, checkPromotion, normalizePromoCode } from '../lib/promotions.js';
 import { rememberBookingCode } from '../lib/myBookings.js';
 import { bankAccount, buildVietQrUrl, AUTO_CONFIRM_SECONDS, HOTLINE, HOLD_MINUTES } from '../lib/payment.js';
 import { formatCancelDeadline, isBeforeCancelCutoff, CANCEL_CUTOFF_HOURS } from '../lib/cancelPolicy.js';
-import { subscribeSlots, createLivePulseBadge } from '../core/realtime.js';
+import { subscribeSlots } from '../core/realtime.js';
 
 const courts = PAGE.courts || [];
 const preset = PAGE.preset || {};
 const todayIso = toIsoDate(new Date());
-const dateOptions = getUpcomingDates(14);
+const quickDates = getUpcomingDates(14);
+const dateOptions = getUpcomingDates(180);
 const presetDate = preset.date && preset.date >= todayIso ? preset.date : todayIso;
 
 const initCourt = courts.find((c) => c.slug === preset.slug);
@@ -35,7 +36,7 @@ const S = {
   recurringWeekdays: [1, 3, 5], // Đa thuộc tính: Mặc định Thứ 2, 4, 6 (1=T2..7=CN)
   recurringWeeks: 4, // Đa thuộc tính: Thời hạn gói 1 tháng = 4 tuần
   filters: { keyword: '', sport: 'all', area: '', priceId: 'all', sort: 'popular' },
-  availability: { occupied: {}, occupiedDetails: {}, blocked: {}, loading: true },
+  availability: { occupied: {}, occupiedDetails: {}, blocked: {}, recurringOccupiedDetails: {}, recurringBlockedDetails: {}, loading: true },
   form: { name: '', phone: '', email: '', note: '', ...(PAGE.contact || {}) },
   extras: [],
   agree: false,
@@ -284,22 +285,29 @@ const currentFieldType = () => {
   return S.fieldType;
 };
 
-/** Tính giá theo slot có áp dụng ma trận đa thuộc tính Đắk Lắk (Kích thước, Mái che, Cố định) */
-const slotPrice = (c, slot) => {
+/** Tính giá thô 1 buổi (chưa giảm 10% cố định, chưa làm tròn) — đồng bộ tuyệt đối với Backend court_price */
+const slotRawBasePrice = (c, slot) => {
   if (!c || !slot) return 0;
-  let base = calcCourtPriceForRange(c, slot, S.duration);
-  // 1. Kích thước sân (Sân 5 / Sân 7 / Sân VIP)
+  let raw = calcRawCourtPriceForRange(c, slot, S.duration);
+  // 1. Kích thước sân (Sân 5 / Sân 7 / Sân 11 / Sân VIP)
   const types = (c.fieldTypes && c.fieldTypes.length > 0) ? c.fieldTypes : (c.sport === 'football' ? ['Sân 5 người', 'Sân 7 người'] : ['Sân tiêu chuẩn', 'Sân VIP']);
   const fType = currentFieldType();
   const fIdx = types.indexOf(fType);
   if (fIdx > 0) {
     const step = typeof fieldPriceStep === 'function' ? fieldPriceStep(c) : (c.sport === 'football' ? 140000 : 30000);
-    base += (step * (S.duration / 60)) * fIdx;
+    raw += (step * (S.duration / 60)) * fIdx;
   }
   // 2. Không gian sân (Có mái che: +30k/h tránh mưa dông Đắk Lắk - CHỈ ÁP DỤNG CHO BÓNG ĐÁ)
   if (S.spaceType === 'indoor' && c.sport === 'football') {
-    base += 30000 * (S.duration / 60);
+    raw += 30000 * (S.duration / 60);
   }
+  return raw;
+};
+
+/** Tính giá theo slot có áp dụng ma trận đa thuộc tính Đắk Lắk (Kích thước, Mái che, Cố định) */
+const slotPrice = (c, slot) => {
+  if (!c || !slot) return 0;
+  let base = slotRawBasePrice(c, slot);
   // 3. Hình thức đặt (Lịch cố định: giảm 10% tiền sân mỗi buổi)
   if (S.bookingType === 'recurring') {
     base = Math.round((base * 0.9) / 1000) * 1000;
@@ -321,23 +329,117 @@ const unavailable = () => {
   const blocked = S.availability.blocked[`${c.id}:${S.date}`] || [];
 
   // Lấy thuộc tính sân đang được khách chọn (kích thước & không gian)
-  const currentFieldType = S.fieldType || (c.fieldTypes && c.fieldTypes[0]) || '';
-  const currentSpaceType = S.spaceType || 'outdoor';
+  const currentField = S.fieldType || (c.fieldTypes && c.fieldTypes[0]) || '';
+  const currentSpace = c.sport === 'badminton' ? 'indoor' : (S.spaceType || 'outdoor');
 
   const details = (S.availability.occupiedDetails && S.availability.occupiedDetails[c.id]) || [];
+  let occSlots = [];
   if (Array.isArray(details) && details.length > 0) {
-    const occSlots = details
+    occSlots = details
       .filter((item) => {
-        const matchField = !item.fieldType || !currentFieldType || item.fieldType === currentFieldType;
-        const matchSpace = !item.spaceType || !currentSpaceType || item.spaceType === currentSpaceType;
+        const matchField = !item.fieldType || !currentField || item.fieldType === currentField;
+        const matchSpace = !item.spaceType || !currentSpace || item.spaceType === currentSpace;
         return matchField && matchSpace;
       })
       .map((item) => item.slot);
-    return Array.from(new Set([...occSlots, ...blocked]));
+  } else {
+    occSlots = S.availability.occupied[c.id] || [];
   }
 
-  return [...(S.availability.occupied[c.id] || []), ...blocked];
+  let recSlots = [];
+  if (S.bookingType === 'recurring') {
+    const recOcc = (S.availability.recurringOccupiedDetails && S.availability.recurringOccupiedDetails[c.id]) || [];
+    const recBlk = (S.availability.recurringBlockedDetails && S.availability.recurringBlockedDetails[c.id]) || [];
+    recSlots = [
+      ...recOcc
+        .filter((item) => {
+          const matchField = !item.fieldType || !currentField || item.fieldType === currentField;
+          const matchSpace = !item.spaceType || !currentSpace || item.spaceType === currentSpace;
+          return matchField && matchSpace;
+        })
+        .map((item) => item.slot),
+      ...recBlk.map((item) => item.slot),
+    ];
+  }
+
+  return Array.from(new Set([...occSlots, ...blocked, ...recSlots]));
 };
+
+/** Kiểm tra va chạm theo từng phút chính xác [start, start + duration) cho 60p/90p/120p và toàn bộ chu kỳ cố định */
+function slotConflictInfo(slot) {
+  const c = court();
+  if (!c) return { busy: false, reason: '' };
+  const candStart = timeToMinutes(slot);
+  const candEnd = candStart + S.duration;
+  const closeMin = timeToMinutes(c.closeTime);
+  if (candEnd > closeMin) {
+    return { busy: true, reason: `Vượt quá giờ đóng cửa (${c.closeTime})` };
+  }
+
+  const currentField = S.fieldType || (c.fieldTypes && c.fieldTypes[0]) || '';
+  const currentSpace = c.sport === 'badminton' ? 'indoor' : (S.spaceType || 'outdoor');
+  const candSlots = slotsInRange(slot, S.duration);
+
+  const overlapsEntry = (item) => {
+    if (typeof item === 'string') {
+      const iStart = timeToMinutes(item);
+      return candStart < iStart + 60 && candEnd > iStart;
+    }
+    const iStart = typeof item.startMin === 'number' ? item.startMin : timeToMinutes(item.slot);
+    const iEnd = typeof item.endMin === 'number' ? item.endMin : iStart + 60;
+    return (candStart < iEnd && candEnd > iStart) || candSlots.includes(item.slot);
+  };
+
+  const singleDetails = (S.availability.occupiedDetails && S.availability.occupiedDetails[c.id]) || [];
+  if (Array.isArray(singleDetails) && singleDetails.length > 0) {
+    const hit = singleDetails.find((item) => {
+      const matchField = !item.fieldType || !currentField || item.fieldType === currentField;
+      const matchSpace = !item.spaceType || !currentSpace || item.spaceType === currentSpace;
+      return matchField && matchSpace && overlapsEntry(item);
+    });
+    if (hit) return { busy: true, reason: 'Khung giờ đã có người đặt' };
+  } else {
+    const occ = (S.availability.occupied && S.availability.occupied[c.id]) || [];
+    if (occ.some((s) => overlapsEntry(s))) {
+      return { busy: true, reason: 'Khung giờ đã có người đặt' };
+    }
+  }
+
+  const singleBlocked = S.availability.blocked[`${c.id}:${S.date}`] || [];
+  if (singleBlocked.some((s) => overlapsEntry(s))) {
+    return { busy: true, reason: 'Khung giờ đang được chủ sân khóa' };
+  }
+
+  if (S.bookingType === 'recurring') {
+    const recOcc = (S.availability.recurringOccupiedDetails && S.availability.recurringOccupiedDetails[c.id]) || [];
+    const recHit = recOcc.find((item) => {
+      const matchField = !item.fieldType || !currentField || item.fieldType === currentField;
+      const matchSpace = !item.spaceType || !currentSpace || item.spaceType === currentSpace;
+      return matchField && matchSpace && overlapsEntry(item);
+    });
+    if (recHit) {
+      return {
+        busy: true,
+        reason: recHit.conflictDate
+          ? `Trùng lịch cố định ngày ${safeFormatShortDate(recHit.conflictDate)}`
+          : 'Trùng lịch trong chu kỳ cố định',
+      };
+    }
+
+    const recBlk = (S.availability.recurringBlockedDetails && S.availability.recurringBlockedDetails[c.id]) || [];
+    const recBlkHit = recBlk.find((item) => overlapsEntry(item));
+    if (recBlkHit) {
+      return {
+        busy: true,
+        reason: recBlkHit.conflictDate
+          ? `Sân khóa ngày ${safeFormatShortDate(recBlkHit.conflictDate)}`
+          : 'Khung giờ bị khóa trong chu kỳ cố định',
+      };
+    }
+  }
+
+  return { busy: false, reason: '' };
+}
 
 // ======================= LỊCH TRỐNG & ĐỒNG BỘ REALTIME =======================
 let realtimeSub = null;
@@ -393,34 +495,48 @@ function setupBookingRealtime() {
       }
 
       if (S.step === 1) {
-        renderSlots();
-        renderSummary();
-      }
-    },
-    onStatusChange: (status) => {
-      const badge = $('#booking-realtime-badge [data-live-text]');
-      if (badge) {
-        if (status === 'connected') badge.textContent = 'Trực tiếp';
-        else if (status === 'reconnecting') badge.textContent = 'Đang đồng bộ...';
+        if (S.bookingType === 'recurring') {
+          loadAvailability(true);
+        } else {
+          renderSlots();
+          renderSummary();
+        }
       }
     },
   });
 }
 
-async function loadAvailability() {
-  S.availability.loading = true;
-  renderSlots();
+async function loadAvailability(silent = false) {
+  if (!silent) {
+    S.availability.loading = true;
+    renderSlots();
+  }
   setupBookingRealtime();
   try {
-    const data = await api('booking', 'availability', { date: S.date }, 'GET');
+    const params = { date: S.date };
+    if (S.bookingType === 'recurring') {
+      params.bookingType = 'recurring';
+      params.weekdays = (S.recurringWeekdays || []).join(',');
+      params.weeks = S.recurringWeeks || 4;
+    }
+    const data = await api('booking', 'availability', params, 'GET');
     S.availability = {
       occupied: data.occupied || {},
       occupiedDetails: data.occupiedDetails || {},
       blocked: data.blocked || {},
+      recurringOccupiedDetails: data.recurringOccupiedDetails || {},
+      recurringBlockedDetails: data.recurringBlockedDetails || {},
       loading: false,
     };
   } catch {
-    S.availability = { occupied: {}, occupiedDetails: {}, blocked: {}, loading: false };
+    S.availability = {
+      occupied: {},
+      occupiedDetails: {},
+      blocked: {},
+      recurringOccupiedDetails: {},
+      recurringBlockedDetails: {},
+      loading: false,
+    };
   }
   // Khung đã chọn không còn hợp lệ → bỏ chọn
   if (S.startSlot && slotState(S.startSlot) !== 'free') {
@@ -436,9 +552,7 @@ function slotState(slot) {
   const c = court();
   if (isPastSlot(S.date, slot)) return 'past';
   if (!c) return 'free';
-  if (endTimeOf(slot, S.duration) > c.closeTime) return 'booked';
-  const taken = unavailable();
-  return slotsInRange(slot, S.duration).some((s) => taken.includes(s)) ? 'booked' : 'free';
+  return slotConflictInfo(slot).busy ? 'booked' : 'free';
 }
 
 // ======================= KHUNG CHUNG =======================
@@ -488,7 +602,13 @@ function renderSummary() {
     $('#summary').innerHTML = `<div class="rounded-lg border border-background-200 bg-white p-5"><h2 class="font-heading text-base font-bold text-foreground-950">Tóm tắt đơn</h2><div class="mt-4 rounded-md border border-dashed border-background-300 bg-background-50 px-4 py-8 text-center"><i class="ri-calendar-2-line text-2xl text-foreground-300" aria-hidden="true"></i><p class="mt-2 text-xs text-foreground-500">Chọn sân để xem tóm tắt đơn của bạn.</p></div></div>`;
     return;
   }
-  const band = S.startSlot ? priceBandAt(c, S.startSlot) : null;
+  const bands = S.startSlot ? getPriceBandsInRange(c, S.startSlot, S.duration) : [];
+  const band = bands[0] || null;
+  const bandHtml = bands.length > 1
+    ? `${bands.map((b) => esc(b.shortLabel)).join(' + ')}<span class="block text-[11px] font-normal text-foreground-500">${bands.map((b) => `${esc(b.shortLabel)}: ${formatVnd(b.price)}/giờ`).join(' · ')}</span>`
+    : band
+      ? `${esc(band.shortLabel)}<span class="block text-[11px] font-normal text-foreground-500">${band.start} - ${band.end} · ${formatVnd(band.price)}/giờ</span>`
+      : '';
   const row = (dt, dd, cls = '') => `<div class="flex items-start justify-between gap-3 ${cls}"><dt class="text-foreground-500">${dt}</dt><dd class="text-right font-medium text-foreground-950">${dd}</dd></div>`;
   const tPrice = total();
   const depPrice = calcDeposit(tPrice);
@@ -512,7 +632,7 @@ function renderSummary() {
         ${row('Chu kỳ', `${safeFormatShortDate(S.date)} – ${safeFormatShortDate(calcEndDate(S.date, S.recurringWeeks))}`)}
         ${S.startSlot ? row('Giá mỗi buổi', `${formatVnd(slotPrice(c, S.startSlot))}/buổi`, 'text-primary-700 font-semibold') : ''}
       ` : ''}
-      ${band ? `${row('Khung giá', `${esc(band.shortLabel)}<span class="block text-[11px] font-normal text-foreground-500">${band.start} - ${band.end} · ${formatVnd(band.price)}/giờ</span>`)}` : row('Khung giá', 'Chưa chọn giờ')}
+      ${band ? row('Khung giá', bandHtml) : row('Khung giá', 'Chưa chọn giờ')}
       ${extrasTotal() > 0 ? `
         <div class="space-y-1.5 border-t border-dashed border-background-200 pt-2 text-xs">
           <div class="flex items-center justify-between font-bold text-foreground-800">
@@ -589,7 +709,20 @@ function renderStep1() {
     </div>
     <div id="court-list"></div>
     <div id="court-attributes"></div>
-    <div class="mt-6"><p class="mb-2 text-sm font-semibold text-foreground-900">Ngày chơi</p><div class="grid grid-cols-4 gap-2 sm:grid-cols-5 lg:grid-cols-7" id="dates"></div></div>
+    <div class="mt-6">
+      <div class="mb-3 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <p class="text-sm font-semibold text-foreground-900">Ngày chơi</p>
+          <p class="mt-0.5 text-xs text-foreground-500">Chọn nhanh 14 ngày gần nhất hoặc mở danh sách bên cạnh để đặt tháng sau.</p>
+        </div>
+        <div class="relative">
+          <i class="ri-calendar-event-line pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-sm text-primary-600" aria-hidden="true"></i>
+          <select id="date-select" aria-label="Chọn ngày chơi theo lịch" class="cursor-pointer rounded-md border border-background-300 bg-white py-2 pl-8 pr-3 text-xs font-semibold text-foreground-900 focus:border-primary-400 focus:outline-none"></select>
+        </div>
+      </div>
+      <div class="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-7" id="dates"></div>
+      <div id="date-custom-note"></div>
+    </div>
     <div class="mt-6 flex flex-wrap items-center justify-between gap-3"><p class="text-sm font-semibold text-foreground-900">Thời lượng</p><div class="inline-flex items-center gap-1 rounded-full bg-background-100 p-1" id="durations"></div></div>
     <div class="mt-4 flex flex-wrap items-center justify-between gap-2">
       <div class="flex flex-wrap items-center gap-3 text-[11px] text-foreground-500">
@@ -598,7 +731,6 @@ function renderStep1() {
         <span class="flex items-center gap-1.5"><span class="h-3 w-3 rounded-sm bg-background-300"></span> Đã có người đặt</span>
         <span class="flex items-center gap-1.5"><span class="h-3 w-3 rounded-sm bg-secondary-500"></span> Đã qua</span>
       </div>
-      <div id="booking-realtime-badge"></div>
     </div>
     <div id="today-note"></div>
     <div class="mt-4" id="slots"></div>
@@ -607,10 +739,6 @@ function renderStep1() {
   renderDates();
   renderSlots();
   renderCourtAttributes();
-  const liveBadge = $('#booking-realtime-badge');
-  if (liveBadge && !liveBadge.firstChild) {
-    liveBadge.appendChild(createLivePulseBadge('Trực tiếp'));
-  }
 }
 
 function filteredCourts() {
@@ -681,16 +809,15 @@ function renderCourtAttributes() {
   const totalSessions = recurringSessionCount();
   const testSlot = S.startSlot || '18:00';
   const perSessionPrice = slotPrice(c, testSlot);
-  // Giá buổi lẻ gốc trước khi giảm 10%
-  let singleBase = calcCourtPriceForRange(c, testSlot, S.duration);
-  const fIdx = types.indexOf(curType);
-  if (fIdx > 0) singleBase += (step * (S.duration / 60)) * fIdx;
-  if (S.spaceType === 'indoor' && !isBadminton) singleBase += 30000 * (S.duration / 60);
-  const singleBaseFee = Math.round(singleBase / 1000) * 1000;
+  // Giá buổi lẻ gốc trước khi giảm 10% (đồng bộ 100% với Backend)
+  const singleBaseFee = Math.round(slotRawBasePrice(c, testSlot) / 1000) * 1000;
+  const fieldPairLabel = isBadminton
+    ? (types.length > 1 ? 'Tiêu chuẩn / VIP' : 'Thảm chuẩn BWF')
+    : types.map((t) => t.replace(' người', '')).join(' vs ');
 
   el.innerHTML = `
-    <div class="mt-4 rounded-lg border border-primary-200 bg-primary-50/40 p-4 transition-all">
-      <div class="flex flex-wrap items-center justify-between gap-2 border-b border-primary-200/60 pb-2.5 mb-3">
+    <div class="mt-5 rounded-lg border border-primary-200 bg-primary-50/40 p-4 transition-all">
+      <div class="flex flex-wrap items-center justify-between gap-2 border-b border-primary-200/60 pb-3 mb-4">
         <p class="text-xs font-bold uppercase tracking-wider text-primary-950 flex items-center gap-1.5">
           <i class="ri-equalizer-line text-primary-600 text-sm"></i>Tùy chọn loại sân &amp; Gói đặt
         </p>
@@ -701,18 +828,18 @@ function renderCourtAttributes() {
 
       <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
         <!-- 1. Kích thước / Hạng sân -->
-        <div class="rounded-md bg-white p-3 border border-background-200 shadow-2xs">
-          <div class="flex items-center justify-between gap-1 mb-2">
+        <div class="rounded-md bg-white p-3.5 border border-background-200 shadow-sm">
+          <div class="flex items-center justify-between gap-1 mb-2.5">
             <span class="text-xs font-bold text-foreground-900 flex items-center gap-1">
               <i class="${isBadminton ? 'ri-medal-line' : 'ri-ruler-line'} text-primary-600"></i>${isBadminton ? 'Hạng sân:' : 'Kích thước:'}
             </span>
-            <span class="text-[10px] text-foreground-500">${isBadminton ? (types.length > 1 ? 'Tiêu chuẩn / VIP' : 'Thảm chuẩn BWF') : 'Sân 5 vs Sân 7'}</span>
+            <span class="text-[10px] text-foreground-500">${esc(fieldPairLabel)}</span>
           </div>
-          <div class="flex flex-wrap gap-1.5">
+          <div class="flex flex-wrap gap-2">
             ${types.map((t, idx) => {
               const on = curType === t;
               const extraLabel = idx > 0 ? ` (+${formatVnd(step)}/h)` : '';
-              return `<button type="button" data-opt-field-type="${esc(t)}" class="cursor-pointer rounded-md px-2.5 py-1.5 text-xs font-semibold transition-all ${on ? 'bg-primary-600 text-white shadow-xs' : 'bg-background-100 text-foreground-700 hover:bg-background-200 border border-background-200'}">
+              return `<button type="button" data-opt-field-type="${esc(t)}" class="cursor-pointer rounded-md px-2.5 py-1.5 text-xs font-semibold transition-all ${on ? 'bg-primary-600 text-white shadow-sm' : 'bg-background-100 text-foreground-700 hover:bg-background-200 border border-background-200'}">
                 ${esc(t)}${extraLabel}
               </button>`;
             }).join('')}
@@ -720,23 +847,23 @@ function renderCourtAttributes() {
         </div>
 
         <!-- 2. Không gian sân -->
-        <div class="rounded-md bg-white p-3 border border-background-200 shadow-2xs">
-          <div class="flex items-center justify-between gap-1 mb-2">
+        <div class="rounded-md bg-white p-3.5 border border-background-200 shadow-sm">
+          <div class="flex items-center justify-between gap-1 mb-2.5">
             <span class="text-xs font-bold text-foreground-900 flex items-center gap-1">
               <i class="ri-sun-cloudy-line text-primary-600"></i>Không gian sân:
             </span>
             <span class="text-[10px] text-foreground-500">${isBadminton ? '100% Trong nhà' : 'Tránh mưa dông'}</span>
           </div>
-          <div class="flex flex-wrap gap-1.5 items-center">
+          <div class="flex flex-wrap gap-2 items-center">
             ${isBadminton ? `
               <div class="inline-flex items-center gap-1.5 rounded-md bg-primary-50 px-3 py-1.5 text-xs font-semibold text-primary-800 border border-primary-200">
                 <i class="ri-home-wifi-line text-primary-600"></i>Trong nhà (Có mái che)
               </div>
             ` : `
-              <button type="button" data-opt-space-type="outdoor" class="cursor-pointer rounded-md px-2.5 py-1.5 text-xs font-semibold transition-all ${S.spaceType !== 'indoor' ? 'bg-primary-600 text-white shadow-xs' : 'bg-background-100 text-foreground-700 hover:bg-background-200 border border-background-200'}">
+              <button type="button" data-opt-space-type="outdoor" class="cursor-pointer rounded-md px-2.5 py-1.5 text-xs font-semibold transition-all ${S.spaceType !== 'indoor' ? 'bg-primary-600 text-white shadow-sm' : 'bg-background-100 text-foreground-700 hover:bg-background-200 border border-background-200'}">
                 Ngoài trời (Tiêu chuẩn)
               </button>
-              <button type="button" data-opt-space-type="indoor" class="cursor-pointer rounded-md px-2.5 py-1.5 text-xs font-semibold transition-all ${S.spaceType === 'indoor' ? 'bg-primary-600 text-white shadow-xs' : 'bg-background-100 text-foreground-700 hover:bg-background-200 border border-background-200'}">
+              <button type="button" data-opt-space-type="indoor" class="cursor-pointer rounded-md px-2.5 py-1.5 text-xs font-semibold transition-all ${S.spaceType === 'indoor' ? 'bg-primary-600 text-white shadow-sm' : 'bg-background-100 text-foreground-700 hover:bg-background-200 border border-background-200'}">
                 <i class="ri-home-wifi-line mr-0.5"></i>Có mái che (+30k/h)
               </button>
             `}
@@ -744,18 +871,18 @@ function renderCourtAttributes() {
         </div>
 
         <!-- 3. Hình thức đặt sân -->
-        <div class="rounded-md bg-white p-3 border border-background-200 shadow-2xs">
-          <div class="flex items-center justify-between gap-1 mb-2">
+        <div class="rounded-md bg-white p-3.5 border border-background-200 shadow-sm">
+          <div class="flex items-center justify-between gap-1 mb-2.5">
             <span class="text-xs font-bold text-foreground-900 flex items-center gap-1">
               <i class="ri-calendar-check-line text-primary-600"></i>Hình thức đặt:
             </span>
             <span class="text-[10px] text-foreground-500">Ưu đãi cố định</span>
           </div>
-          <div class="flex flex-wrap gap-1.5">
-            <button type="button" data-opt-booking-type="single" class="cursor-pointer rounded-md px-2.5 py-1.5 text-xs font-semibold transition-all ${S.bookingType !== 'recurring' ? 'bg-primary-600 text-white shadow-xs' : 'bg-background-100 text-foreground-700 hover:bg-background-200 border border-background-200'}">
+          <div class="flex flex-wrap gap-2">
+            <button type="button" data-opt-booking-type="single" class="cursor-pointer rounded-md px-2.5 py-1.5 text-xs font-semibold transition-all ${S.bookingType !== 'recurring' ? 'bg-primary-600 text-white shadow-sm' : 'bg-background-100 text-foreground-700 hover:bg-background-200 border border-background-200'}">
               Theo buổi
             </button>
-            <button type="button" data-opt-booking-type="recurring" class="cursor-pointer rounded-md px-2.5 py-1.5 text-xs font-semibold transition-all ${S.bookingType === 'recurring' ? 'bg-primary-600 text-white shadow-xs' : 'bg-background-100 text-foreground-700 hover:bg-background-200 border border-background-200'}">
+            <button type="button" data-opt-booking-type="recurring" class="cursor-pointer rounded-md px-2.5 py-1.5 text-xs font-semibold transition-all ${S.bookingType === 'recurring' ? 'bg-primary-600 text-white shadow-sm' : 'bg-background-100 text-foreground-700 hover:bg-background-200 border border-background-200'}">
               <i class="ri-repeat-line mr-0.5"></i>Lịch cố định (Giảm 10%)
             </button>
           </div>
@@ -764,8 +891,8 @@ function renderCourtAttributes() {
 
       ${S.bookingType === 'recurring' ? `
         <!-- KHỐI THIẾT LẬP LỊCH CỐ ĐỊNH THỰC TẾ (2-4-6, 3-5-7, CHỌN THỨ, GÓI THÁNG) -->
-        <div class="mt-3.5 rounded-lg border border-primary-200 bg-white p-4 shadow-2xs">
-          <div class="flex flex-wrap items-center justify-between gap-2 border-b border-background-200 pb-2.5 mb-3">
+        <div class="mt-4 rounded-lg border border-primary-200 bg-white p-4 shadow-sm space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-2 border-b border-background-200 pb-3">
             <div class="flex items-center gap-2">
               <span class="flex h-6 w-6 items-center justify-center rounded-full bg-primary-100 text-primary-700 text-xs font-bold">
                 <i class="ri-repeat-2-line"></i>
@@ -780,8 +907,8 @@ function renderCourtAttributes() {
           </div>
 
           <!-- Mẫu lịch phổ biến -->
-          <div class="mb-3.5">
-            <label class="block text-xs font-bold text-foreground-900 mb-1.5">
+          <div>
+            <label class="block text-xs font-bold text-foreground-900 mb-2">
               1. Chọn nhanh mẫu lịch cố định theo tuần:
             </label>
             <div class="flex flex-wrap gap-2">
@@ -801,14 +928,14 @@ function renderCourtAttributes() {
           </div>
 
           <!-- Bấm chọn từng ngày -->
-          <div class="mb-3.5">
-            <label class="block text-xs font-bold text-foreground-900 mb-1.5">
+          <div>
+            <label class="block text-xs font-bold text-foreground-900 mb-2">
               2. Hoặc tùy chỉnh các ngày trong tuần:
             </label>
-            <div class="flex flex-wrap gap-1.5">
+            <div class="flex flex-wrap gap-2">
               ${[1, 2, 3, 4, 5, 6, 7].map((d) => {
                 const on = S.recurringWeekdays.includes(d);
-                return `<button type="button" data-rec-toggle-day="${d}" class="cursor-pointer rounded-md px-3 py-1.5 text-xs font-bold transition-all ${on ? 'bg-primary-600 text-white shadow-xs' : 'bg-background-100 text-foreground-700 hover:bg-background-200 border border-background-200'}">
+                return `<button type="button" data-rec-toggle-day="${d}" class="cursor-pointer rounded-md px-3 py-1.5 text-xs font-bold transition-all ${on ? 'bg-primary-600 text-white shadow-sm' : 'bg-background-100 text-foreground-700 hover:bg-background-200 border border-background-200'}">
                   ${on ? '<i class="ri-check-line mr-1"></i>' : ''}${WEEKDAY_NAMES[d]}
                 </button>`;
               }).join('')}
@@ -816,8 +943,8 @@ function renderCourtAttributes() {
           </div>
 
           <!-- Thời hạn gói cố định -->
-          <div class="mb-3.5">
-            <label class="block text-xs font-bold text-foreground-900 mb-1.5">
+          <div>
+            <label class="block text-xs font-bold text-foreground-900 mb-2">
               3. Thời hạn gói cố định:
             </label>
             <div class="flex flex-wrap gap-2">
@@ -827,7 +954,7 @@ function renderCourtAttributes() {
                 [12, '3 tháng (12 tuần)'],
               ].map(([w, lbl]) => {
                 const on = S.recurringWeeks === w;
-                return `<button type="button" data-rec-weeks="${w}" class="cursor-pointer rounded-md px-3 py-1.5 text-xs font-semibold transition-all ${on ? 'bg-primary-600 text-white shadow-xs' : 'bg-background-100 text-foreground-700 hover:bg-background-200 border border-background-200'}">
+                return `<button type="button" data-rec-weeks="${w}" class="cursor-pointer rounded-md px-3 py-1.5 text-xs font-semibold transition-all ${on ? 'bg-primary-600 text-white shadow-sm' : 'bg-background-100 text-foreground-700 hover:bg-background-200 border border-background-200'}">
                   ${lbl}
                 </button>`;
               }).join('')}
@@ -835,25 +962,25 @@ function renderCourtAttributes() {
           </div>
 
           <!-- Bảng tóm tắt gói cố định -->
-          <div class="rounded-lg border border-primary-200 bg-primary-50/60 p-3.5 text-xs">
-            <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-primary-200/60 pb-2.5">
+          <div class="mt-2 rounded-lg border border-primary-200 bg-primary-50/60 p-4 text-xs">
+            <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-primary-200/60 pb-3">
               <div>
                 <span class="font-bold text-foreground-950 text-sm">
                   Lịch cố định: ${S.recurringWeekdays.map((d) => WEEKDAY_NAMES[d]).join(', ')} (${S.recurringWeekdays.length} buổi/tuần)
                 </span>
-                <p class="text-[11px] text-foreground-600 mt-0.5">
-                  Chu kỳ: Từ <b>${safeFormatShortDate(S.date)}</b> đến <b>${safeFormatShortDate(calcEndDate(S.date, S.recurringWeeks))}</b> (${totalSessions} buổi)
+                <p class="text-[11px] text-foreground-600 mt-1">
+                  Chu kỳ (${S.duration} phút/buổi): Từ <b>${safeFormatShortDate(S.date)}</b> đến <b>${safeFormatShortDate(calcEndDate(S.date, S.recurringWeeks))}</b> (${totalSessions} buổi)
                 </p>
               </div>
               <div class="text-left sm:text-right shrink-0">
-                <span class="text-[11px] text-foreground-500">Đơn giá mỗi buổi:</span>
+                <span class="text-[11px] text-foreground-500">Đơn giá mỗi buổi (${S.duration}p):</span>
                 <div>
                   <span class="text-xs text-foreground-400 line-through mr-1">${formatVnd(singleBaseFee)}</span>
                   <span class="font-heading font-bold text-primary-700 text-sm">${formatVnd(perSessionPrice)}/buổi</span>
                 </div>
               </div>
             </div>
-            <div class="flex flex-wrap items-center justify-between gap-2 pt-2.5 text-xs text-foreground-700">
+            <div class="flex flex-wrap items-center justify-between gap-2 pt-3 text-xs text-foreground-700">
               <span>Được giảm 10% trọn gói: <b class="text-primary-700">-${formatVnd((singleBaseFee - perSessionPrice) * totalSessions)}</b></span>
               <span class="font-bold text-foreground-950">Tổng tiền sân: <span class="font-heading text-base font-bold text-primary-600">${formatVnd(perSessionPrice * totalSessions)}</span> (Cọc 30%: ${formatVnd(Math.round((perSessionPrice * totalSessions) * 0.3 / 1000) * 1000)})</span>
             </div>
@@ -865,13 +992,48 @@ function renderCourtAttributes() {
 }
 
 function renderDates() {
-  $('#dates').innerHTML = dateOptions
+  const sel = $('#date-select');
+  if (sel) {
+    const groups = new Map();
+    dateOptions.forEach((o) => {
+      const yr = o.iso.slice(0, 4);
+      const grpKey = `Tháng ${o.month}/${yr}`;
+      if (!groups.has(grpKey)) groups.set(grpKey, []);
+      groups.get(grpKey).push(o);
+    });
+    const inOptions = dateOptions.some((o) => o.iso === S.date);
+    let optHtml = '';
+    if (!inOptions && S.date) {
+      optHtml += `<option value="${esc(S.date)}" selected>${esc(formatLongDate(S.date))}</option>`;
+    }
+    groups.forEach((items, label) => {
+      optHtml += `<optgroup label="${esc(label)}">${items
+        .map((o) => `<option value="${o.iso}" ${o.iso === S.date ? 'selected' : ''}>${esc(o.label)}/${o.iso.slice(0, 4)}</option>`)
+        .join('')}</optgroup>`;
+    });
+    sel.innerHTML = optHtml;
+    sel.value = S.date;
+  }
+
+  $('#dates').innerHTML = quickDates
     .map((o) => {
       const on = o.iso === S.date;
       return `<button type="button" data-date="${o.iso}" class="cursor-pointer rounded-md border px-2 py-2.5 text-center transition-colors ${on ? 'border-primary-500 bg-primary-500 text-white' : 'border-background-300 bg-white text-foreground-700 hover:border-primary-300'}">
         <span class="block text-[11px] ${on ? 'text-white/85' : 'text-foreground-500'}">${o.weekday}</span><span class="mt-0.5 block font-heading text-base font-bold">${o.day}</span><span class="block text-[11px] ${on ? 'text-white/85' : 'text-foreground-500'}">Th ${o.month}</span></button>`;
     })
     .join('');
+
+  const customNote = $('#date-custom-note');
+  if (customNote) {
+    const isBeyondQuick = !quickDates.some((o) => o.iso === S.date);
+    customNote.innerHTML = isBeyondQuick
+      ? `<div class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-primary-200 bg-primary-50 px-3.5 py-2.5 text-xs text-primary-900">
+          <span class="flex items-center gap-2 font-medium"><i class="ri-calendar-check-line text-primary-600" aria-hidden="true"></i>Đang xem lịch cho ngày: <b>${esc(formatLongDate(S.date))}</b></span>
+          <button type="button" data-date="${todayIso}" class="cursor-pointer font-bold text-primary-700 underline hover:text-primary-800">Về hôm nay</button>
+        </div>`
+      : '';
+  }
+
   $('#durations').innerHTML = DURATION_OPTIONS.map(
     (o) => `<button type="button" data-duration="${o.value}" class="cursor-pointer whitespace-nowrap rounded-full px-3.5 py-1.5 text-xs font-semibold transition-colors ${S.duration === o.value ? 'bg-accent-500 text-background-950' : 'text-foreground-600 hover:text-foreground-950'}">${o.label}</button>`,
   ).join('');
@@ -887,9 +1049,25 @@ function renderSlots() {
   if (!c) html = `<div class="rounded-md border border-dashed border-background-300 bg-background-50 px-4 py-10 text-center text-sm text-foreground-500">Chọn một sân ở trên để xem khung giờ trống.</div>`;
   else if (S.availability.loading) html = `<div class="rounded-md border border-background-200 bg-white px-4 py-10 text-center text-sm text-foreground-500">Đang tải lịch sân...</div>`;
   else {
-    html = `<div class="mb-2 flex flex-wrap items-center gap-2 rounded-md bg-background-50 px-3 py-1.5 text-[11px] text-foreground-600"><i class="ri-price-tag-3-line text-primary-600" aria-hidden="true"></i>${getPriceBands(c)
-      .map((b) => `<span class="whitespace-nowrap">${esc(b.shortLabel)} (${b.start}-${b.end}): <span class="font-semibold ${b.peak ? 'text-accent-700' : 'text-foreground-900'}">${formatVnd(b.price)}/giờ</span></span>`)
-      .join('')}</div>
+    const types = (c.fieldTypes && c.fieldTypes.length > 0) ? c.fieldTypes : (c.sport === 'football' ? ['Sân 5 người', 'Sân 7 người'] : ['Sân tiêu chuẩn', 'Sân VIP']);
+    const curType = currentFieldType();
+    const fIdx = types.indexOf(curType);
+    const step = typeof fieldPriceStep === 'function' ? fieldPriceStep(c) : (c.sport === 'football' ? 140000 : 30000);
+    const mods = [];
+    if (S.duration !== 60) mods.push(`${S.duration} phút (${S.duration / 60} giờ)`);
+    if (fIdx > 0) mods.push(`${curType} (+${formatVnd(step * fIdx)}/h)`);
+    if (c.sport === 'football' && S.spaceType === 'indoor') mods.push('Có mái che (+30.000đ/h)');
+    if (S.bookingType === 'recurring') mods.push('Lịch cố định (-10%)');
+
+    html = `<div class="mb-3 rounded-md bg-background-50 px-3 py-2 text-[11px] text-foreground-600 space-y-1">
+        <div class="flex flex-wrap items-center gap-2">
+          <i class="ri-price-tag-3-line text-primary-600" aria-hidden="true"></i>
+          ${getPriceBands(c)
+            .map((b) => `<span class="whitespace-nowrap">${esc(b.shortLabel)} (${b.start}-${b.end}): <span class="font-semibold ${b.peak ? 'text-accent-700' : 'text-foreground-900'}">${formatVnd(b.price)}/giờ</span></span>`)
+            .join('')}
+        </div>
+        ${mods.length ? `<div class="flex flex-wrap items-center gap-1.5 text-[11px] text-primary-700 font-medium"><i class="ri-information-line" aria-hidden="true"></i><span>Giá trên từng ô đã tính theo: <b>${mods.map(esc).join(' · ')}</b></span></div>` : ''}
+      </div>
       <div class="grid grid-cols-3 gap-2 sm:grid-cols-4 lg:grid-cols-6">${buildDaySlots(c)
         .map((slot) => {
           const st = slotState(slot);
@@ -897,8 +1075,9 @@ function renderSlots() {
           const isJustFreed = recentFreedSlots.has(slot);
 
           if (st !== 'free') {
+            const info = st === 'past' ? { reason: 'Khung giờ đã qua' } : slotConflictInfo(slot);
             const pulseCls = isJustTaken ? 'ring-2 ring-accent-500 bg-accent-100 text-accent-800 animate-pulse' : 'bg-background-100 text-foreground-400';
-            return `<span title="${st === 'past' ? 'Khung giờ đã qua' : 'Khung giờ đã kín'}" class="cursor-not-allowed rounded-md px-2 py-2.5 text-center text-xs font-medium transition-all ${pulseCls}">
+            return `<span title="${esc(info.reason || 'Khung giờ đã kín')}" class="cursor-not-allowed rounded-md px-2 py-2.5 text-center text-xs font-medium transition-all ${pulseCls}">
               <span class="block line-through">${slot}</span>
               <span class="mt-0.5 block text-[10px]">${isJustTaken ? 'Vừa kín!' : st === 'past' ? 'Đã qua' : 'Đã kín'}</span>
             </span>`;
@@ -2402,6 +2581,7 @@ app.addEventListener('click', async (event) => {
     renderCourtAttributes();
     renderSlots();
     renderSummary();
+    loadAvailability(true);
     return revalidatePromo();
   }
   if (el('[data-rec-preset]')) {
@@ -2414,6 +2594,7 @@ app.addEventListener('click', async (event) => {
     renderCourtAttributes();
     renderSlots();
     renderSummary();
+    loadAvailability(true);
     return revalidatePromo();
   }
   if (el('[data-rec-toggle-day]')) {
@@ -2432,6 +2613,7 @@ app.addEventListener('click', async (event) => {
     renderCourtAttributes();
     renderSlots();
     renderSummary();
+    loadAvailability(true);
     return revalidatePromo();
   }
   if (el('[data-rec-weeks]')) {
@@ -2440,6 +2622,7 @@ app.addEventListener('click', async (event) => {
     renderCourtAttributes();
     renderSlots();
     renderSummary();
+    loadAvailability(true);
     return revalidatePromo();
   }
   if (el('[data-sport]')) {
@@ -2454,6 +2637,7 @@ app.addEventListener('click', async (event) => {
     S.date = el('[data-date]').dataset.date;
     S.startSlot = '';
     S.error = '';
+    saveDraft();
     renderError();
     renderDates();
     renderCourtAttributes();
@@ -2464,17 +2648,22 @@ app.addEventListener('click', async (event) => {
     S.duration = Number(el('[data-duration]').dataset.duration);
     if (S.startSlot && slotState(S.startSlot) !== 'free') {
       S.startSlot = '';
-      S.error = 'Khung giờ vừa chọn không còn trống. Vui lòng chọn khung giờ khác.';
+      S.error = 'Khung giờ vừa chọn không còn trống cho thời lượng mới. Vui lòng chọn khung giờ khác.';
       renderError();
     }
+    saveDraft();
     renderDates();
+    renderCourtAttributes();
     renderSlots();
-    return renderSummary();
+    renderSummary();
+    return revalidatePromo();
   }
   if (el('[data-slot]')) {
     S.startSlot = el('[data-slot]').dataset.slot;
     S.error = '';
+    saveDraft();
     renderError();
+    renderCourtAttributes();
     renderSlots();
     return renderSummary();
   }
@@ -2635,6 +2824,24 @@ app.addEventListener('input', (event) => {
 
 app.addEventListener('change', (event) => {
   const t = event.target;
+  if (t.id === 'date-select') {
+    const val = (t.value || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(val) || val < todayIso) {
+      toast('Vui lòng chọn ngày từ hôm nay trở đi.', 'error');
+      renderDates();
+      return;
+    }
+    S.date = val;
+    S.startSlot = '';
+    S.error = '';
+    saveDraft();
+    renderError();
+    renderDates();
+    renderCourtAttributes();
+    renderSummary();
+    loadAvailability();
+    return;
+  }
   if (t.id === 'f-area') S.filters.area = t.value;
   if (t.id === 'f-price') S.filters.priceId = t.value;
   if (t.id === 'f-sort') S.filters.sort = t.value;

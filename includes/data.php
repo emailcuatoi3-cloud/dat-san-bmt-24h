@@ -235,14 +235,21 @@ function extract_booking_attributes(?string $courtName, ?string $note = ''): arr
     ];
 }
 
+/** Chuyển HH:MM sang tổng số phút trong ngày. */
+function slot_to_minutes(string $t): int
+{
+    [$h, $m] = array_map('intval', explode(':', $t) + [0, 0]);
+    return $h * 60 + $m;
+}
+
 /**
- * Chi tiết khung giờ đã bị chiếm kèm thuộc tính phân loại (fieldType, spaceType).
- * Trả về [court_id => [ ['slot' => '18:00', 'fieldType' => 'Sân 5 người', 'spaceType' => 'outdoor'], ... ]].
+ * Chi tiết khung giờ đã bị chiếm kèm thuộc tính phân loại (fieldType, spaceType) và khoảng phút [startMin, endMin).
+ * Trả về [court_id => [ ['slot' => '18:00', 'startMin' => 1080, 'endMin' => 1140, 'fieldType' => 'Sân 5 người', 'spaceType' => 'outdoor'], ... ]].
  */
 function occupied_slots_details(string $date, string $excludeId = ''): array
 {
     auto_cancel_expired_holds();
-    $rows = q_all("SELECT id, court_id, court_name, slots, source, status, payment_status, hold_expires_at, note FROM bookings
+    $rows = q_all("SELECT id, court_id, court_name, start_slot, duration_minutes, slots, source, status, payment_status, hold_expires_at, note FROM bookings
                    WHERE booking_date = ? AND status IN ('pending','confirmed')", [$date]);
     $map = [];
     foreach ($rows as $r) {
@@ -250,12 +257,35 @@ function occupied_slots_details(string $date, string $excludeId = ''): array
         if (is_expired_hold($r)) continue;
         $attrs = extract_booking_attributes($r['court_name'] ?? '', $r['note'] ?? '');
         $slots = jd($r['slots']) ?: [];
-        foreach ($slots as $s) {
-            $map[$r['court_id']][] = [
-                'slot' => (string) $s,
-                'fieldType' => $attrs['fieldType'],
-                'spaceType' => $attrs['spaceType'],
-            ];
+        $dur = (int) ($r['duration_minutes'] ?: 60);
+        $startSlot = trim((string) ($r['start_slot'] ?? ''));
+
+        if ($startSlot !== '' && $r['source'] !== 'owner' && preg_match('/^\d{2}:\d{2}$/', $startSlot)) {
+            $startM = slot_to_minutes($startSlot);
+            $endM = $startM + $dur;
+            for ($m = $startM; $m < $endM; $m += 60) {
+                $slotStr = sprintf('%02d:%02d', intdiv($m, 60) % 24, $m % 60);
+                $chunkEnd = min($m + 60, $endM);
+                $map[$r['court_id']][] = [
+                    'slot' => $slotStr,
+                    'startMin' => $m,
+                    'endMin' => $chunkEnd,
+                    'fieldType' => $attrs['fieldType'],
+                    'spaceType' => $attrs['spaceType'],
+                ];
+            }
+        } else {
+            foreach ($slots as $s) {
+                $sStr = (string) $s;
+                $sM = slot_to_minutes($sStr);
+                $map[$r['court_id']][] = [
+                    'slot' => $sStr,
+                    'startMin' => $sM,
+                    'endMin' => $sM + 60,
+                    'fieldType' => $attrs['fieldType'],
+                    'spaceType' => $attrs['spaceType'],
+                ];
+            }
         }
     }
 
@@ -278,13 +308,16 @@ function occupied_slots_details(string $date, string $excludeId = ''): array
         }
         if ($matches) {
             $duration = (int) ($rec['duration_minutes'] ?: 60);
-            $parts = explode(':', $rec['start_slot']);
-            $startM = ((int) ($parts[0] ?? 0)) * 60 + ((int) ($parts[1] ?? 0));
+            $startM = slot_to_minutes((string) $rec['start_slot']);
+            $endM = $startM + $duration;
             $attrs = extract_booking_attributes($rec['court_name'] ?? '', $rec['note'] ?? '');
-            for ($m = $startM; $m < $startM + $duration; $m += 60) {
+            for ($m = $startM; $m < $endM; $m += 60) {
                 $recSlot = sprintf('%02d:%02d', intdiv($m, 60) % 24, $m % 60);
+                $chunkEnd = min($m + 60, $endM);
                 $map[$rec['court_id']][] = [
                     'slot' => $recSlot,
+                    'startMin' => $m,
+                    'endMin' => $chunkEnd,
                     'fieldType' => $attrs['fieldType'],
                     'spaceType' => $attrs['spaceType'],
                 ];
@@ -353,6 +386,174 @@ function taken_slots(string $courtId, string $date, string $excludeId = '', stri
 
     $blk = blocked_slots_map($date, [$courtId])[$courtId . ':' . $date] ?? [];
     return array_values(array_unique(array_merge($occ, $blk)));
+}
+
+/**
+ * Kiểm tra xem khoảng thời gian [startSlot, startSlot + duration) có giao với bất kỳ đơn/lịch cố định/khóa nào không.
+ * Hỗ trợ đầy đủ 60 phút, 90 phút, 120 phút kể cả lịch bắt đầu lệch 30 phút.
+ */
+function slots_conflict(string $courtId, string $date, string $startSlot, int $duration, string $excludeId = '', string $fieldType = '', string $spaceType = ''): array
+{
+    $candStart = slot_to_minutes($startSlot);
+    $candEnd = $candStart + max(30, $duration);
+    $conflicts = [];
+
+    $details = occupied_slots_details($date, $excludeId)[$courtId] ?? [];
+    foreach ($details as $item) {
+        $matchField = empty($item['fieldType']) || empty($fieldType) || $item['fieldType'] === $fieldType;
+        $matchSpace = empty($item['spaceType']) || empty($spaceType) || $item['spaceType'] === $spaceType;
+        if (!$matchField || !$matchSpace) continue;
+
+        $iStart = isset($item['startMin']) ? (int) $item['startMin'] : slot_to_minutes((string) $item['slot']);
+        $iEnd = isset($item['endMin']) ? (int) $item['endMin'] : ($iStart + 60);
+        if ($candStart < $iEnd && $candEnd > $iStart) {
+            $conflicts[] = (string) $item['slot'];
+        }
+    }
+
+    $blk = blocked_slots_map($date, [$courtId])[$courtId . ':' . $date] ?? [];
+    foreach ($blk as $bSlot) {
+        $bStart = slot_to_minutes((string) $bSlot);
+        $bEnd = $bStart + 60;
+        if ($candStart < $bEnd && $candEnd > $bStart) {
+            $conflicts[] = (string) $bSlot;
+        }
+    }
+
+    return array_values(array_unique($conflicts));
+}
+
+/**
+ * Quét nhanh lịch bận & khóa sân trên toàn bộ chu kỳ lịch cố định (tối ưu 3 truy vấn SQL cho tối đa 12 tuần).
+ * Trả về ['occupiedDetails' => [court_id => [...]], 'blockedDetails' => [court_id => [...]]].
+ */
+function recurring_range_availability(string $startDate, string $endDate, array $weekdays): array
+{
+    auto_cancel_expired_holds();
+
+    $bookingsByDate = [];
+    $rows = q_all(
+        "SELECT id, court_id, court_name, booking_date, start_slot, duration_minutes, slots, source, status, payment_status, hold_expires_at, note
+         FROM bookings WHERE booking_date >= ? AND booking_date < ? AND status IN ('pending','confirmed')",
+        [$startDate, $endDate]
+    );
+    foreach ($rows as $r) {
+        if (is_expired_hold($r)) continue;
+        $bookingsByDate[$r['booking_date']][] = $r;
+    }
+
+    $recs = q_all(
+        "SELECT id, court_id, court_name, weekdays, start_slot, duration_minutes, start_date, end_date, note
+         FROM recurring_bookings WHERE status = 'active' AND end_date >= ? AND start_date < ?",
+        [$startDate, $endDate]
+    );
+
+    $blockedByDate = [];
+    foreach (q_all('SELECT court_id, block_date, slot FROM blocked_slots WHERE block_date >= ? AND block_date < ?', [$startDate, $endDate]) as $br) {
+        $blockedByDate[$br['block_date']][$br['court_id']][] = $br['slot'];
+    }
+
+    $recOccDetails = [];
+    $recOccSeen = [];
+    $recBlockedDetails = [];
+    $recBlkSeen = [];
+
+    $curTs = strtotime($startDate);
+    $endTs = strtotime($endDate);
+    while ($curTs < $endTs) {
+        $checkDate = date('Y-m-d', $curTs);
+        $isoDay = (int) date('N', $curTs);
+        if (in_array($isoDay, $weekdays, true)) {
+            foreach ($bookingsByDate[$checkDate] ?? [] as $r) {
+                $attrs = extract_booking_attributes($r['court_name'] ?? '', $r['note'] ?? '');
+                $slots = jd($r['slots']) ?: [];
+                $dur = (int) ($r['duration_minutes'] ?: 60);
+                $startSlot = trim((string) ($r['start_slot'] ?? ''));
+
+                $entries = [];
+                if ($startSlot !== '' && $r['source'] !== 'owner' && preg_match('/^\d{2}:\d{2}$/', $startSlot)) {
+                    $sM = slot_to_minutes($startSlot);
+                    $eM = $sM + $dur;
+                    for ($m = $sM; $m < $eM; $m += 60) {
+                        $entries[] = [
+                            'slot' => sprintf('%02d:%02d', intdiv($m, 60) % 24, $m % 60),
+                            'startMin' => $m,
+                            'endMin' => min($m + 60, $eM),
+                        ];
+                    }
+                } else {
+                    foreach ($slots as $s) {
+                        $sStr = (string) $s;
+                        $sM = slot_to_minutes($sStr);
+                        $entries[] = ['slot' => $sStr, 'startMin' => $sM, 'endMin' => $sM + 60];
+                    }
+                }
+
+                foreach ($entries as $ent) {
+                    $key = $r['court_id'] . '|' . $ent['slot'] . '|' . $ent['startMin'] . '|' . $ent['endMin'] . '|' . $attrs['fieldType'] . '|' . $attrs['spaceType'];
+                    if (!isset($recOccSeen[$key])) {
+                        $recOccSeen[$key] = true;
+                        $recOccDetails[$r['court_id']][] = [
+                            'slot' => $ent['slot'],
+                            'startMin' => $ent['startMin'],
+                            'endMin' => $ent['endMin'],
+                            'fieldType' => $attrs['fieldType'],
+                            'spaceType' => $attrs['spaceType'],
+                            'conflictDate' => $checkDate,
+                        ];
+                    }
+                }
+            }
+
+            foreach ($recs as $rec) {
+                if ($rec['start_date'] > $checkDate || $rec['end_date'] < $checkDate) continue;
+                $wds = array_map('intval', jd($rec['weekdays']) ?: []);
+                if (!in_array($isoDay, $wds, true)) continue;
+                $dur = (int) ($rec['duration_minutes'] ?: 60);
+                $sM = slot_to_minutes((string) $rec['start_slot']);
+                $eM = $sM + $dur;
+                $attrs = extract_booking_attributes($rec['court_name'] ?? '', $rec['note'] ?? '');
+                for ($m = $sM; $m < $eM; $m += 60) {
+                    $recSlot = sprintf('%02d:%02d', intdiv($m, 60) % 24, $m % 60);
+                    $chunkEnd = min($m + 60, $eM);
+                    $key = $rec['court_id'] . '|' . $recSlot . '|' . $m . '|' . $chunkEnd . '|' . $attrs['fieldType'] . '|' . $attrs['spaceType'];
+                    if (!isset($recOccSeen[$key])) {
+                        $recOccSeen[$key] = true;
+                        $recOccDetails[$rec['court_id']][] = [
+                            'slot' => $recSlot,
+                            'startMin' => $m,
+                            'endMin' => $chunkEnd,
+                            'fieldType' => $attrs['fieldType'],
+                            'spaceType' => $attrs['spaceType'],
+                            'conflictDate' => $checkDate,
+                        ];
+                    }
+                }
+            }
+
+            foreach ($blockedByDate[$checkDate] ?? [] as $cid => $blkSlots) {
+                foreach ($blkSlots as $bSlot) {
+                    $k = $cid . '|' . $bSlot;
+                    if (!isset($recBlkSeen[$k])) {
+                        $recBlkSeen[$k] = true;
+                        $bM = slot_to_minutes((string) $bSlot);
+                        $recBlockedDetails[$cid][] = [
+                            'slot' => (string) $bSlot,
+                            'startMin' => $bM,
+                            'endMin' => $bM + 60,
+                            'conflictDate' => $checkDate,
+                        ];
+                    }
+                }
+            }
+        }
+        $curTs = strtotime('+1 day', $curTs);
+    }
+
+    return [
+        'occupiedDetails' => $recOccDetails,
+        'blockedDetails' => $recBlockedDetails,
+    ];
 }
 
 // ======================= HÓA ĐƠN =======================
