@@ -2,19 +2,20 @@
  * Module: Controller luồng Đặt sân 3 bước (Mã Minh Hoan - PK04409)
  * - Quản lý state đặt sân, tải slot bận theo ngày và vẽ lưới giờ kèm giá động
  * - Validate form thông tin, kiểm tra điều kiện voucher và tính tổng tiền real-time
- * - Điều khiển luồng duyệt đơn & đồng hồ giữ chỗ 5 phút, đối soát thanh toán VietQR và render vé QR
+ * - Điều khiển luồng duyệt đơn & đồng hồ giữ chỗ 15 phút, đối soát thanh toán VietQR và render vé QR
  */
 
 import { $, $$, PAGE, APP, api, esc, url, cx, formatVnd, copyText, openModal, toast } from '../core/ui.js';
 import { ticketData, ticketQrUrl, downloadTicket, openShareSheet } from '../core/ticket.js';
 import { buildDaySlots, calcCourtPriceForRange, calcRawCourtPriceForRange, getPriceBands, getPriceBandsInRange, lowestPrice, priceBandAt, fieldPriceStep } from '../lib/courtPricing.js';
-import { DURATION_OPTIONS, calcDeposit, endTimeOf, extraServices, formatCountdown, formatTimeRange, remainingHoldSeconds, slotsInRange, timeToMinutes } from '../lib/booking.js';
+import { DURATION_OPTIONS, calcDeposit, endTimeOf, extraServices, formatCountdown, formatTimeRange, remainingHoldSeconds, slotsInRange, timeToMinutes } from '../lib/booking.js?v=20261203_04';
 import { formatLongDate, formatShortDate, getUpcomingDates, isPastSlot, isTodayIso, parseIsoDate, toIsoDate } from '../lib/format.js';
 import { describeDiscount, describeConditions, computeDiscount, checkPromotion, normalizePromoCode } from '../lib/promotions.js';
 import { rememberBookingCode } from '../lib/myBookings.js';
-import { bankAccount, buildVietQrUrl, AUTO_CONFIRM_SECONDS, HOTLINE, HOLD_MINUTES } from '../lib/payment.js';
+import { bankAccount, buildVietQrUrl, AUTO_CONFIRM_SECONDS, HOTLINE, HOLD_MINUTES } from '../lib/payment.js?v=20261203_04';
 import { formatCancelDeadline, isBeforeCancelCutoff, CANCEL_CUTOFF_HOURS } from '../lib/cancelPolicy.js';
 import { subscribeSlots } from '../core/realtime.js';
+import { broadcastNotificationPulse } from '../core/notificationCenter.js?v=20261203_04';
 
 const courts = PAGE.courts || [];
 const preset = PAGE.preset || {};
@@ -139,7 +140,7 @@ function restoreDraft() {
         return true;
       } else {
         S.step = 2;
-        S.error = 'Thời gian 15 phút chuyển cọc trước đó đã hết hạn. Vui lòng gửi lại yêu cầu đặt sân nhé.';
+        S.error = `Thời gian ${HOLD_MINUTES} phút chuyển cọc trước đó đã hết hạn. Vui lòng gửi lại yêu cầu đặt sân nhé.`;
         return true;
       }
     }
@@ -775,7 +776,7 @@ function renderSummary() {
     </div>
     <div class="mt-3 rounded-md bg-primary-50/60 p-2.5 text-[11px] leading-relaxed text-foreground-600 dark:bg-primary-950/30">
       <i class="ri-information-line mr-1 text-primary-600" aria-hidden="true"></i>
-      ${S.startSlot ? `Sau khi gửi yêu cầu, chủ sân sẽ duyệt lịch. Khi chủ sân duyệt, bạn có <b>15 phút</b> để chuyển cọc giữ chỗ. Quá 15 phút chưa cọc, sân sẽ tự động hủy.` : 'Chọn khung giờ để xem chi tiết tiền sân và tiền cọc.'}
+      ${S.startSlot ? `Sau khi gửi yêu cầu, chủ sân sẽ duyệt lịch. Khi chủ sân duyệt, bạn có <b>${HOLD_MINUTES} phút</b> để chuyển cọc giữ chỗ. Quá ${HOLD_MINUTES} phút chưa cọc, sân sẽ tự động hủy.` : 'Chọn khung giờ để xem chi tiết tiền sân và tiền cọc.'}
     </div>
   </div>`;
 }
@@ -941,12 +942,12 @@ function renderCourtAttributes() {
           </div>
           <div class="flex flex-wrap gap-2">
             ${types.map((t, idx) => {
-              const on = curType === t;
-              const extraLabel = idx > 0 ? ` (+${formatVnd(step)}/h)` : '';
-              return `<button type="button" data-opt-field-type="${esc(t)}" class="cursor-pointer rounded-md px-2.5 py-1.5 text-xs font-semibold transition-all ${on ? 'bg-primary-600 text-white shadow-sm' : 'bg-background-100 text-foreground-700 hover:bg-background-200 border border-background-200'}">
+    const on = curType === t;
+    const extraLabel = idx > 0 ? ` (+${formatVnd(step)}/h)` : '';
+    return `<button type="button" data-opt-field-type="${esc(t)}" class="cursor-pointer rounded-md px-2.5 py-1.5 text-xs font-semibold transition-all ${on ? 'bg-primary-600 text-white shadow-sm' : 'bg-background-100 text-foreground-700 hover:bg-background-200 border border-background-200'}">
                 ${esc(t)}${extraLabel}
               </button>`;
-            }).join('')}
+  }).join('')}
           </div>
         </div>
 
@@ -1038,11 +1039,11 @@ function renderCourtAttributes() {
             </label>
             <div class="flex flex-wrap gap-2">
               ${[1, 2, 3, 4, 5, 6, 7].map((d) => {
-                const on = S.recurringWeekdays.includes(d);
-                return `<button type="button" data-rec-toggle-day="${d}" class="cursor-pointer rounded-md px-3 py-1.5 text-xs font-bold transition-all ${on ? 'bg-primary-600 text-white shadow-sm' : 'bg-background-100 text-foreground-700 hover:bg-background-200 border border-background-200'}">
+    const on = S.recurringWeekdays.includes(d);
+    return `<button type="button" data-rec-toggle-day="${d}" class="cursor-pointer rounded-md px-3 py-1.5 text-xs font-bold transition-all ${on ? 'bg-primary-600 text-white shadow-sm' : 'bg-background-100 text-foreground-700 hover:bg-background-200 border border-background-200'}">
                   ${on ? '<i class="ri-check-line mr-1"></i>' : ''}${WEEKDAY_NAMES[d]}
                 </button>`;
-              }).join('')}
+  }).join('')}
             </div>
           </div>
 
@@ -1053,15 +1054,15 @@ function renderCourtAttributes() {
             </label>
             <div class="flex flex-wrap gap-2">
               ${[
-                [4, '1 tháng (4 tuần)'],
-                [8, '2 tháng (8 tuần)'],
-                [12, '3 tháng (12 tuần)'],
-              ].map(([w, lbl]) => {
-                const on = S.recurringWeeks === w;
-                return `<button type="button" data-rec-weeks="${w}" class="cursor-pointer rounded-md px-3 py-1.5 text-xs font-semibold transition-all ${on ? 'bg-primary-600 text-white shadow-sm' : 'bg-background-100 text-foreground-700 hover:bg-background-200 border border-background-200'}">
+        [4, '1 tháng (4 tuần)'],
+        [8, '2 tháng (8 tuần)'],
+        [12, '3 tháng (12 tuần)'],
+      ].map(([w, lbl]) => {
+        const on = S.recurringWeeks === w;
+        return `<button type="button" data-rec-weeks="${w}" class="cursor-pointer rounded-md px-3 py-1.5 text-xs font-semibold transition-all ${on ? 'bg-primary-600 text-white shadow-sm' : 'bg-background-100 text-foreground-700 hover:bg-background-200 border border-background-200'}">
                   ${lbl}
                 </button>`;
-              }).join('')}
+      }).join('')}
             </div>
           </div>
 
@@ -1173,15 +1174,15 @@ function renderDates() {
 
   const displayDates = isBeyondQuick
     ? Array.from({ length: 14 }, (_, i) => {
-        const base = new Date(`${S.date}T00:00:00`);
-        base.setDate(base.getDate() + i);
-        const y = base.getFullYear();
-        const m = String(base.getMonth() + 1).padStart(2, '0');
-        const d = String(base.getDate()).padStart(2, '0');
-        const iso = `${y}-${m}-${d}`;
-        const wd = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'][base.getDay()];
-        return { iso, weekday: wd, day: d, month: m };
-      })
+      const base = new Date(`${S.date}T00:00:00`);
+      base.setDate(base.getDate() + i);
+      const y = base.getFullYear();
+      const m = String(base.getMonth() + 1).padStart(2, '0');
+      const d = String(base.getDate()).padStart(2, '0');
+      const iso = `${y}-${m}-${d}`;
+      const wd = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'][base.getDay()];
+      return { iso, weekday: wd, day: d, month: m };
+    })
     : quickDates;
 
   $('#dates').innerHTML = displayDates
@@ -1232,8 +1233,8 @@ function renderSlots() {
         <div class="flex flex-wrap items-center gap-2">
           <i class="ri-price-tag-3-line text-primary-600" aria-hidden="true"></i>
           ${getPriceBands(c)
-            .map((b) => `<span class="whitespace-nowrap">${esc(b.shortLabel)} (${b.start}-${b.end}): <span class="font-semibold ${b.peak ? 'text-accent-700' : 'text-foreground-900'}">${formatVnd(b.price)}/giờ</span></span>`)
-            .join('')}
+        .map((b) => `<span class="whitespace-nowrap">${esc(b.shortLabel)} (${b.start}-${b.end}): <span class="font-semibold ${b.peak ? 'text-accent-700' : 'text-foreground-900'}">${formatVnd(b.price)}/giờ</span></span>`)
+        .join('')}
         </div>
         ${mods.length ? `<div class="flex flex-wrap items-center gap-1.5 text-[11px] text-primary-700 font-medium"><i class="ri-information-line" aria-hidden="true"></i><span>Giá trên từng ô đã tính theo: <b>${mods.map(esc).join(' · ')}</b></span></div>` : ''}
       </div>
@@ -2027,7 +2028,7 @@ function startWaitingApprovalPoll() {
           toast('Đơn đặt sân đã bị hủy: ' + (latest.rejectReason || latest.cancelReason || 'Chủ sân đã từ chối yêu cầu.'), 'error');
           renderStep3();
         } else if (latest.paymentStatus === 'unpaid') {
-          // Chủ sân đã duyệt, mở cổng nhận cọc và đếm ngược 5 phút
+          // Chủ sân đã duyệt, mở cổng nhận cọc và đếm ngược 15 phút
           toast('🎉 Chủ sân đã duyệt đơn đặt sân! Mời bạn chuyển cọc giữ chỗ.', 'success');
           renderStep3();
           startHoldTimer();
@@ -2048,7 +2049,7 @@ function renderStep3() {
     return showTicket(b);
   }
 
-  // Đơn bị hủy (quá 5 phút chưa cọc hoặc chủ sân từ chối)
+  // Đơn bị hủy (quá 15 phút chưa cọc hoặc chủ sân từ chối)
   if (b.status === 'cancelled') {
     clearInterval(holdTimer);
     clearInterval(waitingApprovalPoll);
@@ -2059,7 +2060,7 @@ function renderStep3() {
         </div>
         <h2 class="mt-4 font-heading text-xl font-extrabold text-foreground-950">${b.approvedAt ? 'Thanh toán thất bại — Đơn đã bị hủy' : 'Đơn đặt sân đã bị hủy'}</h2>
         <p class="mt-2 max-w-md mx-auto text-sm leading-relaxed text-foreground-600">
-          ${esc(b.cancelReason || b.rejectReason || 'Đã hết thời gian 15 phút chuyển cọc hoặc chủ sân đã từ chối yêu cầu.')}
+          ${esc(b.cancelReason || b.rejectReason || `Đã hết thời gian ${HOLD_MINUTES} phút chuyển cọc hoặc chủ sân đã từ chối yêu cầu.`)}
         </p>
         <div class="mt-6 flex flex-col gap-2.5 sm:flex-row sm:justify-center">
           <button type="button" data-rebook class="inline-flex cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-md bg-primary-500 px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-primary-600"><i class="ri-refresh-line" aria-hidden="true"></i>Chọn khung giờ khác</button>
@@ -2080,7 +2081,7 @@ function renderStep3() {
         </div>
         <h2 class="mt-4 font-heading text-xl font-extrabold text-foreground-950">Yêu cầu đặt sân đã gửi — Đang chờ chủ sân duyệt</h2>
         <p class="mt-2 max-w-md mx-auto text-sm leading-relaxed text-foreground-600">
-          Chủ sân đang kiểm tra và duyệt lịch đặt sân. Ngay khi chủ sân duyệt, hệ thống sẽ mở mã VietQR để bạn chuyển cọc trong vòng <b>15 phút</b>.
+          Chủ sân đang kiểm tra và duyệt lịch đặt sân. Ngay khi chủ sân duyệt, hệ thống sẽ mở mã VietQR để bạn chuyển cọc trong vòng <b>${HOLD_MINUTES} phút</b>.
         </p>
 
         <div class="mt-5 rounded-lg border border-accent-200 bg-accent-50/70 p-3.5 text-xs text-accent-900 max-w-md mx-auto flex items-center justify-center gap-2">
@@ -2106,7 +2107,7 @@ function renderStep3() {
     return;
   }
 
-  // GIAI ĐOẠN 3B: Chủ sân đã duyệt -> Mở cổng cọc VietQR (đếm ngược 5 phút)
+  // GIAI ĐOẠN 3B: Chủ sân đã duyệt -> Mở cổng cọc VietQR (đếm ngược 15 phút)
   clearInterval(waitingApprovalPoll);
   const isFull = S.depositMode === 'full' || b.paymentMethod === 'vietqr-full';
   const payAmount = isFull ? b.totalPrice : calcDeposit(b.totalPrice);
@@ -2122,7 +2123,7 @@ function renderStep3() {
         <h2 class="flex items-center gap-2 font-heading text-lg font-bold text-foreground-950">
           <i class="ri-checkbox-circle-fill text-primary-600 text-xl" aria-hidden="true"></i>Chủ sân đã duyệt — Chuyển khoản cọc
         </h2>
-        <p class="mt-1 text-sm text-foreground-600">Vui lòng chuyển cọc trong vòng <b>15 phút</b> để hoàn tất giữ sân. Quá 15 phút chưa cọc, hệ thống sẽ tự động hủy sân.</p>
+        <p class="mt-1 text-sm text-foreground-600">Vui lòng chuyển cọc trong vòng <b>${HOLD_MINUTES} phút</b> để hoàn tất giữ sân. Quá ${HOLD_MINUTES} phút chưa cọc, hệ thống sẽ tự động hủy sân.</p>
       </div>
       <span data-countdown class="flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-bold ${expired ? 'bg-accent-100 text-accent-900 border border-accent-300' : 'bg-accent-50 text-accent-900 border border-accent-300 animate-pulse'}">
         <i class="ri-time-line" aria-hidden="true"></i>${expired ? 'Đã hết giờ chuyển cọc' : `Thời gian cọc còn lại: ${formatCountdown(secondsLeft)}`}
@@ -2133,7 +2134,7 @@ function renderStep3() {
       <div class="mt-4 flex items-start gap-2.5 rounded-md border border-accent-300 bg-accent-50 p-4 text-xs leading-relaxed text-accent-950">
         <i class="ri-error-warning-line mt-0.5 text-base text-accent-700" aria-hidden="true"></i>
         <div>
-          <p class="font-bold text-accent-900">Đã hết thời gian 15 phút chuyển cọc</p>
+          <p class="font-bold text-accent-900">Đã hết thời gian ${HOLD_MINUTES} phút chuyển cọc</p>
           <p class="mt-0.5 text-accent-800">Đơn đặt sân đã tự động bị hủy để nhả khung giờ cho khách khác. Bạn vui lòng chọn lại khung giờ nhé.</p>
         </div>
       </div>
@@ -2268,6 +2269,7 @@ function startSepayRealtimeCheck(bookingId) {
         clearInterval(holdTimer);
         S.booking = res.booking;
         saveDraft();
+        broadcastNotificationPulse('booking_cancelled');
         toast('Đơn đặt sân đã bị hủy: ' + (res.booking.rejectReason || res.booking.cancelReason || 'Vui lòng kiểm tra lại.'), 'error');
         renderStep3();
         return;
@@ -2276,6 +2278,7 @@ function startSepayRealtimeCheck(bookingId) {
         clearInterval(sepayPollingInterval);
         clearInterval(holdTimer);
         S.booking = res.booking;
+        broadcastNotificationPulse('booking_paid');
         toast('Đã nhận tiền chuyển khoản SePay thành công! Đang kích hoạt vé QR...');
         showTicket(res.booking);
       }
@@ -2435,6 +2438,7 @@ async function confirmDeposit() {
         clearInterval(holdTimer);
         S.busy = false;
         toast('⚡ [Chế độ Test] Đã kích hoạt vé điện tử thành công!');
+        broadcastNotificationPulse('booking_paid');
         return showTicket(resTest.booking);
       }
     }
@@ -2445,6 +2449,7 @@ async function confirmDeposit() {
       clearInterval(sepayPollingInterval);
       clearInterval(holdTimer);
       S.busy = false;
+      broadcastNotificationPulse('booking_paid');
       toast('Đã ghi nhận tiền chuyển khoản qua MBBank thành công!');
       return showTicket(check1.booking);
     }
@@ -2700,6 +2705,7 @@ async function goNext() {
       depositMode: S.depositMode,
     });
     rememberBookingCode(S.booking.code);
+    broadcastNotificationPulse('booking_created');
     S.step = 3;
     S.busy = false;
     renderAll();
@@ -2718,7 +2724,7 @@ async function goNext() {
 function goBack() {
   S.error = '';
   if (S.step === 3 && S.booking) {
-    api('booking', 'cancel_hold', { id: S.booking.id }).catch(() => { });
+    api('booking', 'cancel_hold', { id: S.booking.id }).then(() => broadcastNotificationPulse('booking_cancelled')).catch(() => { });
     S.booking = null;
     clearInterval(holdTimer);
   }
@@ -2975,7 +2981,7 @@ app.addEventListener('click', async (event) => {
     return;
   }
   if (el('[data-cancel-hold]')) {
-    if (S.booking) await api('booking', 'cancel_hold', { id: S.booking.id }).catch(() => { });
+    if (S.booking) await api('booking', 'cancel_hold', { id: S.booking.id }).then(() => broadcastNotificationPulse('booking_cancelled')).catch(() => { });
     S.booking = null;
     S.error = '';
     S.step = 2;
