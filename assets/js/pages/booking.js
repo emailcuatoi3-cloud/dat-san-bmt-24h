@@ -942,12 +942,12 @@ function renderCourtAttributes() {
           </div>
           <div class="flex flex-wrap gap-2">
             ${types.map((t, idx) => {
-              const on = curType === t;
-              const extraLabel = idx > 0 ? ` (+${formatVnd(step)}/h)` : '';
-              return `<button type="button" data-opt-field-type="${esc(t)}" class="cursor-pointer rounded-md px-2.5 py-1.5 text-xs font-semibold transition-all ${on ? 'bg-primary-600 text-white shadow-sm' : 'bg-background-100 text-foreground-700 hover:bg-background-200 border border-background-200'}">
+    const on = curType === t;
+    const extraLabel = idx > 0 ? ` (+${formatVnd(step)}/h)` : '';
+    return `<button type="button" data-opt-field-type="${esc(t)}" class="cursor-pointer rounded-md px-2.5 py-1.5 text-xs font-semibold transition-all ${on ? 'bg-primary-600 text-white shadow-sm' : 'bg-background-100 text-foreground-700 hover:bg-background-200 border border-background-200'}">
                 ${esc(t)}${extraLabel}
               </button>`;
-            }).join('')}
+  }).join('')}
           </div>
         </div>
 
@@ -1039,11 +1039,11 @@ function renderCourtAttributes() {
             </label>
             <div class="flex flex-wrap gap-2">
               ${[1, 2, 3, 4, 5, 6, 7].map((d) => {
-                const on = S.recurringWeekdays.includes(d);
-                return `<button type="button" data-rec-toggle-day="${d}" class="cursor-pointer rounded-md px-3 py-1.5 text-xs font-bold transition-all ${on ? 'bg-primary-600 text-white shadow-sm' : 'bg-background-100 text-foreground-700 hover:bg-background-200 border border-background-200'}">
+    const on = S.recurringWeekdays.includes(d);
+    return `<button type="button" data-rec-toggle-day="${d}" class="cursor-pointer rounded-md px-3 py-1.5 text-xs font-bold transition-all ${on ? 'bg-primary-600 text-white shadow-sm' : 'bg-background-100 text-foreground-700 hover:bg-background-200 border border-background-200'}">
                   ${on ? '<i class="ri-check-line mr-1"></i>' : ''}${WEEKDAY_NAMES[d]}
                 </button>`;
-              }).join('')}
+  }).join('')}
             </div>
           </div>
 
@@ -1054,15 +1054,15 @@ function renderCourtAttributes() {
             </label>
             <div class="flex flex-wrap gap-2">
               ${[
-                [4, '1 tháng (4 tuần)'],
-                [8, '2 tháng (8 tuần)'],
-                [12, '3 tháng (12 tuần)'],
-              ].map(([w, lbl]) => {
-                const on = S.recurringWeeks === w;
-                return `<button type="button" data-rec-weeks="${w}" class="cursor-pointer rounded-md px-3 py-1.5 text-xs font-semibold transition-all ${on ? 'bg-primary-600 text-white shadow-sm' : 'bg-background-100 text-foreground-700 hover:bg-background-200 border border-background-200'}">
+        [4, '1 tháng (4 tuần)'],
+        [8, '2 tháng (8 tuần)'],
+        [12, '3 tháng (12 tuần)'],
+      ].map(([w, lbl]) => {
+        const on = S.recurringWeeks === w;
+        return `<button type="button" data-rec-weeks="${w}" class="cursor-pointer rounded-md px-3 py-1.5 text-xs font-semibold transition-all ${on ? 'bg-primary-600 text-white shadow-sm' : 'bg-background-100 text-foreground-700 hover:bg-background-200 border border-background-200'}">
                   ${lbl}
                 </button>`;
-              }).join('')}
+      }).join('')}
             </div>
           </div>
 
@@ -1174,15 +1174,15 @@ function renderDates() {
 
   const displayDates = isBeyondQuick
     ? Array.from({ length: 14 }, (_, i) => {
-        const base = new Date(`${S.date}T00:00:00`);
-        base.setDate(base.getDate() + i);
-        const y = base.getFullYear();
-        const m = String(base.getMonth() + 1).padStart(2, '0');
-        const d = String(base.getDate()).padStart(2, '0');
-        const iso = `${y}-${m}-${d}`;
-        const wd = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'][base.getDay()];
-        return { iso, weekday: wd, day: d, month: m };
-      })
+      const base = new Date(`${S.date}T00:00:00`);
+      base.setDate(base.getDate() + i);
+      const y = base.getFullYear();
+      const m = String(base.getMonth() + 1).padStart(2, '0');
+      const d = String(base.getDate()).padStart(2, '0');
+      const iso = `${y}-${m}-${d}`;
+      const wd = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'][base.getDay()];
+      return { iso, weekday: wd, day: d, month: m };
+    })
     : quickDates;
 
   $('#dates').innerHTML = displayDates
@@ -1233,8 +1233,8 @@ function renderSlots() {
         <div class="flex flex-wrap items-center gap-2">
           <i class="ri-price-tag-3-line text-primary-600" aria-hidden="true"></i>
           ${getPriceBands(c)
-            .map((b) => `<span class="whitespace-nowrap">${esc(b.shortLabel)} (${b.start}-${b.end}): <span class="font-semibold ${b.peak ? 'text-accent-700' : 'text-foreground-900'}">${formatVnd(b.price)}/giờ</span></span>`)
-            .join('')}
+        .map((b) => `<span class="whitespace-nowrap">${esc(b.shortLabel)} (${b.start}-${b.end}): <span class="font-semibold ${b.peak ? 'text-accent-700' : 'text-foreground-900'}">${formatVnd(b.price)}/giờ</span></span>`)
+        .join('')}
         </div>
         ${mods.length ? `<div class="flex flex-wrap items-center gap-1.5 text-[11px] text-primary-700 font-medium"><i class="ri-information-line" aria-hidden="true"></i><span>Giá trên từng ô đã tính theo: <b>${mods.map(esc).join(' · ')}</b></span></div>` : ''}
       </div>
