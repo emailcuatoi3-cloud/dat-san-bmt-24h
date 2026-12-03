@@ -620,21 +620,27 @@ function renderSteps() {
 }
 
 function renderError() {
-  $('#step-error').innerHTML =
-    S.error && S.step !== 3
-      ? `<div class="mb-5 flex items-start gap-2.5 rounded-md border border-accent-200 bg-accent-50 px-3.5 py-3"><i class="ri-error-warning-line mt-0.5 text-accent-700" aria-hidden="true"></i><p class="text-sm text-accent-900">${esc(S.error)}</p></div>`
-      : '';
+  const topErr = $('#step-error');
+  if (topErr) topErr.innerHTML = '';
+  const navErr = $('#nav-error');
+  if (navErr) {
+    navErr.innerHTML =
+      S.error && S.step !== 3
+        ? `<div class="mt-4 flex items-start gap-2.5 rounded-md border border-accent-200 bg-accent-50 px-3.5 py-2.5"><i class="ri-error-warning-line mt-0.5 text-accent-700" aria-hidden="true"></i><p class="text-sm font-medium text-accent-900">${esc(S.error)}</p></div>`
+        : '';
+  }
 }
 
 function renderNav() {
   if (S.step === 3) return ($('#step-nav').innerHTML = '');
-  $('#step-nav').innerHTML = `<div class="mt-6 flex flex-col-reverse gap-2.5 border-t border-background-200 pt-5 sm:flex-row sm:items-center sm:justify-between">
+  $('#step-nav').innerHTML = `<div id="nav-error"></div><div class="mt-4 flex flex-col-reverse gap-2.5 border-t border-background-200 pt-5 sm:flex-row sm:items-center sm:justify-between">
     ${S.step > 1
       ? `<button type="button" data-back-step class="inline-flex cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-md border border-background-300 px-4 py-2.5 text-sm font-semibold text-foreground-800 transition-colors hover:border-primary-400 hover:text-primary-700"><i class="ri-arrow-left-line" aria-hidden="true"></i>Quay lại</button>`
       : `<a href="${url('/tim-san')}" class="inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-md border border-background-300 px-4 py-2.5 text-sm font-semibold text-foreground-800 transition-colors hover:border-primary-400 hover:text-primary-700"><i class="ri-arrow-left-line" aria-hidden="true"></i>Xem danh sách sân</a>`
     }
     <button type="button" data-next ${S.busy ? 'disabled' : ''} class="inline-flex cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-md bg-accent-500 px-5 py-3 text-sm font-bold text-background-950 transition-colors hover:bg-accent-600 disabled:cursor-not-allowed disabled:opacity-60">
       ${S.busy ? '<i class="ri-loader-4-line animate-spin text-base" aria-hidden="true"></i>' : ''}${S.step === 2 ? 'Gửi yêu cầu đặt sân' : 'Tiếp tục'}<i class="ri-arrow-right-line" aria-hidden="true"></i></button></div>`;
+  renderError();
 }
 
 function renderSummary() {
@@ -808,11 +814,15 @@ function renderStep1() {
       <div class="mb-3 flex flex-wrap items-center justify-between gap-3">
         <div>
           <p class="text-sm font-semibold text-foreground-900">Ngày chơi</p>
-          <p class="mt-0.5 text-xs text-foreground-500">Chọn nhanh 14 ngày gần nhất hoặc mở danh sách bên cạnh để đặt tháng sau.</p>
+          <p class="mt-0.5 text-xs text-foreground-500">Chọn nhanh 14 ngày gần nhất hoặc mở lịch tháng bên cạnh để đặt tháng sau.</p>
         </div>
-        <div class="relative">
-          <i class="ri-calendar-event-line pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-sm text-primary-600" aria-hidden="true"></i>
-          <select id="date-select" aria-label="Chọn ngày chơi theo lịch" class="cursor-pointer rounded-md border border-background-300 bg-white py-2 pl-8 pr-3 text-xs font-semibold text-foreground-900 focus:border-primary-400 focus:outline-none"></select>
+        <div id="date-cal-wrap" class="relative">
+          <button type="button" id="date-cal-btn" aria-haspopup="dialog" aria-expanded="false" class="inline-flex cursor-pointer items-center gap-2 rounded-md border border-background-300 bg-white px-3 py-2 text-xs font-semibold text-foreground-900 transition-colors hover:border-primary-400 focus:border-primary-400 focus:outline-none">
+            <i class="ri-calendar-event-line text-sm text-primary-600" aria-hidden="true"></i>
+            <span id="date-cal-label"></span>
+            <i class="ri-arrow-down-s-line text-sm text-foreground-500" aria-hidden="true"></i>
+          </button>
+          <div id="date-cal-popover" class="hidden absolute right-0 top-full z-50 mt-2 rounded-xl border border-background-300 bg-background-100 p-3.5 shadow-xl" style="width:304px;max-width:calc(100vw - 2rem)"></div>
         </div>
       </div>
       <div class="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-7" id="dates"></div>
@@ -1086,31 +1096,96 @@ function renderCourtAttributes() {
   `;
 }
 
-function renderDates() {
-  const sel = $('#date-select');
-  if (sel) {
-    const groups = new Map();
-    dateOptions.forEach((o) => {
-      const yr = o.iso.slice(0, 4);
-      const grpKey = `Tháng ${o.month}/${yr}`;
-      if (!groups.has(grpKey)) groups.set(grpKey, []);
-      groups.get(grpKey).push(o);
-    });
-    const inOptions = dateOptions.some((o) => o.iso === S.date);
-    let optHtml = '';
-    if (!inOptions && S.date) {
-      optHtml += `<option value="${esc(S.date)}" selected>${esc(formatLongDate(S.date))}</option>`;
-    }
-    groups.forEach((items, label) => {
-      optHtml += `<optgroup label="${esc(label)}">${items
-        .map((o) => `<option value="${o.iso}" ${o.iso === S.date ? 'selected' : ''}>${esc(o.label)}/${o.iso.slice(0, 4)}</option>`)
-        .join('')}</optgroup>`;
-    });
-    sel.innerHTML = optHtml;
-    sel.value = S.date;
+let calViewYm = '';
+
+function shiftYm(ym, delta) {
+  const [y, m] = ym.split('-').map(Number);
+  const d = new Date(y, m - 1 + delta, 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function renderCalendarPopover() {
+  const pop = $('#date-cal-popover');
+  if (!pop) return;
+  const minYm = todayIso.slice(0, 7);
+  const maxYm = shiftYm(minYm, 11);
+  if (!calViewYm || calViewYm < minYm || calViewYm > maxYm) {
+    calViewYm = (S.date || todayIso).slice(0, 7);
+    if (calViewYm < minYm) calViewYm = minYm;
+    if (calViewYm > maxYm) calViewYm = maxYm;
+  }
+  const [yr, mo] = calViewYm.split('-').map(Number);
+  const firstDate = new Date(yr, mo - 1, 1);
+  const leadBlanks = (firstDate.getDay() + 6) % 7;
+  const daysInMonth = new Date(yr, mo, 0).getDate();
+  const canPrev = calViewYm > minYm;
+  const canNext = calViewYm < maxYm;
+
+  const cells = [];
+  for (let i = 0; i < leadBlanks; i++) cells.push('<span></span>');
+  for (let d = 1; d <= daysInMonth; d++) {
+    const iso = `${calViewYm}-${String(d).padStart(2, '0')}`;
+    const disabled = iso < todayIso;
+    const isSel = iso === S.date;
+    const isToday = iso === todayIso;
+    const cls = disabled
+      ? 'cursor-not-allowed text-foreground-300 opacity-50'
+      : isSel
+        ? 'cursor-pointer bg-primary-500 text-white font-bold shadow-sm'
+        : isToday
+          ? 'cursor-pointer border border-primary-500 text-primary-700 font-bold hover:bg-primary-50'
+          : 'cursor-pointer text-foreground-900 hover:bg-primary-50 hover:text-primary-700';
+    cells.push(`<button type="button" ${disabled ? 'disabled' : `data-cal-pick="${iso}"`} class="flex h-8 w-full items-center justify-center rounded-md text-xs transition-colors ${cls}">${d}</button>`);
   }
 
-  $('#dates').innerHTML = quickDates
+  const nextMonthYm = shiftYm(minYm, 1);
+  const nextMonthFirst = `${nextMonthYm}-01`;
+
+  pop.innerHTML = `
+    <div class="mb-2.5 flex items-center justify-between gap-2">
+      <button type="button" data-cal-prev ${canPrev ? '' : 'disabled'} class="flex h-7 w-7 items-center justify-center rounded-md border border-background-200 text-foreground-700 transition-colors ${canPrev ? 'cursor-pointer hover:border-primary-400 hover:text-primary-700' : 'cursor-not-allowed opacity-35'}" aria-label="Tháng trước">
+        <i class="ri-arrow-left-s-line text-base" aria-hidden="true"></i>
+      </button>
+      <p class="font-heading text-xs font-bold text-foreground-950">Tháng ${String(mo).padStart(2, '0')} / ${yr}</p>
+      <button type="button" data-cal-next ${canNext ? '' : 'disabled'} class="flex h-7 w-7 items-center justify-center rounded-md border border-background-200 text-foreground-700 transition-colors ${canNext ? 'cursor-pointer hover:border-primary-400 hover:text-primary-700' : 'cursor-not-allowed opacity-35'}" aria-label="Tháng sau">
+        <i class="ri-arrow-right-s-line text-base" aria-hidden="true"></i>
+      </button>
+    </div>
+    <div class="mb-1 text-center text-[11px] font-semibold text-foreground-500" style="display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px">
+      <span>T2</span><span>T3</span><span>T4</span><span>T5</span><span>T6</span><span>T7</span><span class="text-accent-600">CN</span>
+    </div>
+    <div class="text-center" style="display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px">${cells.join('')}</div>
+    <div class="mt-2.5 flex items-center justify-between gap-2 border-t border-background-200 pt-2 text-[11px]">
+      <button type="button" data-cal-pick="${todayIso}" class="cursor-pointer font-semibold text-primary-700 hover:underline">Hôm nay</button>
+    </div>`;
+}
+
+function renderDates() {
+  const isBeyondQuick = !quickDates.some((o) => o.iso === S.date);
+  const calBtn = $('#date-cal-btn');
+  const calLabel = $('#date-cal-label');
+  if (calLabel) {
+    calLabel.textContent = formatLongDate(S.date);
+  }
+  if (calBtn) {
+    calBtn.className = `inline-flex cursor-pointer items-center gap-2 rounded-md border px-3 py-2 text-xs font-semibold transition-colors focus:outline-none ${isBeyondQuick ? 'border-primary-500 bg-primary-50 text-primary-800' : 'border-background-300 bg-white text-foreground-900 hover:border-primary-400'}`;
+  }
+  renderCalendarPopover();
+
+  const displayDates = isBeyondQuick
+    ? Array.from({ length: 14 }, (_, i) => {
+        const base = new Date(`${S.date}T00:00:00`);
+        base.setDate(base.getDate() + i);
+        const y = base.getFullYear();
+        const m = String(base.getMonth() + 1).padStart(2, '0');
+        const d = String(base.getDate()).padStart(2, '0');
+        const iso = `${y}-${m}-${d}`;
+        const wd = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'][base.getDay()];
+        return { iso, weekday: wd, day: d, month: m };
+      })
+    : quickDates;
+
+  $('#dates').innerHTML = displayDates
     .map((o) => {
       const on = o.iso === S.date;
       return `<button type="button" data-date="${o.iso}" class="cursor-pointer rounded-md border px-2 py-2.5 text-center transition-colors ${on ? 'border-primary-500 bg-primary-500 text-white' : 'border-background-300 bg-white text-foreground-700 hover:border-primary-300'}">
@@ -1398,8 +1473,15 @@ function openVariantModal(serviceId) {
     const v = s.variants.find((v0) => v0.id === vid);
     const maxStock = v && v.stock > 0 ? Number(v.stock) : 999;
     let val = parseInt(inp.value, 10);
-    if (isNaN(val) || val < 0) val = 0;
-    if (val > maxStock) val = maxStock;
+    if (isNaN(val)) {
+      val = 0;
+    } else if (val < 0) {
+      val = 0;
+      toast('Số lượng không được âm, đã tự động đặt về 0.', 'error');
+    } else if (val > maxStock) {
+      val = maxStock;
+      toast(`Số lượng tối đa còn ${maxStock} ${s.unit || 'món'} trong kho.`, 'info');
+    }
     tempQty[vid] = val;
     renderModalContent();
   });
@@ -2206,7 +2288,7 @@ function startSepayRealtimeCheck(bookingId) {
 
 function startHoldTimer() {
   clearInterval(holdTimer);
-  holdTimer = setInterval(() => {
+  holdTimer = setInterval(async () => {
     if (S.step !== 3 || !S.booking) return clearInterval(holdTimer);
     const left = remainingHoldSeconds(S.booking.holdExpiresAt);
     const badge = $('[data-countdown]');
@@ -2214,6 +2296,16 @@ function startHoldTimer() {
     if (left <= 0) {
       clearInterval(holdTimer);
       clearInterval(sepayPollingInterval);
+      try {
+        const latest = await api('booking', 'get', { code: S.booking.code }, 'GET');
+        if (latest) S.booking = latest;
+      } catch { }
+      if (S.booking && S.booking.paymentStatus === 'unpaid' && S.booking.status !== 'cancelled') {
+        S.booking.status = 'cancelled';
+        S.booking.cancelReason = S.booking.cancelReason || 'Hết thời gian giữ chỗ (15 phút) do chưa thanh toán tiền cọc.';
+      }
+      saveDraft();
+      toast('Đơn đặt sân đã tự động hủy do hết thời gian chuyển cọc.', 'error');
       renderStep3();
     }
   }, 1000);
@@ -2765,8 +2857,57 @@ app.addEventListener('click', async (event) => {
     S.filters = { keyword: '', sport: 'all', area: '', priceId: 'all', sort: 'popular' };
     return renderStep1();
   }
+  if (el('#date-cal-btn')) {
+    event.stopPropagation();
+    const pop = $('#date-cal-popover');
+    const btn = $('#date-cal-btn');
+    if (pop && btn) {
+      const opening = pop.classList.contains('hidden');
+      if (opening) {
+        calViewYm = (S.date || todayIso).slice(0, 7);
+        renderCalendarPopover();
+      }
+      pop.classList.toggle('hidden', !opening);
+      btn.setAttribute('aria-expanded', opening ? 'true' : 'false');
+    }
+    return;
+  }
+  if (el('[data-cal-prev]')) {
+    event.stopPropagation();
+    calViewYm = shiftYm(calViewYm || todayIso.slice(0, 7), -1);
+    return renderCalendarPopover();
+  }
+  if (el('[data-cal-next]')) {
+    event.stopPropagation();
+    calViewYm = shiftYm(calViewYm || todayIso.slice(0, 7), 1);
+    return renderCalendarPopover();
+  }
+  if (el('[data-cal-jump]')) {
+    event.stopPropagation();
+    calViewYm = el('[data-cal-jump]').dataset.calJump;
+    return renderCalendarPopover();
+  }
+  if (el('[data-cal-pick]')) {
+    const val = el('[data-cal-pick]').dataset.calPick;
+    const pop = $('#date-cal-popover');
+    const btn = $('#date-cal-btn');
+    if (pop) pop.classList.add('hidden');
+    if (btn) btn.setAttribute('aria-expanded', 'false');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(val) || val < todayIso) return;
+    S.date = val;
+    calViewYm = val.slice(0, 7);
+    S.startSlot = '';
+    S.error = '';
+    saveDraft();
+    renderError();
+    renderDates();
+    renderCourtAttributes();
+    renderSummary();
+    return loadAvailability();
+  }
   if (el('[data-date]')) {
     S.date = el('[data-date]').dataset.date;
+    calViewYm = S.date.slice(0, 7);
     S.startSlot = '';
     S.error = '';
     saveDraft();
@@ -2956,24 +3097,6 @@ app.addEventListener('input', (event) => {
 
 app.addEventListener('change', (event) => {
   const t = event.target;
-  if (t.id === 'date-select') {
-    const val = (t.value || '').trim();
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(val) || val < todayIso) {
-      toast('Vui lòng chọn ngày từ hôm nay trở đi.', 'error');
-      renderDates();
-      return;
-    }
-    S.date = val;
-    S.startSlot = '';
-    S.error = '';
-    saveDraft();
-    renderError();
-    renderDates();
-    renderCourtAttributes();
-    renderSummary();
-    loadAvailability();
-    return;
-  }
   if (t.id === 'f-area') S.filters.area = t.value;
   if (t.id === 'f-price') S.filters.priceId = t.value;
   if (t.id === 'f-sort') S.filters.sort = t.value;
@@ -3043,8 +3166,15 @@ app.addEventListener('change', (event) => {
     if (idx !== -1 && s) {
       const maxStock = s.stock > 0 ? Number(s.stock) : 999;
       let next = parseInt(t.value, 10);
-      if (isNaN(next) || next < 1) next = 1;
-      if (next > maxStock) next = maxStock;
+      if (isNaN(next)) {
+        next = 1;
+      } else if (next < 1) {
+        toast('Số lượng không được âm hoặc nhỏ hơn 1, đã đặt về 1.', 'error');
+        next = 1;
+      } else if (next > maxStock) {
+        toast(`Số lượng tối đa còn ${maxStock} ${s.unit || 'món'} trong kho.`, 'info');
+        next = maxStock;
+      }
       if (typeof S.extras[idx] === 'string') {
         S.extras[idx] = { id: s.id, variantId: '', label: s.name, variantName: '', price: s.price, quantity: next };
       } else {
@@ -3070,6 +3200,14 @@ app.addEventListener('change', (event) => {
 });
 
 document.addEventListener('click', (e) => {
+  if (!e.target.closest('#date-cal-wrap')) {
+    const pop = $('#date-cal-popover');
+    const btn = $('#date-cal-btn');
+    if (pop && !pop.classList.contains('hidden')) {
+      pop.classList.add('hidden');
+      if (btn) btn.setAttribute('aria-expanded', 'false');
+    }
+  }
   if (e.target.closest('[data-login-now]') || e.target.closest('header a[href*="dang-nhap"]')) {
     saveDraft();
   }

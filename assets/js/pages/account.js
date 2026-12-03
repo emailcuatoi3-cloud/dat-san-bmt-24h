@@ -88,6 +88,28 @@ function groups() {
 const btn = (attrs, icon, label, cls) => `<button type="button" ${attrs} class="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md px-3 py-2 text-xs font-semibold transition-colors ${cls}"><i class="${icon}" aria-hidden="true"></i>${label}</button>`;
 const emptyState = (icon, title, desc) => `<div class="flex flex-col items-center justify-center rounded-lg border border-dashed border-background-300 bg-white px-6 py-12 text-center"><span class="flex h-14 w-14 items-center justify-center rounded-full bg-background-100 text-foreground-400"><i class="${icon} text-2xl" aria-hidden="true"></i></span><p class="mt-4 font-heading text-base font-bold text-foreground-950">${title}</p><p class="mt-1.5 max-w-md text-sm leading-relaxed text-foreground-600">${desc}</p><a href="${url('/tim-san')}" class="mt-5 inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-primary-500 px-4 py-2.5 text-sm font-bold text-white transition-colors hover:bg-primary-600">Tìm sân ngay</a></div>`;
 
+function bookingMinutes(b) {
+  return Number(b.durationMinutes || ((b.slots && b.slots.length) || 1) * 60);
+}
+function bookingRangeText(b) {
+  const start = b.startSlot || (b.slots && b.slots[0]) || '00:00';
+  const [h, m] = start.split(':').map(Number);
+  const endTotal = (h * 60 + (m || 0)) + bookingMinutes(b);
+  const end = `${String(Math.floor(endTotal / 60) % 24).padStart(2, '0')}:${String(endTotal % 60).padStart(2, '0')}`;
+  return `${start} - ${end}`;
+}
+function bookingDurationText(b) {
+  const mins = bookingMinutes(b);
+  return mins === 90 ? '90 phút' : `${mins / 60} giờ`;
+}
+function cancelActorText(b) {
+  if (b.cancelledBy === 'system') return 'Hệ thống tự hủy (quá hạn cọc 15p)';
+  if (b.cancelledBy === 'owner' || (!b.cancelledBy && b.rejectReason) || (b.cancelledBy && b.cancelledBy.startsWith('staff:'))) {
+    return b.approvedAt ? 'Chủ sân đã hủy' : 'Chủ sân từ chối';
+  }
+  return 'Khách hàng tự hủy';
+}
+
 function bookingItem(b) {
   const isApprovedWaitingDeposit = Boolean(b.approvedAt && b.paymentStatus === 'unpaid' && b.status !== 'cancelled');
   const isPaidOrDeposited = ['paid', 'deposit_paid'].includes(b.paymentStatus);
@@ -109,7 +131,7 @@ function bookingItem(b) {
       </div>
       <dl class="grid grid-cols-1 gap-x-4 gap-y-1.5 sm:grid-cols-2">
         <div class="flex items-center gap-1.5 text-xs text-foreground-700"><i class="ri-calendar-line text-foreground-400" aria-hidden="true"></i><dd class="font-medium">${formatLongDate(b.date)}</dd></div>
-        <div class="flex items-center gap-1.5 text-xs text-foreground-700"><i class="ri-time-line text-foreground-400" aria-hidden="true"></i><dd class="font-medium">${b.slots[0]} - ${slotEndTime(b.slots[b.slots.length - 1])} (${b.slots.length} giờ)</dd></div>
+        <div class="flex items-center gap-1.5 text-xs text-foreground-700"><i class="ri-time-line text-foreground-400" aria-hidden="true"></i><dd class="font-medium">${bookingRangeText(b)} (${bookingDurationText(b)})</dd></div>
         <div class="flex items-center gap-1.5 text-xs text-foreground-700"><i class="ri-wallet-3-line text-foreground-400" aria-hidden="true"></i><dd class="font-semibold text-primary-700">${formatVnd(b.totalPrice)}</dd></div>
         <div class="flex items-center gap-1.5 text-xs text-foreground-700"><i class="ri-bank-card-line text-foreground-400" aria-hidden="true"></i><dd>${esc(b.payment)}</dd></div>
       </dl>
@@ -128,7 +150,7 @@ function bookingItem(b) {
           </div>
         </div>` : active && isTodayOrLater(b.date) ? `<p class="flex items-center gap-1.5 rounded-md bg-accent-50 px-2.5 py-1.5 text-[11px] font-semibold text-accent-800"><i class="ri-alarm-line" aria-hidden="true"></i>${formatRelativeDay(b.date)} • ${b.status === 'pending' ? 'Đang chờ chủ sân xác nhận' : 'Chủ sân đã xác nhận'}</p>` : ''}
       ${locked ? `<p class="flex items-start gap-1.5 rounded-md bg-background-100 px-2.5 py-1.5 text-[11px] font-medium text-foreground-600"><i class="ri-lock-2-line mt-0.5" aria-hidden="true"></i>${cancelLockedNotice}</p>` : ''}
-      ${b.status === 'cancelled' && b.cancelReason ? `<p class="flex items-start gap-1.5 rounded-md bg-background-100 px-2.5 py-1.5 text-[11px] text-foreground-600"><i class="ri-information-line mt-0.5" aria-hidden="true"></i>Lý do hủy: ${esc(b.cancelReason)}</p>` : ''}
+      ${b.status === 'cancelled' && (b.rejectReason || b.cancelReason || b.cancelledBy) ? `<p class="flex items-start gap-1.5 rounded-md bg-rose-50 px-2.5 py-1.5 text-[11px] text-rose-700"><i class="ri-information-line mt-0.5" aria-hidden="true"></i><span><b>${esc(cancelActorText(b))}:</b> ${esc(b.rejectReason || b.cancelReason || 'Không có lý do chi tiết')}</span></p>` : ''}
       <div class="mt-auto flex flex-wrap items-center gap-2 pt-1">
         ${isApprovedWaitingDeposit ? `<a href="${url(`/don-dat-san/${b.code}`)}" class="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md bg-accent-500 px-3.5 py-2 text-xs font-bold text-white shadow-sm transition-colors hover:bg-accent-600 animate-pulse"><i class="ri-bank-card-line text-sm"></i>Chuyển cọc ngay (<span data-countdown="${esc(b.holdExpiresAt || '')}">${formatCountdown(secondsLeft)}</span>)</a>` : ''}
         ${btn(`data-view="${b.id}"`, 'ri-file-list-3-line', 'Xem chi tiết', 'border border-background-300 bg-background-200 text-foreground-950 hover:border-primary-400')}
@@ -177,7 +199,7 @@ function renderOverview(g) {
         next
           ? `<div class="mt-3 rounded-md border border-primary-200 bg-primary-50/60 p-4"><div class="flex flex-wrap items-center justify-between gap-2"><span class="inline-flex items-center gap-1.5 rounded-full bg-white px-2.5 py-1 text-[11px] font-semibold text-primary-700"><i class="ri-alarm-line" aria-hidden="true"></i>${formatRelativeDay(next.date)} • ${next.slots[0]}</span><span class="text-[11px] font-medium text-primary-800">${esc(next.code)}</span></div>
             <div class="mt-3 flex flex-col gap-3 sm:flex-row sm:items-center"><div class="h-[86px] w-full shrink-0 overflow-hidden rounded-md bg-background-100 sm:w-[130px]"><img src="${esc(next.image)}" alt="${esc(next.courtName)}" class="h-full w-full object-cover object-top"></div>
-            <div class="min-w-0 flex-1"><p class="font-heading text-sm font-bold text-foreground-950">${esc(next.courtName)}</p><p class="mt-0.5 text-xs text-foreground-600">${formatLongDate(next.date)}</p><p class="text-xs text-foreground-600">${next.slots[0]} - ${slotEndTime(next.slots[next.slots.length - 1])} • ${next.slots.length} giờ • ${formatVnd(next.totalPrice)}</p></div>
+            <div class="min-w-0 flex-1"><p class="font-heading text-sm font-bold text-foreground-950">${esc(next.courtName)}</p><p class="mt-0.5 text-xs text-foreground-600">${formatLongDate(next.date)}</p><p class="text-xs text-foreground-600">${bookingRangeText(next)} • ${bookingDurationText(next)} • ${formatVnd(next.totalPrice)}</p></div>
             <div class="flex shrink-0 gap-2"><button type="button" data-view="${next.id}" class="cursor-pointer whitespace-nowrap rounded-md border border-primary-300 bg-white px-3 py-2 text-xs font-semibold text-primary-700 transition-colors hover:bg-primary-50">Chi tiết</button>${isBeforeCancelCutoff(next.date, next.slots) ? `<button type="button" data-cancel="${next.id}" class="cursor-pointer whitespace-nowrap rounded-md px-3 py-2 text-xs font-semibold text-accent-800 transition-colors hover:bg-accent-50">Hủy đơn</button>` : ''}</div></div></div>`
           : `<div class="mt-3">${st.loading ? loadingBlock('Đang tải các đơn của bạn...') : emptyState('ri-calendar-line', 'Chưa có lượt chơi nào sắp tới', 'Đặt sân bóng đá hoặc cầu lông gần bạn để giữ chỗ trước giờ cao điểm.')}</div>`
       }
@@ -185,7 +207,7 @@ function renderOverview(g) {
         <ul class="mt-2 divide-y divide-background-200">${
           g.history
             .slice(0, 3)
-            .map((b) => `<li class="flex flex-wrap items-center justify-between gap-2 py-2.5"><div class="min-w-0"><p class="truncate text-sm font-medium text-foreground-900">${esc(b.courtName)}</p><p class="text-[11px] text-foreground-500">${formatLongDate(b.date)} • ${b.slots.length} giờ</p></div><div class="flex items-center gap-2"><span class="text-xs font-semibold text-foreground-700">${formatVnd(b.totalPrice)}</span><button type="button" data-view="${b.id}" aria-label="Xem chi tiết" class="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-foreground-500 transition-colors hover:bg-background-100 hover:text-primary-700"><i class="ri-arrow-right-s-line text-lg" aria-hidden="true"></i></button></div></li>`)
+            .map((b) => `<li class="flex flex-wrap items-center justify-between gap-2 py-2.5"><div class="min-w-0"><p class="truncate text-sm font-medium text-foreground-900">${esc(b.courtName)}</p><p class="text-[11px] text-foreground-500">${formatLongDate(b.date)} • ${bookingDurationText(b)}</p></div><div class="flex items-center gap-2"><span class="text-xs font-semibold text-foreground-700">${formatVnd(b.totalPrice)}</span><button type="button" data-view="${b.id}" aria-label="Xem chi tiết" class="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-foreground-500 transition-colors hover:bg-background-100 hover:text-primary-700"><i class="ri-arrow-right-s-line text-lg" aria-hidden="true"></i></button></div></li>`)
             .join('') || '<li class="py-4 text-center text-xs text-foreground-500">Chưa có lịch sử đặt sân.</li>'
         }</ul></div>
     </section></div>`;
@@ -660,8 +682,8 @@ function openDetail(b) {
   const canCancel = (active || isApprovedWaitingDeposit) && isBeforeCancelCutoff(b.date, b.slots);
   const steps = [
     ['Yêu cầu đặt sân đã gửi', `Tạo ngày ${formatShortDate((b.createdAt || b.date).slice(0, 10))}`, true],
-    ['Chủ sân xác nhận', b.status === 'cancelled' ? 'Đơn đã hủy trước khi xác nhận' : b.status === 'pending' ? 'Đang chờ chủ sân phản hồi (trong 15 phút)' : 'Chủ sân đã xác nhận và duyệt đơn', Boolean(b.approvedAt || ['confirmed', 'completed'].includes(b.status))],
-    [b.status === 'cancelled' ? 'Đơn đã hủy' : 'Hoàn thành lượt chơi', b.status === 'cancelled' ? b.cancelReason || 'Khách hàng đã hủy đơn' : b.status === 'completed' ? 'Buổi chơi đã kết thúc, cảm ơn bạn đã sử dụng dịch vụ' : `Dự kiến ${formatLongDate(b.date)}`, b.status === 'completed'],
+    ['Chủ sân xác nhận', b.status === 'cancelled' && !b.approvedAt ? (b.rejectReason ? 'Chủ sân từ chối đơn' : 'Đơn đã hủy trước khi xác nhận') : b.status === 'pending' ? 'Đang chờ chủ sân phản hồi (trong 15 phút)' : 'Chủ sân đã xác nhận và duyệt đơn', Boolean(b.approvedAt || ['confirmed', 'completed'].includes(b.status))],
+    [b.status === 'cancelled' ? cancelActorText(b) : 'Hoàn thành lượt chơi', b.status === 'cancelled' ? (b.rejectReason || b.cancelReason || 'Đơn đã bị hủy') : b.status === 'completed' ? 'Buổi chơi đã kết thúc, cảm ơn bạn đã sử dụng dịch vụ' : `Dự kiến ${formatLongDate(b.date)}`, b.status === 'completed'],
   ];
   const dd = (l, v) => `<div><dt class="text-xs text-foreground-500">${l}</dt><dd class="text-sm font-medium text-foreground-900">${v}</dd></div>`;
   const modal = openModal({
@@ -674,10 +696,10 @@ function openDetail(b) {
           : isApprovedWaitingDeposit
           ? `<div class="mx-auto flex h-[150px] w-[150px] shrink-0 flex-col items-center justify-center gap-2 rounded-md border border-accent-300 bg-accent-50/50 px-3 text-center sm:mx-0"><i class="ri-bank-card-line text-3xl text-accent-600 animate-pulse" aria-hidden="true"></i><p class="text-[11px] font-bold text-accent-900">Chờ chuyển cọc</p></div>`
           : `<div class="mx-auto flex h-[150px] w-[150px] shrink-0 flex-col items-center justify-center gap-2 rounded-md border border-dashed border-accent-300 bg-white px-3 text-center sm:mx-0"><i class="ri-qr-scan-2-line text-3xl text-accent-500" aria-hidden="true"></i><p class="text-[11px] text-foreground-600">Vé QR mở khi hoàn tất chuyển cọc</p></div>`}
-        <div class="min-w-0 flex-1"><p class="text-xs font-semibold uppercase tracking-wide text-primary-700">Vé điện tử của bạn</p><p class="mt-1 font-heading text-lg font-extrabold text-foreground-950">${esc(b.courtName)}</p><p class="mt-0.5 text-sm text-foreground-700">${b.slots[0]} - ${slotEndTime(b.slots[b.slots.length - 1])} · ${formatLongDate(b.date)}</p><p class="mt-1 text-xs text-foreground-500">${confirmed ? 'Đưa mã này cho nhân viên sân khi tới nhận sân.' : isApprovedWaitingDeposit ? 'Chủ sân đã duyệt! Vui lòng chuyển cọc để nhận vé điện tử check-in.' : 'Chủ sân đang duyệt đơn. Vé QR sẽ mở sau khi hoàn tất cọc.'}</p>
+        <div class="min-w-0 flex-1"><p class="text-xs font-semibold uppercase tracking-wide text-primary-700">Vé điện tử của bạn</p><p class="mt-1 font-heading text-lg font-extrabold text-foreground-950">${esc(b.courtName)}</p><p class="mt-0.5 text-sm text-foreground-700">${bookingRangeText(b)} · ${formatLongDate(b.date)}</p><p class="mt-1 text-xs text-foreground-500">${confirmed ? 'Đưa mã này cho nhân viên sân khi tới nhận sân.' : isApprovedWaitingDeposit ? 'Chủ sân đã duyệt! Vui lòng chuyển cọc để nhận vé điện tử check-in.' : 'Chủ sân đang duyệt đơn. Vé QR sẽ mở sau khi hoàn tất cọc.'}</p>
           ${confirmed ? `<button type="button" data-dl class="mt-3 inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-primary-500 px-3.5 py-2 text-xs font-semibold text-white hover:bg-primary-600"><i class="ri-download-2-line" aria-hidden="true"></i>Tải vé về máy</button>` : isApprovedWaitingDeposit ? `<a href="${url(`/don-dat-san/${b.code}`)}" class="mt-3 inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-accent-500 px-3.5 py-2 text-xs font-bold text-white hover:bg-accent-600 animate-pulse"><i class="ri-bank-card-line" aria-hidden="true"></i>Chuyển cọc ngay</a>` : ''}</div>
       </div>
-      <dl class="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3">${dd('Mã đơn', `<span class="font-mono text-xs">${esc(b.code)}</span>`)}${dd('Loại sân', esc(b.sportLabel))}${dd('Ngày chơi', formatLongDate(b.date))}${dd('Khung giờ', `${b.slots[0]} - ${slotEndTime(b.slots[b.slots.length - 1])}`)}${dd('Thời lượng', `${b.slots.length} giờ`)}${dd('Giá trung bình', `${formatVnd(Math.round(b.totalPrice / Math.max(1, b.slots.length)))}/giờ`)}</dl>
+      <dl class="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3">${dd('Mã đơn', `<span class="font-mono text-xs">${esc(b.code)}</span>`)}${dd('Loại sân', esc(b.sportLabel))}${dd('Ngày chơi', formatLongDate(b.date))}${dd('Khung giờ', bookingRangeText(b))}${dd('Thời lượng', bookingDurationText(b))}${dd('Giá trung bình', `${formatVnd(Math.round(b.totalPrice / Math.max(0.5, bookingMinutes(b) / 60)))}/giờ`)}</dl>
       <div class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div class="rounded-md border border-background-200 bg-background-50 p-3.5"><p class="text-xs font-bold uppercase tracking-wide text-foreground-500">Thông tin liên hệ</p><p class="mt-2 text-sm font-semibold text-foreground-950">${esc(b.customerName)}</p><p class="text-xs text-foreground-600">${esc(b.customerPhone)}</p>${b.note ? `<p class="mt-2 border-t border-background-200 pt-2 text-xs text-foreground-600"><span class="font-semibold text-foreground-800">Ghi chú: </span>${esc(b.note)}</p>` : ''}<p class="mt-2 text-xs text-foreground-600"><span class="font-semibold text-foreground-800">Địa chỉ sân: </span>${esc(b.address)}</p></div>
         <div class="rounded-md border border-background-200 bg-background-50 p-3.5"><p class="text-xs font-bold uppercase tracking-wide text-foreground-500">Thanh toán</p><div class="mt-2 space-y-1.5 text-sm"><div class="flex justify-between gap-3"><span class="text-foreground-600">Hình thức</span><span class="text-right font-medium text-foreground-900">${esc(b.payment)}</span></div><div class="flex justify-between gap-3 border-t border-background-200 pt-1.5"><span class="font-semibold text-foreground-700">Tổng cộng</span><span class="font-heading text-base font-extrabold text-primary-700">${formatVnd(b.totalPrice)}</span></div></div></div>
@@ -740,7 +762,7 @@ function openCancel(b) {
     size: 'max-w-lg',
     html: `<div class="flex items-start justify-between gap-3 border-b border-background-200 px-5 py-4"><div><h2 class="font-heading text-lg font-extrabold text-foreground-950">Hủy đơn đặt sân</h2><p class="mt-1 text-xs text-foreground-500">Mã đơn ${esc(b.code)}</p></div><button type="button" data-close aria-label="Đóng" class="flex h-9 w-9 cursor-pointer items-center justify-center rounded-md text-foreground-500 transition-colors hover:bg-background-100 hover:text-foreground-900"><i class="ri-close-line text-xl" aria-hidden="true"></i></button></div>
     <div class="px-5 py-4">
-      <div class="rounded-md border border-background-200 bg-background-50 p-3.5"><p class="font-heading text-sm font-bold text-foreground-950">${esc(b.courtName)}</p><p class="mt-1 text-xs text-foreground-600">${formatLongDate(b.date)}</p><p class="text-xs text-foreground-600">${b.slots[0]} - ${slotEndTime(b.slots[b.slots.length - 1])} • ${formatVnd(b.totalPrice)}</p></div>
+      <div class="rounded-md border border-background-200 bg-background-50 p-3.5"><p class="font-heading text-sm font-bold text-foreground-950">${esc(b.courtName)}</p><p class="mt-1 text-xs text-foreground-600">${formatLongDate(b.date)}</p><p class="text-xs text-foreground-600">${bookingRangeText(b)} • ${bookingDurationText(b)} • ${formatVnd(b.totalPrice)}</p></div>
       <div class="mt-4 flex items-start gap-2.5 rounded-md border border-accent-200 bg-accent-50 px-3.5 py-3"><i class="ri-error-warning-line mt-0.5 text-accent-700" aria-hidden="true"></i><p class="text-xs leading-relaxed text-accent-900">Đơn đã hủy sẽ không thể khôi phục và khung giờ này sẽ được mở lại cho người chơi khác. ${cancelPolicyFull}</p></div>
       ${!allowed ? `<div class="mt-3 flex items-start gap-2.5 rounded-md border border-accent-300 bg-accent-100 px-3.5 py-3"><i class="ri-lock-2-line mt-0.5 text-accent-800" aria-hidden="true"></i><div class="text-xs leading-relaxed text-accent-900"><p>Đơn này đã vào ${CANCEL_CUTOFF_HOURS} giờ cuối nên không hủy tự động được. Bạn liên hệ hotline để chủ sân hỗ trợ đổi giờ hoặc xử lý.</p><a href="tel:${HOTLINE.replace(/\D/g, '')}" class="mt-1 inline-flex font-semibold underline">Gọi ${HOTLINE}</a></div></div>` : ''}
       <fieldset class="mt-4"><legend class="text-sm font-semibold text-foreground-900">Lý do hủy <span class="text-accent-600">*</span></legend><div class="mt-2 space-y-1.5">${reasons.map((r) => `<label class="flex cursor-pointer items-center gap-2.5 rounded-md border border-background-200 px-3 py-2.5 text-sm text-foreground-700 hover:border-background-300 has-[:checked]:border-primary-400 has-[:checked]:bg-primary-50"><input type="radio" name="reason" value="${esc(r)}" class="h-4 w-4 cursor-pointer accent-primary-500">${esc(r)}</label>`).join('')}</div></fieldset>

@@ -134,7 +134,7 @@ function map_booking(array $r): array
     $cancelledBy = (string) ($r['cancelled_by'] ?? '');
     if ($status === 'cancelled' && $cancelledBy === '') {
         $cancelReasonText = (string) ($r['cancel_reason'] ?? '');
-        if ($expired || str_contains($cancelReasonText, '5 phút') || str_contains($cancelReasonText, 'Hết thời gian')) {
+        if ($expired || str_contains($cancelReasonText, '15 phút') || str_contains($cancelReasonText, '5 phút') || str_contains($cancelReasonText, 'Hết thời gian')) {
             $cancelledBy = 'system';
         } elseif (!empty($r['reject_reason'])) {
             $cancelledBy = 'owner';
@@ -229,6 +229,10 @@ function resolve_booking_extras(array $rawExtras): array
             }
             $svc = q_one('SELECT * FROM owner_services WHERE id = ?', [$sid]);
             if ($svc) {
+                $avail = (int) ($svc['stock'] ?? 0);
+                if ($avail < 1 && function_exists('fail')) {
+                    fail("Dịch vụ \"{$svc['name']}\" hiện đã hết hàng.");
+                }
                 $p = (int) $svc['price'];
                 $items[] = [
                     'id' => $svc['id'], 'variantId' => '', 'label' => $svc['name'],
@@ -247,6 +251,10 @@ function resolve_booking_extras(array $rawExtras): array
             if ($vid) {
                 $var = q_one('SELECT v.*, s.name as service_name FROM service_variants v JOIN owner_services s ON v.service_id = s.id WHERE v.id = ?', [$vid]);
                 if ($var) {
+                    $avail = (int) ($var['stock'] ?? 0);
+                    if ($qty > $avail && function_exists('fail')) {
+                        fail("Dịch vụ \"{$var['service_name']} - {$var['name']}\" chỉ còn {$avail} trong kho.");
+                    }
                     $p = (int) $var['price'];
                     $t = $p * $qty;
                     $items[] = [
@@ -262,6 +270,10 @@ function resolve_booking_extras(array $rawExtras): array
             if ($sid) {
                 $svc = q_one('SELECT * FROM owner_services WHERE id = ?', [$sid]);
                 if ($svc) {
+                    $avail = (int) ($svc['stock'] ?? 0);
+                    if ($qty > $avail && function_exists('fail')) {
+                        fail("Dịch vụ \"{$svc['name']}\" chỉ còn {$avail} trong kho.");
+                    }
                     $p = (int) $svc['price'];
                     $t = $p * $qty;
                     $items[] = [
