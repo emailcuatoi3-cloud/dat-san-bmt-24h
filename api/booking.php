@@ -254,15 +254,29 @@ function booking_by_code(string $code): ?array
 }
 
 run_api([
-    // Khung giờ đã bị chiếm + khung giờ chủ sân khóa trong 1 ngày (bao gồm phân loại thuộc tính sân)
+    // Khung giờ đã bị chiếm + khung giờ chủ sân khóa trong 1 ngày (hoặc cả chu kỳ cố định)
     'availability' => function () {
         $date = $_GET['date'] ?? date('Y-m-d');
         if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) fail('Ngày không hợp lệ.');
-        return [
+        $res = [
             'occupied' => (object) occupied_slots($date),
             'occupiedDetails' => (object) occupied_slots_details($date),
             'blocked' => (object) blocked_slots_map($date),
         ];
+        if (($_GET['bookingType'] ?? '') === 'recurring') {
+            $rawWd = (string) ($_GET['weekdays'] ?? '');
+            $weekdays = array_values(array_unique(array_filter(array_map('intval', explode(',', $rawWd)), fn($d) => $d >= 1 && $d <= 7)));
+            if (empty($weekdays)) {
+                $weekdays = [(int) date('N', strtotime($date))];
+            }
+            $weeks = (int) ($_GET['weeks'] ?? 4);
+            if (!in_array($weeks, [4, 8, 12], true)) $weeks = 4;
+            $endDate = date('Y-m-d', strtotime("$date + " . ($weeks * 7) . " days"));
+            $recAvail = recurring_range_availability($date, $endDate, $weekdays);
+            $res['recurringOccupiedDetails'] = (object) $recAvail['occupiedDetails'];
+            $res['recurringBlockedDetails'] = (object) $recAvail['blockedDetails'];
+        }
+        return $res;
     },
 
     // Sân đang hoạt động + khung giờ tối nay còn trống (dùng cho trợ lý chat)
@@ -530,7 +544,7 @@ run_api([
         }
 
         $slots = slots_in_range($start, $duration);
-        $clash = array_values(array_intersect($slots, taken_slots($court['id'], $date, '', $actualFieldType, $spaceType)));
+        $clash = slots_conflict($court['id'], $date, $start, $duration, '', $actualFieldType, $spaceType);
         if ($clash) fail('Khung giờ ' . implode(', ', $clash) . ' vừa có người đặt. Vui lòng chọn khung giờ khác.');
 
         $recurringWeekdays = array_values(array_unique(array_filter(array_map('intval', in_arr('recurringWeekdays')), fn($d) => $d >= 1 && $d <= 7)));
@@ -550,8 +564,7 @@ run_api([
                 $checkDate = date('Y-m-d', $curTs);
                 $checkIsoDay = (int) date('N', $curTs);
                 if (in_array($checkIsoDay, $recurringWeekdays, true)) {
-                    $taken = taken_slots($court['id'], $checkDate, '', $actualFieldType, $spaceType);
-                    $dayClash = array_intersect($slots, $taken);
+                    $dayClash = slots_conflict($court['id'], $checkDate, $start, $duration, '', $actualFieldType, $spaceType);
                     if (!empty($dayClash)) {
                         $clashedDays[] = date('d/m/Y', $curTs) . " (" . implode(', ', $dayClash) . ")";
                         if (count($clashedDays) >= 3) break;
@@ -653,7 +666,10 @@ run_api([
             fail('Đã hết thời gian 5 phút chuyển cọc. Đơn đã tự động hủy.');
         }
         $bAttrs = extract_booking_attributes($b['court_name'] ?? '', $b['note'] ?? '');
-        $clash = array_values(array_intersect(jd($b['slots']), taken_slots($b['court_id'], $b['booking_date'], $b['id'], $bAttrs['fieldType'], $bAttrs['spaceType'])));
+        $bSlots = jd($b['slots']) ?: [];
+        $bStart = (string) ($b['start_slot'] ?: ($bSlots[0] ?? '00:00'));
+        $bDur = (int) ($b['duration_minutes'] ?: (max(1, count($bSlots)) * 60));
+        $clash = slots_conflict($b['court_id'], $b['booking_date'], $bStart, $bDur, $b['id'], $bAttrs['fieldType'], $bAttrs['spaceType']);
         if ($clash) fail('Khung giờ ' . implode(', ', $clash) . ' vừa được người khác đặt. Vui lòng chọn khung giờ khác.');
         $u = current_user();
         if (!$b['customer_id'] && $u) {
