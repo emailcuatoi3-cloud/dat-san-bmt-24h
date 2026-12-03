@@ -134,10 +134,34 @@ function ensure_sitemap_schema(): void
         $pdo->exec("ALTER TABLE user_vouchers MODIFY COLUMN expires_at DATETIME NULL");
     } catch (Throwable $e) {}
 
-    // Kiểm tra nhanh nếu cột sport trong owner_services đã tồn tại thì bỏ qua DDL nặng
+    // Thuộc tính chung cho Chủ sân & Admin trên owner_services
+    try {
+        $hasSharedCol = $pdo->query("SHOW COLUMNS FROM owner_services LIKE 'is_shared'")->fetchColumn();
+        if (!$hasSharedCol) {
+            $pdo->exec("ALTER TABLE owner_services ADD COLUMN is_shared TINYINT(1) NOT NULL DEFAULT 0 AFTER active");
+            $pdo->exec("UPDATE owner_services SET is_shared = 1 WHERE id IN ('sv-water', 'sv-revive', 'sv-sting', 'sv-bib', 'sv-racket', 'sv-shuttle')");
+        }
+    } catch (Throwable $e) {}
+
+    // Bổ sung cancelled_by và action_log cho bookings (theo dõi ai hủy & nhật ký đơn)
+    $hasActionLog = false;
+    try {
+        $hasCancelledBy = $pdo->query("SHOW COLUMNS FROM bookings LIKE 'cancelled_by'")->fetchColumn();
+        if (!$hasCancelledBy) {
+            $pdo->exec("ALTER TABLE bookings ADD COLUMN cancelled_by VARCHAR(60) NULL AFTER cancel_reason");
+        }
+        $hasActionLog = (bool) $pdo->query("SHOW COLUMNS FROM bookings LIKE 'action_log'")->fetchColumn();
+        if (!$hasActionLog) {
+            $pdo->exec("ALTER TABLE bookings ADD COLUMN action_log TEXT NULL AFTER note");
+            $hasActionLog = true;
+        }
+    } catch (Throwable $e) {}
+
+    // Kiểm tra nhanh nếu các cột mở rộng mới nhất đã tồn tại thì bỏ qua DDL nặng
     try {
         $hasSport = $pdo->query("SHOW COLUMNS FROM owner_services LIKE 'sport'")->fetchColumn();
-        if ($hasSport) return;
+        $hasShared = $pdo->query("SHOW COLUMNS FROM owner_services LIKE 'is_shared'")->fetchColumn();
+        if ($hasSport && $hasShared && $hasActionLog) return;
     } catch (Throwable $e) {
         return;
     }
@@ -325,6 +349,13 @@ function ensure_sitemap_schema(): void
         }
         // Xóa dịch vụ không hợp lý (mì tôm)
         $pdo->exec("DELETE FROM owner_services WHERE id = 'sv-noodle'");
+    } catch (Throwable $e) {}
+    try {
+        $hasSharedCol = $pdo->query("SHOW COLUMNS FROM owner_services LIKE 'is_shared'")->fetchColumn();
+        if (!$hasSharedCol) {
+            $pdo->exec("ALTER TABLE owner_services ADD COLUMN is_shared TINYINT(1) NOT NULL DEFAULT 0 AFTER active");
+            $pdo->exec("UPDATE owner_services SET is_shared = 1 WHERE id IN ('sv-water', 'sv-revive', 'sv-sting', 'sv-bib', 'sv-racket', 'sv-shuttle')");
+        }
     } catch (Throwable $e) {}
 
     // Bổ sung cột court_id cho owner_staff (phân quyền nhân viên theo đúng sân cơ sở)

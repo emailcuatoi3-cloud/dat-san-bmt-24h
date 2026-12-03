@@ -1399,11 +1399,119 @@ function categoryForm(c = null, kind = 'sport') {
               });
             }
 
+const SVC_CATS = { drink: ['Nước uống', 'ri-cup-line'], rental: ['Cho thuê dụng cụ', 'ri-football-line'], food: ['Đồ ăn nhẹ', 'ri-cake-3-line'], other: ['Khác', 'ri-more-line'] };
+
+function sharedServiceForm(item = null) {
+  const s = item || { category: 'drink', sport: 'all', unit: 'chai', price: 0, stock: 0, active: true, hasVariants: false, variants: [] };
+  let variants = Array.isArray(s.variants) ? JSON.parse(JSON.stringify(s.variants)) : [];
+
+  const renderVariantRows = () => {
+    const listEl = m.el.querySelector('#adm-sv-variant-list');
+    if (!listEl) return;
+    if (variants.length === 0) {
+      listEl.innerHTML = `<p class="py-3 text-center text-xs text-foreground-400">Chưa có phân loại nào. Bấm "+ Thêm biến thể" hoặc chọn mẫu nhanh.</p>`;
+      return;
+    }
+    listEl.innerHTML = variants.map((v, i) => `
+      <div class="flex items-center gap-2 rounded-md border border-background-200 bg-background-50 p-2 text-xs" data-vidx="${i}">
+        <input type="text" data-vfield="name" value="${esc(v.name || '')}" placeholder="Tên phân loại (vd: Cam · Size L)" class="${INPUT} flex-1 text-xs py-1 px-2" required>
+        <input type="text" data-vfield="sku" value="${esc(v.sku || '')}" placeholder="Mã SKU" class="${INPUT} w-24 text-xs py-1 px-2">
+        <input type="number" data-vfield="price" min="0" step="1000" value="${v.price || 0}" placeholder="Giá" class="${INPUT} w-24 text-xs py-1 px-2">
+        <input type="number" data-vfield="stock" min="0" value="${v.stock || 0}" placeholder="Tồn" class="${INPUT} w-16 text-xs py-1 px-2">
+        <button type="button" data-vdel="${i}" class="text-accent-600 hover:text-accent-800 p-1 text-base"><i class="ri-delete-bin-line"></i></button>
+      </div>
+    `).join('');
+  };
+
+  const m = modal(
+    item ? 'Sửa dịch vụ & thuộc tính chung' : 'Thêm dịch vụ dùng chung',
+    `<form class="grid grid-cols-2 gap-3">
+      <div class="col-span-2"><label class="${LABEL}">Tên dịch vụ</label><input name="name" value="${esc(s.name || '')}" class="${INPUT}" placeholder="Nước suối Aquafina, Áo bib thi đấu..." required></div>
+      <div><label class="${LABEL}">Nhóm</label><select name="category" class="${INPUT}">${Object.entries(SVC_CATS).map(([k, [l]]) => `<option value="${k}" ${s.category === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+      <div><label class="${LABEL}">Môn áp dụng</label><select name="sport" class="${INPUT}"><option value="all" ${(s.sport === 'all' || !s.sport) ? 'selected' : ''}>Tất cả môn (Dùng chung)</option><option value="football" ${s.sport === 'football' ? 'selected' : ''}>Chỉ sân bóng đá</option><option value="badminton" ${s.sport === 'badminton' ? 'selected' : ''}>Chỉ sân cầu lông</option></select></div>
+      <div><label class="${LABEL}">Đơn vị</label><input name="unit" value="${esc(s.unit || 'chai')}" class="${INPUT}"></div>
+      <div class="col-span-2 rounded-lg border border-primary-200 bg-primary-50/70 p-3">
+        <label class="flex cursor-pointer items-center justify-between gap-2">
+          <div>
+            <span class="text-sm font-bold text-primary-950 flex items-center gap-1.5"><i class="ri-git-merge-line text-primary-600"></i>Thuộc tính chung có nhiều phân loại (biến thể)</span>
+            <p class="text-[11px] text-primary-800/80 mt-0.5">Đồng bộ cho tất cả Chủ sân &amp; khách Đặt sân (màu sắc, kích cỡ, dung tích...).</p>
+          </div>
+          <input type="checkbox" id="adm-sv-has-vars" ${s.hasVariants ? 'checked' : ''} class="h-5 w-5 accent-primary-600 cursor-pointer">
+        </label>
+        <div id="adm-sv-vars-container" class="${s.hasVariants ? '' : 'hidden'} mt-3 border-t border-primary-200/80 pt-3">
+          <div class="flex items-center justify-between gap-2 mb-2">
+            <span class="text-xs font-bold text-foreground-900">Danh sách phân loại:</span>
+            <button type="button" id="adm-sv-add-var" class="rounded bg-primary-500 px-2 py-1 text-[11px] font-bold text-white hover:bg-primary-600"><i class="ri-add-line"></i>Thêm biến thể</button>
+          </div>
+          <div id="adm-sv-variant-list" class="space-y-1.5 max-h-52 overflow-y-auto pr-1"></div>
+        </div>
+      </div>
+      <div><label class="${LABEL}">Giá chuẩn (đ)</label><input type="number" name="price" min="0" step="1000" value="${s.price || 0}" class="${INPUT}"></div>
+      <div><label class="${LABEL}">Tồn kho chung</label><input type="number" name="stock" min="0" value="${s.stock || 0}" class="${INPUT}"></div>
+      <label class="col-span-2 flex items-center gap-2 text-sm"><input type="checkbox" name="active" ${s.active !== false ? 'checked' : ''} class="accent-primary-500">Hiển thị dùng chung cho chủ sân &amp; khách</label>
+    </form>`,
+    `<button type="button" data-close class="${BTN_OUT}">Hủy</button><button type="button" data-ok class="${BTN}">Lưu</button>`,
+    'max-w-2xl'
+  );
+
+  const hasVarsEl = m.el.querySelector('#adm-sv-has-vars');
+  const varsContEl = m.el.querySelector('#adm-sv-vars-container');
+  hasVarsEl.addEventListener('change', () => {
+    varsContEl.classList.toggle('hidden', !hasVarsEl.checked);
+    if (hasVarsEl.checked && variants.length === 0) {
+      variants.push({ name: 'Tiêu chuẩn', sku: 'SKU-01', price: Number(m.el.querySelector('input[name="price"]').value) || 0, stock: Number(m.el.querySelector('input[name="stock"]').value) || 10 });
+      renderVariantRows();
+    }
+  });
+  m.el.querySelector('#adm-sv-add-var').addEventListener('click', () => {
+    variants.push({ name: '', sku: `SKU-${variants.length + 1}`, price: Number(m.el.querySelector('input[name="price"]').value) || 0, stock: 10 });
+    renderVariantRows();
+  });
+  m.el.addEventListener('click', (ev) => {
+    const delBtn = ev.target.closest('[data-vdel]');
+    if (delBtn) {
+      variants.splice(Number(delBtn.dataset.vdel), 1);
+      renderVariantRows();
+    }
+  });
+  m.el.addEventListener('input', (ev) => {
+    const input = ev.target.closest('[data-vfield]');
+    if (!input) return;
+    const row = input.closest('[data-vidx]');
+    if (!row) return;
+    const idx = Number(row.dataset.vidx);
+    const field = input.dataset.vfield;
+    if (variants[idx]) {
+      variants[idx][field] = ['price', 'stock'].includes(field) ? Number(input.value) : input.value;
+    }
+  });
+  renderVariantRows();
+
+  m.el.querySelector('[data-ok]').addEventListener('click', async () => {
+    const form = m.el.querySelector('form');
+    const f = formData(form);
+    const hasVars = hasVarsEl.checked;
+    if (hasVars && variants.length === 0) return toast('Vui lòng thêm ít nhất 1 biến thể.', 'error');
+    if (await run(api('admin', 'shared_service_save', {
+      ...f,
+      id: item ? item.id : '',
+      price: Number(f.price) || 0,
+      stock: Number(f.stock) || 0,
+      hasVariants: hasVars,
+      variants: hasVars ? variants : [],
+      active: form.active.checked,
+    }), 'Đã lưu dịch vụ dùng chung.', 'categories')) m.close();
+  });
+}
+
 async function renderCategories() {
-              const list = await get('categories', 'categories');
-              const isSuper = PAGE.access.roleKey === 'super_admin';
-              actions().innerHTML = isSuper ? `<button type="button" id="cat-add" class="${BTN}"><i class="ri-add-line"></i>Thêm danh mục</button>` : '';
-              if (isSuper && actions().querySelector('#cat-add')) actions().querySelector('#cat-add').onclick = () => categoryForm();
+  const [list, sharedServices] = await Promise.all([
+    get('categories', 'categories'),
+    api('admin', 'shared_services').catch(() => []),
+  ]);
+  const isSuper = PAGE.access.roleKey === 'super_admin';
+  actions().innerHTML = isSuper ? `<button type="button" id="cat-add" class="${BTN}"><i class="ri-add-line"></i>Thêm danh mục</button>` : '';
+  if (isSuper && actions().querySelector('#cat-add')) actions().querySelector('#cat-add').onclick = () => categoryForm();
 
               const col = (kind, title) => `<section class="${CARD}">
     ${sectionTitle(title, isSuper ? `<button type="button" data-add="${kind}" class="${BTN_SM}"><i class="ri-add-line"></i>Thêm</button>` : '<span class="text-xs font-medium text-foreground-400">Chỉ xem (NV)</span>')}
@@ -1425,22 +1533,66 @@ async function renderCategories() {
         ` : '<span class="text-xs text-foreground-400">Chỉ xem</span>'}
       </li>`).join('') || '<li class="px-4 py-5 text-sm text-foreground-500">Chưa có danh mục.</li>'}</ul></section>`;
 
-              main().innerHTML = `<div class="grid grid-cols-1 gap-5 lg:grid-cols-3">${col('sport', 'Loại sân')}${col('amenity', 'Tiện ích')}${col('area', 'Khu vực')}</div>`;
-              const root = main();
-              if (isSuper) {
-                on(root, 'click', '[data-add]', (e, el) => categoryForm(null, el.dataset.add));
-                on(root, 'click', '[data-edit]', (e, el) => categoryForm(list.find((c) => c.id === el.dataset.edit)));
-                on(root, 'click', '[data-toggle]', (e, el) => {
-                  const c = list.find((x) => x.id === el.dataset.toggle);
-                  run(api('admin', 'category_toggle', { id: c.id }), c.active ? 'Đã ẩn danh mục.' : 'Đã hiển thị danh mục.', 'categories');
-                });
-                on(root, 'click', '[data-del]', async (e, el) => {
-                  const c = list.find((x) => x.id === el.dataset.del);
-                  if (await confirmBox({ title: `Xóa danh mục "${esc(c.name)}"?`, message: c.courtCount ? `Đang có ${c.courtCount} sân dùng danh mục này — sân vẫn giữ nguyên, chỉ bộ lọc bị mất.` : 'Danh mục sẽ bị xóa khỏi bộ lọc tìm sân.', confirmText: 'Xóa', danger: true }))
-                    run(api('admin', 'category_delete', { id: c.id }), 'Đã xóa danh mục.', 'categories');
-                });
-              }
-            }
+  const sharedSvcHtml = `
+    <section class="${CARD} mt-5">
+      ${sectionTitle('Thuộc tính & Dịch vụ dùng chung (Chủ sân & Quản trị)', isSuper ? `<button type="button" id="adm-sv-add" class="${BTN_SM}"><i class="ri-add-line"></i>Thêm dịch vụ chung</button>` : '<span class="text-xs font-medium text-foreground-400">Chỉ xem (NV)</span>')}
+      <div class="grid grid-cols-1 gap-3 p-4 md:grid-cols-2 lg:grid-cols-3">
+        ${(sharedServices || []).map((s) => {
+          const hasVars = s.hasVariants && Array.isArray(s.variants) && s.variants.length > 0;
+          const catMeta = SVC_CATS[s.category] || SVC_CATS.other;
+          return `
+            <div class="rounded-lg border border-background-200 bg-white p-3.5 ${s.active ? '' : 'opacity-60'}">
+              <div class="flex items-start justify-between gap-2">
+                <div class="min-w-0">
+                  <div class="flex items-center gap-1.5 flex-wrap">
+                    <p class="font-semibold text-sm text-foreground-950">${esc(s.name)}</p>
+                    ${hasVars ? `<span class="rounded bg-primary-100 px-1.5 py-0.5 text-[10px] font-bold text-primary-800">${s.variants.length} phân loại</span>` : ''}
+                  </div>
+                  <p class="mt-0.5 text-xs text-foreground-500"><i class="${catMeta[1]}"></i> ${catMeta[0]} · ${money(s.price)}/${esc(s.unit)} · Tồn ${s.stock}</p>
+                </div>
+                ${isSuper ? `
+                  <div class="flex items-center gap-1 shrink-0">
+                    <button type="button" data-sv-edit="${esc(s.id)}" class="${BTN_SM}" title="Sửa dịch vụ chung"><i class="ri-edit-line"></i></button>
+                    <button type="button" data-sv-del="${esc(s.id)}" class="${BTN_SM_DANGER}" title="Xóa dịch vụ chung"><i class="ri-delete-bin-line"></i></button>
+                  </div>
+                ` : ''}
+              </div>
+              ${hasVars ? `
+                <div class="mt-2.5 flex flex-wrap gap-1 border-t border-background-200 pt-2">
+                  ${s.variants.map((v) => `<span class="rounded bg-background-100 px-2 py-0.5 text-[10px] text-foreground-700">${esc(v.name)} (${money(v.price)})</span>`).join('')}
+                </div>
+              ` : ''}
+            </div>
+          `;
+        }).join('') || '<p class="col-span-full py-4 text-sm text-foreground-500">Chưa có dịch vụ dùng chung.</p>'}
+      </div>
+    </section>
+  `;
+
+  main().innerHTML = `<div class="grid grid-cols-1 gap-5 lg:grid-cols-3">${col('sport', 'Loại sân')}${col('amenity', 'Tiện ích')}${col('area', 'Khu vực')}</div>${sharedSvcHtml}`;
+  const root = main();
+  if (isSuper) {
+    on(root, 'click', '[data-add]', (e, el) => categoryForm(null, el.dataset.add));
+    on(root, 'click', '[data-edit]', (e, el) => categoryForm(list.find((c) => c.id === el.dataset.edit)));
+    on(root, 'click', '[data-toggle]', (e, el) => {
+      const c = list.find((x) => x.id === el.dataset.toggle);
+      run(api('admin', 'category_toggle', { id: c.id }), c.active ? 'Đã ẩn danh mục.' : 'Đã hiển thị danh mục.', 'categories');
+    });
+    on(root, 'click', '[data-del]', async (e, el) => {
+      const c = list.find((x) => x.id === el.dataset.del);
+      if (await confirmBox({ title: `Xóa danh mục "${esc(c.name)}"?`, message: c.courtCount ? `Đang có ${c.courtCount} sân dùng danh mục này — sân vẫn giữ nguyên, chỉ bộ lọc bị mất.` : 'Danh mục sẽ bị xóa khỏi bộ lọc tìm sân.', confirmText: 'Xóa', danger: true }))
+        run(api('admin', 'category_delete', { id: c.id }), 'Đã xóa danh mục.', 'categories');
+    });
+    const addSvBtn = root.querySelector('#adm-sv-add');
+    if (addSvBtn) addSvBtn.onclick = () => sharedServiceForm();
+    on(root, 'click', '[data-sv-edit]', (e, el) => sharedServiceForm((sharedServices || []).find((x) => x.id === el.dataset.svEdit)));
+    on(root, 'click', '[data-sv-del]', async (e, el) => {
+      const s = (sharedServices || []).find((x) => x.id === el.dataset.svDel);
+      if (s && await confirmBox({ title: `Xóa dịch vụ chung "${esc(s.name)}"?`, message: 'Dịch vụ này sẽ bị gỡ khỏi danh sách dùng chung của Chủ sân và Đặt sân.', confirmText: 'Xóa', danger: true }))
+        run(api('admin', 'shared_service_delete', { id: s.id }), 'Đã xóa dịch vụ dùng chung.', 'categories');
+    });
+  }
+}
 
 // =====================================================================
 // NỘI DUNG WEBSITE

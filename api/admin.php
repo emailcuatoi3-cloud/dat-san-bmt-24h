@@ -879,6 +879,121 @@ run_api([
         return true;
     },
 
+    // ---------------- Dịch vụ & Thuộc tính chung (Admin + Chủ sân) ----------------
+    'shared_services' => function () {
+        need('categories');
+        ensure_sitemap_schema();
+        $services = q_all('SELECT * FROM owner_services WHERE is_shared = 1 ORDER BY sort_order, name');
+        $sIds = array_column($services, 'id');
+        $variantsMap = [];
+        if ($sIds) {
+            $vars = q_all('SELECT * FROM service_variants WHERE service_id IN (' . in_list($sIds) . ') ORDER BY sort_order, id', $sIds);
+            foreach ($vars as $v) {
+                $variantsMap[$v['service_id']][] = [
+                    'id' => $v['id'],
+                    'serviceId' => $v['service_id'],
+                    'sku' => $v['sku'],
+                    'name' => $v['name'],
+                    'attributes' => jd($v['attributes'] ?? '{}'),
+                    'price' => (int) $v['price'],
+                    'stock' => (int) $v['stock'],
+                    'active' => (bool) $v['active'],
+                ];
+            }
+        }
+        return array_map(fn($s) => [
+            'id' => $s['id'],
+            'ownerId' => (int) $s['owner_id'],
+            'isShared' => true,
+            'name' => $s['name'],
+            'category' => $s['category'],
+            'sport' => $s['sport'] ?? 'all',
+            'unit' => $s['unit'],
+            'price' => (int) $s['price'],
+            'stock' => (int) $s['stock'],
+            'hasVariants' => (bool) ($s['has_variants'] ?? 0),
+            'attributesSchema' => jd($s['attributes_schema'] ?? '[]'),
+            'variants' => $variantsMap[$s['id']] ?? [],
+            'active' => (bool) $s['active'],
+        ], $services);
+    },
+
+    'shared_service_save' => function () {
+        need('categories');
+        if (admin_access()['roleKey'] !== 'super_admin') fail('Chỉ Quản trị hệ thống mới có quyền thêm/sửa dịch vụ dùng chung.');
+        ensure_sitemap_schema();
+        $name = in_str('name');
+        if (mb_strlen($name) < 2) fail('Vui lòng nhập tên dịch vụ.');
+        $cat = in_array(in_str('category'), ['drink', 'rental', 'food', 'other'], true) ? in_str('category') : 'drink';
+        $sport = in_array(in_str('sport'), ['football', 'badminton', 'all'], true) ? in_str('sport') : 'all';
+        $unit = in_str('unit') ?: 'cái';
+        $price = max(0, in_int('price'));
+        $stock = max(0, in_int('stock'));
+        $active = (input()['active'] ?? true) ? 1 : 0;
+        $hasVariants = !empty(input()['hasVariants']) ? 1 : 0;
+        $attributesSchema = in_arr('attributesSchema');
+        $rawVariants = in_arr('variants');
+
+        if ($hasVariants && $rawVariants) {
+            $varPrices = array_column($rawVariants, 'price');
+            $price = $varPrices ? min(array_map('intval', $varPrices)) : $price;
+            $stock = array_sum(array_map(fn($v) => max(0, (int) ($v['stock'] ?? 0)), $rawVariants));
+        }
+
+        $id = in_str('id');
+        $ownerId = (int) (q_val("SELECT id FROM users WHERE role IN ('owner','admin') ORDER BY id ASC LIMIT 1") ?: 2);
+        if ($id) {
+            $exists = q_one('SELECT id, owner_id FROM owner_services WHERE id = ?', [$id]);
+            if (!$exists) fail('Không tìm thấy dịch vụ.');
+            $ownerId = (int) $exists['owner_id'];
+            q('UPDATE owner_services SET name = ?, category = ?, sport = ?, unit = ?, price = ?, stock = ?, has_variants = ?, attributes_schema = ?, active = ?, is_shared = 1 WHERE id = ?',
+                [$name, $cat, $sport, $unit, $price, $stock, $hasVariants, j($attributesSchema), $active, $id]);
+            audit('categories', 'Cập nhật dịch vụ chung', $name);
+        } else {
+            $id = uid('sv-');
+            q('INSERT INTO owner_services (id, owner_id, name, category, sport, unit, price, stock, has_variants, attributes_schema, active, is_shared, sort_order) VALUES (?,?,?,?,?,?,?,?,?,?,?,1,999)',
+                [$id, $ownerId, $name, $cat, $sport, $unit, $price, $stock, $hasVariants, j($attributesSchema), $active]);
+            audit('categories', 'Thêm dịch vụ chung', $name, '', 'success');
+        }
+
+        if ($hasVariants && $rawVariants) {
+            $keptVarIds = [];
+            foreach ($rawVariants as $idx => $v) {
+                $vid = !empty($v['id']) ? $v['id'] : uid('svvar-');
+                $vname = trim($v['name'] ?? '');
+                if (!$vname) continue;
+                $vsku = trim($v['sku'] ?? '');
+                $vprice = max(0, (int) ($v['price'] ?? $price));
+                $vstock = max(0, (int) ($v['stock'] ?? 0));
+                $vactive = isset($v['active']) ? ($v['active'] ? 1 : 0) : 1;
+                $vattrs = is_array($v['attributes'] ?? null) ? $v['attributes'] : [];
+                $keptVarIds[] = $vid;
+
+                q('INSERT INTO service_variants (id, service_id, owner_id, sku, name, attributes, price, stock, active, sort_order)
+                   VALUES (?,?,?,?,?,?,?,?,?,?)
+                   ON DUPLICATE KEY UPDATE sku = VALUES(sku), name = VALUES(name), attributes = VALUES(attributes), price = VALUES(price), stock = VALUES(stock), active = VALUES(active), sort_order = VALUES(sort_order)',
+                   [$vid, $id, $ownerId, $vsku, $vname, j($vattrs), $vprice, $vstock, $vactive, $idx + 1]);
+            }
+            if ($keptVarIds) {
+                q('DELETE FROM service_variants WHERE service_id = ? AND id NOT IN (' . in_list($keptVarIds) . ')', array_merge([$id], $keptVarIds));
+            }
+        } else {
+            q('DELETE FROM service_variants WHERE service_id = ?', [$id]);
+        }
+        return ['id' => $id];
+    },
+
+    'shared_service_delete' => function () {
+        need('categories');
+        if (admin_access()['roleKey'] !== 'super_admin') fail('Chỉ Quản trị hệ thống mới có quyền xóa dịch vụ dùng chung.');
+        $id = in_str('id');
+        $svc = q_one('SELECT name FROM owner_services WHERE id = ? AND is_shared = 1', [$id]) ?: fail('Không tìm thấy dịch vụ chung.');
+        q('DELETE FROM service_variants WHERE service_id = ?', [$id]);
+        q('DELETE FROM owner_services WHERE id = ? AND is_shared = 1', [$id]);
+        audit('categories', 'Xóa dịch vụ chung', $svc['name'], '', 'danger');
+        return true;
+    },
+
     // ---------------- Nội dung ----------------
     'contents' => function () {
         need('content');

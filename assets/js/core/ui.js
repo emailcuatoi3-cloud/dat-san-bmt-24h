@@ -230,20 +230,20 @@ export function on(root, type, selector, handler) {
 // ---------------- Thành phần hiển thị ----------------
 
 const statusMap = {
-  active: ['Đang hoạt động', 'bg-primary-50 text-primary-700 border-primary-200', 'bg-primary-500'],
-  maintenance: ['Đang bảo trì', 'bg-accent-50 text-accent-800 border-accent-200', 'bg-accent-500'],
+  active: ['Đang hoạt động', 'st-confirmed', 'st-dot-confirmed'],
+  maintenance: ['Đang bảo trì', 'st-pending', 'st-dot-pending'],
   paused: ['Tạm dừng', 'bg-background-100 text-foreground-600 border-background-300', 'bg-foreground-400'],
-  pending: ['Chờ xác nhận', 'bg-accent-50 text-accent-800 border-accent-200', 'bg-accent-500'],
-  confirmed: ['Đã xác nhận', 'bg-primary-50 text-primary-700 border-primary-200', 'bg-primary-500'],
-  cancelled: ['Đã hủy', 'bg-background-100 text-foreground-600 border-background-300', 'bg-foreground-400'],
-  completed: ['Hoàn thành', 'bg-secondary-50 text-secondary-800 border-secondary-200', 'bg-secondary-500'],
+  pending: ['Chờ xác nhận', 'st-pending', 'st-dot-pending'],
+  confirmed: ['Đã xác nhận', 'st-confirmed', 'st-dot-confirmed'],
+  cancelled: ['Đã hủy', 'st-cancelled', 'st-dot-cancelled'],
+  completed: ['Hoàn thành', 'st-completed', 'st-dot-completed'],
 };
 
 export const statusLabel = (status) => (statusMap[status] || statusMap.pending)[0];
 
 export function statusBadge(status) {
   const [label, cls, dot] = statusMap[status] || statusMap.pending;
-  return `<span class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium whitespace-nowrap ${cls}"><span class="w-1.5 h-1.5 rounded-full ${dot}"></span>${label}</span>`;
+  return `<span class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold whitespace-nowrap ${cls}"><span class="w-1.5 h-1.5 rounded-full ${dot}"></span>${label}</span>`;
 }
 
 export function stars(rating, reviewCount) {
