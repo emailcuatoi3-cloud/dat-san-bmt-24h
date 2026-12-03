@@ -428,3 +428,22 @@ html.light .bg-accent-400,
     bottom: 5.25rem;
   }
 }
+
+
+/* Semantic status badges (ro rang o ca Dark Mode lan Light Mode) */
+.st-pending { background-color: rgba(245, 158, 11, 0.16); color: #fcd34d; border-color: rgba(245, 158, 11, 0.45); }
+.st-dot-pending { background-color: #f59e0b; }
+.st-hold { background-color: rgba(14, 165, 233, 0.16); color: #38bdf8; border-color: rgba(14, 165, 233, 0.45); }
+.st-dot-hold { background-color: #0ea5e9; }
+.st-confirmed { background-color: rgba(16, 185, 129, 0.16); color: #34d399; border-color: rgba(16, 185, 129, 0.45); }
+.st-dot-confirmed { background-color: #10b981; }
+.st-completed { background-color: rgba(59, 130, 246, 0.16); color: #93c5fd; border-color: rgba(59, 130, 246, 0.45); }
+.st-dot-completed { background-color: #3b82f6; }
+.st-cancelled { background-color: rgba(244, 63, 94, 0.16); color: #fda4af; border-color: rgba(244, 63, 94, 0.48); }
+.st-dot-cancelled { background-color: #f43f5e; }
+
+html.light .st-pending { background-color: #fef3c7; color: #92400e; border-color: #fcd34d; }
+html.light .st-hold { background-color: #e0f2fe; color: #0369a1; border-color: #7dd3fc; }
+html.light .st-confirmed { background-color: #d1fae5; color: #065f46; border-color: #6ee7b7; }
+html.light .st-completed { background-color: #dbeafe; color: #1e40af; border-color: #93c5fd; }
+html.light .st-cancelled { background-color: #ffe4e6; color: #be123c; border-color: #fda4af; }

@@ -149,10 +149,29 @@ render_page([
         <?php endif; ?>
         <?php render_language_toggle(false, 'hidden sm:flex'); ?>
         <?php render_theme_toggle(false); ?>
-        <a href="<?= url('/chu-san?tab=bookings') ?>" class="relative flex h-9 w-9 items-center justify-center rounded-md border border-background-300 bg-background-100 text-foreground-700 hover:border-primary-400 hover:bg-background-200 hover:text-primary-700" aria-label="Đơn chờ duyệt" title="Đơn chờ duyệt">
-          <i class="ri-notification-3-line text-lg" aria-hidden="true"></i>
-          <span id="owner-bell" class="absolute -right-1 -top-1 hidden min-w-[18px] rounded-full bg-accent-500 px-1 text-center text-xs font-bold leading-[18px] text-white"></span>
-        </a>
+        <div id="owner-notif-wrap" class="relative">
+          <button type="button" id="owner-bell-btn" class="relative flex h-9 w-9 cursor-pointer items-center justify-center rounded-md border border-background-300 bg-background-100 text-foreground-700 transition-colors hover:border-primary-400 hover:bg-background-200 hover:text-primary-700" aria-label="Thông báo đơn đặt sân" aria-expanded="false" aria-controls="owner-notif-panel">
+            <i class="ri-notification-3-line text-lg" aria-hidden="true"></i>
+            <span id="owner-bell" class="absolute -right-1 -top-1 hidden min-w-[18px] rounded-full bg-accent-500 px-1 text-center text-xs font-bold leading-[18px] text-white"></span>
+          </button>
+          <div id="owner-notif-panel" class="hidden absolute right-0 top-full z-50 mt-2 w-80 sm:w-96 overflow-hidden rounded-lg border border-background-300 bg-background-100 shadow-xl">
+            <div class="flex items-center justify-between gap-2 border-b border-background-200 px-3.5 py-2.5">
+              <div class="min-w-0">
+                <p class="font-heading text-xs font-bold uppercase tracking-wide text-foreground-900">Thông báo đơn sân</p>
+                <p id="owner-notif-sub" class="text-[11px] text-foreground-500">Đang cập nhật theo thời gian thực</p>
+              </div>
+              <button type="button" id="owner-push-btn" class="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-primary-300 bg-primary-50 px-2 py-1 text-[11px] font-semibold text-primary-700 hover:bg-primary-100">
+                <i class="ri-notification-badge-line"></i><span>Bật đẩy</span>
+              </button>
+            </div>
+            <div id="owner-notif-list" class="max-h-80 divide-y divide-background-200 overflow-y-auto">
+              <p class="p-4 text-center text-xs text-foreground-500">Không có thông báo mới.</p>
+            </div>
+            <div class="border-t border-background-200 bg-background-50 px-3.5 py-2 text-center">
+              <a href="<?= url('/chu-san?tab=bookings') ?>" id="owner-notif-all" class="text-xs font-semibold text-primary-700 hover:underline">Xem tất cả đơn đặt sân &rarr;</a>
+            </div>
+          </div>
+        </div>
         <button type="button" id="counter-btn" class="hidden items-center gap-1.5 whitespace-nowrap rounded-md bg-primary-500 px-3.5 py-2 text-sm font-semibold text-white hover:bg-primary-600 md:inline-flex"><i class="ri-add-line" aria-hidden="true"></i>Tạo đơn tại quầy</button>
         <button type="button" data-logout class="flex h-9 w-9 items-center justify-center rounded-md border border-background-300 bg-background-100 text-foreground-700 hover:border-accent-400 hover:bg-accent-50/20 hover:text-accent-600" aria-label="Đăng xuất" title="Đăng xuất"><i class="ri-logout-box-r-line text-lg" aria-hidden="true"></i></button>
       </div>

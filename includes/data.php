@@ -131,6 +131,17 @@ function map_booking(array $r): array
     $raw = $r['status'];
     $expired = is_expired_hold($r);
     $status = $expired ? 'cancelled' : (($raw === 'confirmed' && session_ended($r['booking_date'], $slots)) ? 'completed' : $raw);
+    $cancelledBy = (string) ($r['cancelled_by'] ?? '');
+    if ($status === 'cancelled' && $cancelledBy === '') {
+        $cancelReasonText = (string) ($r['cancel_reason'] ?? '');
+        if ($expired || str_contains($cancelReasonText, '5 phút') || str_contains($cancelReasonText, 'Hết thời gian')) {
+            $cancelledBy = 'system';
+        } elseif (!empty($r['reject_reason'])) {
+            $cancelledBy = 'owner';
+        } elseif (!empty($r['cancel_reason'])) {
+            $cancelledBy = 'customer';
+        }
+    }
     return [
         'id' => $r['id'],
         'code' => $r['code'],
@@ -166,12 +177,180 @@ function map_booking(array $r): array
         'expiredHold' => $expired,
         'rejectReason' => $r['reject_reason'],
         'cancelReason' => $expired ? 'Hết thời gian giữ sân do chưa xác nhận tiền cọc.' : $r['cancel_reason'],
+        'cancelledBy' => $cancelledBy,
+        'actionLog' => jd($r['action_log'] ?? '[]'),
         'holdExpiresAt' => iso($r['hold_expires_at']),
         'approvedAt' => iso($r['approved_at'] ?? null),
         'checkedInAt' => iso($r['checked_in_at']),
         'note' => (string) $r['note'],
         'createdAt' => iso($r['created_at']),
     ];
+}
+
+/** Ghi thêm một mốc nhật ký thao tác vào action_log JSON của đơn đặt sân. */
+function append_booking_log(?string $existingJson, string $actor, string $action, string $detail = ''): string
+{
+    $list = jd($existingJson ?? '[]');
+    if (!is_array($list)) $list = [];
+    $list[] = [
+        'at' => date('c'),
+        'actor' => $actor,
+        'action' => $action,
+        'detail' => $detail,
+    ];
+    return j(array_slice($list, -40));
+}
+
+if (!defined('EXTRA_SERVICES')) {
+    define('EXTRA_SERVICES', [
+        'bong' => ['Thuê bóng thi đấu', 30000],
+        'bib' => ['Thuê áo bib (bộ 10 áo)', 40000],
+        'vot' => ['Thuê vợt cầu lông', 20000],
+        'cau' => ['Ống cầu lông (3 quả)', 45000],
+    ]);
+}
+
+/** Phân giải dịch vụ thêm & biến thể đa thuộc tính dùng chung (khách đặt + tạo tại quầy). */
+function resolve_booking_extras(array $rawExtras): array
+{
+    $items = [];
+    $total = 0;
+    foreach ($rawExtras as $item) {
+        if (is_string($item)) {
+            $sid = trim($item);
+            if (isset(EXTRA_SERVICES[$sid])) {
+                $p = (int) EXTRA_SERVICES[$sid][1];
+                $items[] = [
+                    'id' => $sid, 'variantId' => '', 'label' => EXTRA_SERVICES[$sid][0],
+                    'variantName' => '', 'price' => $p, 'quantity' => 1, 'total' => $p,
+                ];
+                $total += $p;
+                continue;
+            }
+            $svc = q_one('SELECT * FROM owner_services WHERE id = ?', [$sid]);
+            if ($svc) {
+                $p = (int) $svc['price'];
+                $items[] = [
+                    'id' => $svc['id'], 'variantId' => '', 'label' => $svc['name'],
+                    'variantName' => '', 'price' => $p, 'quantity' => 1, 'total' => $p,
+                ];
+                $total += $p;
+            }
+            continue;
+        }
+
+        if (is_array($item)) {
+            $sid = trim((string) ($item['id'] ?? ''));
+            $vid = trim((string) ($item['variantId'] ?? ''));
+            $qty = max(1, (int) ($item['quantity'] ?? 1));
+
+            if ($vid) {
+                $var = q_one('SELECT v.*, s.name as service_name FROM service_variants v JOIN owner_services s ON v.service_id = s.id WHERE v.id = ?', [$vid]);
+                if ($var) {
+                    $p = (int) $var['price'];
+                    $t = $p * $qty;
+                    $items[] = [
+                        'id' => $var['service_id'], 'variantId' => $var['id'], 'sku' => $var['sku'],
+                        'label' => $var['service_name'], 'variantName' => $var['name'],
+                        'price' => $p, 'quantity' => $qty, 'total' => $t,
+                    ];
+                    $total += $t;
+                    continue;
+                }
+            }
+
+            if ($sid) {
+                $svc = q_one('SELECT * FROM owner_services WHERE id = ?', [$sid]);
+                if ($svc) {
+                    $p = (int) $svc['price'];
+                    $t = $p * $qty;
+                    $items[] = [
+                        'id' => $svc['id'], 'variantId' => '', 'label' => $svc['name'],
+                        'variantName' => '', 'price' => $p, 'quantity' => $qty, 'total' => $t,
+                    ];
+                    $total += $t;
+                    continue;
+                }
+                if (isset(EXTRA_SERVICES[$sid])) {
+                    $p = (int) EXTRA_SERVICES[$sid][1];
+                    $t = $p * $qty;
+                    $items[] = [
+                        'id' => $sid, 'variantId' => '', 'label' => EXTRA_SERVICES[$sid][0],
+                        'variantName' => '', 'price' => $p, 'quantity' => $qty, 'total' => $t,
+                    ];
+                    $total += $t;
+                }
+            }
+        }
+    }
+    return ['items' => $items, 'total' => $total];
+}
+
+/** Hoàn lại số lượng tồn kho của các dịch vụ / biến thể khi đơn bị hủy. */
+function restore_booking_extras_stock(string $bookingId): void
+{
+    $b = q_one('SELECT extras FROM bookings WHERE id = ?', [$bookingId]);
+    if (!$b || empty($b['extras'])) return;
+    $items = jd($b['extras']);
+    if (!is_array($items)) return;
+    foreach ($items as $it) {
+        $qty = (int) ($it['quantity'] ?? 1);
+        if (!empty($it['variantId'])) {
+            q('UPDATE service_variants SET stock = stock + ? WHERE id = ?', [$qty, $it['variantId']]);
+            q('UPDATE owner_services SET stock = stock + ? WHERE id = ?', [$qty, $it['id']]);
+        } elseif (!empty($it['id'])) {
+            q('UPDATE owner_services SET stock = stock + ? WHERE id = ?', [$qty, $it['id']]);
+        }
+    }
+}
+
+/** Giá mỗi giờ tại một khung giờ theo bảng giá của sân. */
+function court_price_at(array $court, string $slot): int
+{
+    $m = slot_to_minutes($slot);
+    foreach ($court['priceBands'] ?? [] as $b) {
+        if ($m >= slot_to_minutes((string) $b['start']) && $m < slot_to_minutes((string) $b['end'])) return (int) $b['price'];
+    }
+    return (int) ($court['pricePerHour'] ?? 0);
+}
+
+/** Tiền sân cho một lượt chơi (60/90/120p + ma trận đa thuộc tính Đắk Lắk). */
+function court_price_calc(array $court, string $start, int $duration, string $fieldType = '', string $spaceType = 'outdoor', string $bookingType = 'single', int $sessions = 1): int
+{
+    $total = 0;
+    $remain = $duration;
+    $cursor = slot_to_minutes($start);
+    while ($remain > 0) {
+        $chunk = min(60, $remain);
+        $slotStr = sprintf('%02d:%02d', intdiv($cursor, 60) % 24, $cursor % 60);
+        $total += court_price_at($court, $slotStr) * $chunk / 60;
+        $remain -= $chunk;
+        $cursor += $chunk;
+    }
+
+    $types = (isset($court['fieldTypes']) && is_array($court['fieldTypes']) && count($court['fieldTypes']) > 0)
+        ? $court['fieldTypes']
+        : (($court['sport'] ?? 'football') === 'football' ? ['Sân 5 người', 'Sân 7 người'] : ['Sân tiêu chuẩn', 'Sân VIP']);
+    if ($fieldType && in_array($fieldType, $types, true)) {
+        $idx = array_search($fieldType, $types, true);
+        if ($idx > 0) {
+            $step = isset($court['fieldPriceStep']) && is_numeric($court['fieldPriceStep'])
+                ? (int) $court['fieldPriceStep']
+                : (($court['sport'] ?? 'football') === 'football' ? 140000 : 30000);
+            $total += (int) (($step * ($duration / 60)) * $idx);
+        }
+    }
+
+    if ($spaceType === 'indoor' && ($court['sport'] ?? '') === 'football') {
+        $total += (int) (30000 * ($duration / 60));
+    }
+
+    if ($bookingType === 'recurring') {
+        $total = (int) (round(($total * 0.9) / 1000) * 1000);
+    }
+
+    $sessionPrice = (int) (round($total / 1000) * 1000);
+    return $sessionPrice * max(1, $sessions);
 }
 
 /** Câu SELECT đơn kèm slug + địa chỉ sân. */
@@ -190,9 +369,24 @@ function auto_complete_bookings(): void
 
 function auto_cancel_expired_holds(): void
 {
-    q("UPDATE bookings SET status = 'cancelled', cancel_reason = 'Hết thời gian giữ chỗ (5 phút) do chưa thanh toán tiền cọc.'
-       WHERE source = 'online' AND status IN ('pending', 'confirmed') AND payment_status = 'unpaid'
-         AND hold_expires_at IS NOT NULL AND hold_expires_at <= NOW()");
+    if (function_exists('ensure_sitemap_schema')) {
+        ensure_sitemap_schema();
+    }
+    $expiredRows = q_all(
+        "SELECT id, extras, action_log FROM bookings
+         WHERE source = 'online' AND status IN ('pending', 'confirmed') AND payment_status = 'unpaid'
+           AND hold_expires_at IS NOT NULL AND hold_expires_at <= NOW()"
+    );
+    if (!$expiredRows) return;
+    foreach ($expiredRows as $er) {
+        restore_booking_extras_stock($er['id']);
+        $newLog = append_booking_log($er['action_log'] ?? '[]', 'Hệ thống', 'Tự động hủy đơn', 'Quá hạn giữ chỗ 5 phút chưa thanh toán tiền cọc');
+        try {
+            q("UPDATE bookings SET status = 'cancelled', cancel_reason = 'Hết thời gian giữ chỗ (5 phút) do chưa thanh toán tiền cọc.', cancelled_by = 'system', action_log = ? WHERE id = ?", [$newLog, $er['id']]);
+        } catch (Throwable $e) {
+            q("UPDATE bookings SET status = 'cancelled', cancel_reason = 'Hết thời gian giữ chỗ (5 phút) do chưa thanh toán tiền cọc.' WHERE id = ?", [$er['id']]);
+        }
+    }
 
     // Đồng bộ hủy lịch cố định tương ứng nếu đơn đặt sân giữ chỗ bị hủy
     q("UPDATE recurring_bookings rb
@@ -862,21 +1056,21 @@ function create_owner_request(array $user, array $d): array
 
 // ======================= DỊCH VỤ & BIẾN THỂ (ĐA THUỘC TÍNH) =======================
 
-/** Lấy danh sách dịch vụ kèm biến thể phục vụ đặt sân và quản lý */
+/** Lấy danh sách dịch vụ kèm biến thể phục vụ đặt sân và quản lý (gồm dịch vụ chung Admin/Hệ thống + dịch vụ riêng của chủ sân) */
 function services_with_variants(int $ownerId = 0, string $sport = ''): array
 {
     ensure_sitemap_schema();
     $sql = 'SELECT * FROM owner_services WHERE active = 1';
     $params = [];
     if ($ownerId > 0) {
-        $sql .= ' AND owner_id = ?';
+        $sql .= ' AND (owner_id = ? OR is_shared = 1)';
         $params[] = $ownerId;
     }
     if ($sport !== '' && in_array($sport, ['football', 'badminton'], true)) {
         $sql .= " AND (sport = ? OR sport = 'all')";
         $params[] = $sport;
     }
-    $sql .= ' ORDER BY sort_order, name';
+    $sql .= ' ORDER BY is_shared DESC, sort_order, name';
     $services = q_all($sql, $params);
     if (!$services && $ownerId > 0) {
         $fbSql = 'SELECT * FROM owner_services WHERE active = 1';
@@ -885,7 +1079,7 @@ function services_with_variants(int $ownerId = 0, string $sport = ''): array
             $fbSql .= " AND (sport = ? OR sport = 'all')";
             $fbParams[] = $sport;
         }
-        $fbSql .= ' ORDER BY sort_order, name';
+        $fbSql .= ' ORDER BY is_shared DESC, sort_order, name';
         $services = q_all($fbSql, $fbParams);
     }
     $sIds = array_column($services, 'id');
@@ -908,6 +1102,7 @@ function services_with_variants(int $ownerId = 0, string $sport = ''): array
         return [
             'id' => $s['id'],
             'ownerId' => (int) $s['owner_id'],
+            'isShared' => (bool) ($s['is_shared'] ?? 0),
             'name' => $s['name'],
             'category' => $s['category'],
             'sport' => $s['sport'] ?? 'all',

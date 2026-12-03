@@ -71,7 +71,23 @@ run_api([
             fail('Đã qua mốc hủy ' . CANCEL_CUTOFF_HOURS . ' giờ — vui lòng gọi ' . HOTLINE . ' để chủ sân hỗ trợ.');
         }
         $reason = mb_substr(in_str('reason'), 0, 250) ?: 'Khách hàng đã hủy đơn';
-        q("UPDATE bookings SET status = 'cancelled', cancel_reason = ? WHERE id = ?", [$reason, $row['id']]);
+        ensure_sitemap_schema();
+        restore_booking_extras_stock($row['id']);
+        $newLog = append_booking_log($row['action_log'] ?? '[]', $row['customer_name'] ?: 'Khách hàng', 'Khách tự hủy đơn', $reason);
+        q("UPDATE bookings SET status = 'cancelled', cancel_reason = ?, cancelled_by = 'customer', action_log = ? WHERE id = ?", [$reason, $newLog, $row['id']]);
+        q("UPDATE recurring_bookings SET status = 'cancelled' WHERE note LIKE ?", ['%Đơn gốc: ' . $row['code'] . '%']);
+
+        $court = q_one('SELECT owner_id, name FROM courts WHERE id = ?', [$row['court_id']]);
+        $ownerId = (int) ($court['owner_id'] ?? 1);
+        if ($ownerId > 0) {
+            push_notification(
+                $ownerId,
+                'Khách hủy đơn #' . $row['code'],
+                ($row['customer_name'] ?: 'Khách') . ' đã hủy đơn ngày ' . date('d/m/Y', strtotime($row['booking_date'])) . '. Lý do: ' . $reason,
+                'booking',
+                '/chu-san?tab=bookings'
+            );
+        }
 
         // Nếu đơn đã cọc hoặc thanh toán -> tự động tạo bản ghi hoàn cọc vào bảng refunds
         if (in_array($row['payment_status'], ['paid', 'deposit_paid'], true)) {
@@ -81,8 +97,6 @@ run_api([
             $accName = in_str('refundName');
             $bankInfo = trim($bank . ' ' . $acc . ' (' . $accName . ')');
             $refNote = 'Hoàn cọc hủy trước ' . CANCEL_CUTOFF_HOURS . 'h' . ($bankInfo ? ": $bankInfo" : '');
-            $court = q_one('SELECT owner_id, name FROM courts WHERE id = ?', [$row['court_id']]);
-            $ownerId = (int) ($court['owner_id'] ?? 1);
             $refId = uid('ref-');
             q('INSERT INTO refunds (id, owner_id, booking_code, customer_name, court_name, amount, method, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW())', [
                 $refId,
@@ -95,7 +109,6 @@ run_api([
                 $refNote,
             ]);
 
-            // Bắn thông báo đến chủ sân
             if ($ownerId > 0) {
                 push_notification(
                     $ownerId,
@@ -107,7 +120,11 @@ run_api([
             }
         }
 
-        return map_booking(q_one(BOOKING_SELECT . ' WHERE b.id = ?', [$row['id']]));
+        $mapped = map_booking(q_one(BOOKING_SELECT . ' WHERE b.id = ?', [$row['id']]));
+        require_once __DIR__ . '/../includes/mailer.php';
+        @send_booking_status_email($mapped, 'cancelled', $reason, 'customer');
+
+        return $mapped;
     },
 
     'invoices' => function () {
