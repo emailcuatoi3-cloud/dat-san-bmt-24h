@@ -445,8 +445,10 @@ run_api([
         }
 
         $slots = slots_in_range($start, $duration);
-        $clash = slots_conflict($court['id'], $date, $start, $duration, '', $actualFieldType, $spaceType);
-        if ($clash) fail('Khung giờ ' . implode(', ', $clash) . ' vừa có người đặt. Vui lòng chọn khung giờ khác.');
+        if ($bookingType !== 'recurring') {
+            $clash = slots_conflict($court['id'], $date, $start, $duration, '', $actualFieldType, $spaceType);
+            if ($clash) fail('Khung giờ ' . implode(', ', $clash) . ' vừa có người đặt. Vui lòng chọn khung giờ khác.');
+        }
 
         $recurringWeekdays = array_values(array_unique(array_filter(array_map('intval', in_arr('recurringWeekdays')), fn($d) => $d >= 1 && $d <= 7)));
         if ($bookingType === 'recurring' && empty($recurringWeekdays)) {
@@ -485,7 +487,7 @@ run_api([
 
         $parsedExtras = resolve_booking_extras(in_arr('extras'));
         $extrasTotal = $parsedExtras['total'];
-        $courtFee = court_price($court, $start, $duration, $fieldType, $spaceType, $bookingType, $sessions);
+        $courtFee = court_price($court, $start, $duration, $actualFieldType, $spaceType, $bookingType, $sessions);
         $subtotal = $courtFee + $extrasTotal;
         $discount = 0;
         $promoCode = null;

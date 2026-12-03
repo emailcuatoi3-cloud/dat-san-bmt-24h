@@ -45,7 +45,7 @@ export async function approveBooking(b) {
   isApproving = true;
   try {
     const updated = await setStatus(b, 'confirmed');
-    toast(updated?.paymentStatus === 'unpaid' ? `Đã duyệt đơn ${b.code}. Khách có 5 phút để chuyển cọc giữ sân.` : `Đã duyệt đơn ${b.code}.`);
+    toast(updated?.paymentStatus === 'unpaid' ? `Đã duyệt đơn ${b.code}. Khách có 15 phút để chuyển cọc giữ sân.` : `Đã duyệt đơn ${b.code}.`);
     rerender();
   } catch (e) {
     toast(e.message, 'error');
@@ -98,14 +98,14 @@ export async function checkIn(b, code = '') {
 
 export function bookingStatusPill(b) {
   if ((b.status === 'pending' || b.status === 'confirmed') && b.source === 'online' && b.approvedAt && b.paymentStatus === 'unpaid' && b.holdExpiresAt) {
-    return `<span class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold whitespace-nowrap st-hold"><span class="h-1.5 w-1.5 rounded-full st-dot-hold animate-pulse"></span>Đã duyệt · Chờ cọc 5p</span>`;
+    return `<span class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold whitespace-nowrap st-hold"><span class="h-1.5 w-1.5 rounded-full st-dot-hold animate-pulse"></span>Đã duyệt · Chờ cọc 15p</span>`;
   }
   return statusBadge(b.status);
 }
 
 export function cancelActorText(b) {
   if (b.status !== 'cancelled') return '';
-  if (b.cancelledBy === 'system') return 'Hệ thống hủy (quá hạn cọc 5p)';
+  if (b.cancelledBy === 'system') return 'Hệ thống hủy (quá hạn cọc 15p)';
   if (b.cancelledBy === 'owner' || (!b.cancelledBy && b.rejectReason)) return b.approvedAt ? 'Chủ sân đã hủy' : 'Chủ sân từ chối';
   if (b.cancelledBy && b.cancelledBy.startsWith('staff:')) return `Nhân viên hủy (${b.cancelledBy.slice(6)})`;
   if (b.cancelledBy === 'customer' || (!b.cancelledBy && b.cancelReason)) return 'Khách tự hủy';
@@ -224,7 +224,7 @@ function buildBookingTimeline(b) {
       at: b.approvedAt,
       actor: 'Chủ sân',
       action: 'Đã duyệt đơn',
-      detail: b.paymentStatus === 'unpaid' && b.source === 'online' ? 'Mở cổng cọc VietQR (5 phút)' : 'Xác nhận lịch chơi',
+      detail: b.paymentStatus === 'unpaid' && b.source === 'online' ? 'Mở cổng cọc VietQR (15 phút)' : 'Xác nhận lịch chơi',
     });
   }
   if (['deposit_paid', 'paid', 'refunded'].includes(b.paymentStatus)) {

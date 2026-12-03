@@ -210,13 +210,37 @@ run_api([
         sort($weekdays);
         if (!$weekdays) fail('Vui lòng chọn ít nhất 1 ngày trong tuần.');
         $startSlot = in_str('startSlot') ?: '18:00';
+        if (!preg_match('/^\d{2}:\d{2}$/', $startSlot)) fail('Khung giờ bắt đầu không hợp lệ.');
         $duration = in_int('durationMinutes', 60);
         if (!in_array($duration, [60, 90, 120], true)) $duration = 60;
         $startDate = in_str('startDate') ?: date('Y-m-d');
         $endDate = in_str('endDate') ?: date('Y-m-d', strtotime('+30 days'));
         if ($endDate < $startDate) fail('Ngày kết thúc phải từ ngày bắt đầu trở đi.');
-        $hours = $duration / 60;
-        $price = (int) round($court['pricePerHour'] * $hours);
+
+        // Kiểm tra trùng lịch trên toàn bộ chu kỳ ngày cố định
+        $rangeEndExclusive = date('Y-m-d', strtotime($endDate . ' +1 day'));
+        $rangeAvail = recurring_range_availability($startDate, $rangeEndExclusive, $weekdays);
+        $candStart = slot_to_minutes($startSlot);
+        $candEnd = $candStart + $duration;
+        $occItems = $rangeAvail['occupiedDetails'][$court['id']] ?? [];
+        foreach ($occItems as $it) {
+            $iStart = isset($it['startMin']) ? (int) $it['startMin'] : slot_to_minutes((string) $it['slot']);
+            $iEnd = isset($it['endMin']) ? (int) $it['endMin'] : ($iStart + 60);
+            if ($candStart < $iEnd && $candEnd > $iStart) {
+                fail('Khung giờ ' . $startSlot . ' bị trùng lịch vào một số ngày trong chu kỳ bạn chọn. Vui lòng chọn khung giờ khác.');
+            }
+        }
+        $blkItems = $rangeAvail['blockedDetails'][$court['id']] ?? [];
+        foreach ($blkItems as $bItem) {
+            $bStart = slot_to_minutes((string) ($bItem['slot'] ?? $bItem));
+            $bEnd = $bStart + 60;
+            if ($candStart < $bEnd && $candEnd > $bStart) {
+                fail('Khung giờ ' . $startSlot . ' có ngày đang bị chủ sân khóa trong chu kỳ bạn chọn.');
+            }
+        }
+
+        $spaceType = $court['sport'] === 'badminton' ? 'indoor' : 'outdoor';
+        $price = court_price_calc($court, $startSlot, $duration, '', $spaceType, 'recurring', 1);
         $id = uid('rec-');
         q('INSERT INTO recurring_bookings (id, court_id, court_name, owner_id, customer_id, customer_name, customer_phone, weekdays, start_slot, duration_minutes, start_date, end_date, price_per_session, status, note) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
             [$id, $court['id'], $court['name'], $court['ownerId'], $u['id'], $u['full_name'] ?: $u['email'], $u['phone'], j($weekdays), $startSlot, $duration, $startDate, $endDate, $price, 'active', mb_substr(in_str('note'), 0, 400)]);

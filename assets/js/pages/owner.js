@@ -15,7 +15,7 @@ import {
   renderSitemapStaff,
   renderSitemapSettings,
   renderSitemapAccount,
-} from './owner-sitemap.js?v=20261122_03';
+} from './owner-sitemap.js?v=20261202_02';
 
 const RENDER = {
   overview: renderSitemapOverview,
@@ -219,7 +219,7 @@ function renderOwnerNotifPanel() {
         <button type="button" data-notif-bk="${esc(b.id)}" class="flex w-full cursor-pointer items-start gap-2.5 px-3.5 py-2.5 text-left hover:bg-background-200/70 transition-colors">
           <span class="mt-1.5 h-2 w-2 shrink-0 rounded-full st-dot-hold animate-pulse"></span>
           <div class="min-w-0 flex-1">
-            <p class="truncate text-xs font-semibold text-foreground-950">#${esc(b.code)} · Chờ khách cọc 5p</p>
+            <p class="truncate text-xs font-semibold text-foreground-950">#${esc(b.code)} · Chờ khách cọc 15p</p>
             <p class="mt-0.5 truncate text-[11px] text-foreground-500">${esc(b.customerName)} · ${dateText(b.date)} · ${slotText(b)}</p>
           </div>
         </button>`);
@@ -277,7 +277,7 @@ async function syncOwnerRealtime() {
           sendBrowserPush(`Đơn mới chờ duyệt #${b.code}`, msg, b);
           addLiveNotif('new', `Đơn mới #${b.code}`, msg, b);
         } else if (prev && prev.status !== 'cancelled' && b.status === 'cancelled' && b.cancelledBy !== 'owner') {
-          const who = b.cancelledBy === 'system' ? 'Hệ thống tự hủy (quá hạn cọc 5p)' : 'Khách hàng vừa hủy đơn';
+          const who = b.cancelledBy === 'system' ? 'Hệ thống tự hủy (quá hạn cọc 15p)' : 'Khách hàng vừa hủy đơn';
           const msg = `${who}: ${b.customerName} · ${b.courtName} (${slotText(b)})`;
           toast(`⚠️ #${b.code}: ${who}`, 'error');
           playNotifSound(392.0);

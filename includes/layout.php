@@ -249,7 +249,7 @@ function render_site_header(bool $tr): void
     ];
     $aboutMenu = [
         ['/gioi-thieu#ve-bmt', 'Về BMT 24H', 'ri-information-line', 'Câu chuyện, sứ mệnh và các cột mốc phát triển'],
-        ['/gioi-thieu#chinh-sach', 'Chính sách đặt, hủy, hoàn cọc', 'ri-shield-check-line', 'Quy định đặt cọc, giữ chỗ 5 phút và hoàn cọc'],
+        ['/gioi-thieu#chinh-sach', 'Chính sách đặt, hủy, hoàn cọc', 'ri-shield-check-line', 'Quy định đặt cọc, giữ chỗ 15 phút và hoàn cọc'],
         ['/gioi-thieu#faq', 'Câu hỏi thường gặp', 'ri-question-answer-line', 'Giải đáp nhanh thắc mắc của người chơi'],
     ];
     $isActive = function ($item) use ($path, $sport) {
@@ -348,11 +348,52 @@ function render_site_header(bool $tr): void
         <i class="ri-heart-3-line text-lg" aria-hidden="true"></i>
         <span data-fav-count class="absolute -right-0.5 -top-0.5 <?= $favCount ? 'flex' : 'hidden' ?> h-4 min-w-[16px] items-center justify-center rounded-full bg-accent-500 px-1 text-[10px] font-bold text-background-950"><?= $favCount > 9 ? '9+' : $favCount ?></span>
       </a>
-      <?php if ($u): ?>
-      <a href="<?= url('/tai-khoan?tab=notifications') ?>" title="Thông báo" aria-label="Thông báo" <?= tcls($tr, 'text-white hover:bg-white/15', 'text-foreground-600 hover:bg-background-100 hover:text-primary-600', 'relative flex h-8 w-8 cursor-pointer items-center justify-center rounded-md transition-colors') ?>>
-        <i class="ri-notification-3-line text-lg" aria-hidden="true"></i>
-        <?php if ($unreadNotif): ?><span class="absolute -right-0.5 -top-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-primary-500 px-1 text-[10px] font-bold text-white"><?= $unreadNotif > 9 ? '9+' : $unreadNotif ?></span><?php endif; ?>
-      </a>
+      <?php if ($u):
+        $hdrNotifs = [];
+        try {
+          $hdrNotifs = q_all('SELECT id, title, body, link, is_read, created_at FROM notifications WHERE user_id = ? ORDER BY created_at DESC LIMIT 6', [(int) $u['id']]);
+        } catch (Throwable $e) {}
+      ?>
+      <div id="hdr-notif-wrap" class="relative">
+        <a href="<?= url('/tai-khoan?tab=notifications') ?>" id="hdr-notif-btn" aria-label="Thông báo" aria-expanded="false" <?= tcls($tr, 'text-white hover:bg-white/15', 'text-foreground-600 hover:bg-background-100 hover:text-primary-600', 'relative flex h-8 w-8 cursor-pointer items-center justify-center rounded-md transition-colors') ?>>
+          <i class="ri-notification-3-line text-lg" aria-hidden="true"></i>
+          <?php if ($unreadNotif): ?><span class="absolute -right-0.5 -top-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-primary-500 px-1 text-[10px] font-bold text-white"><?= $unreadNotif > 9 ? '9+' : $unreadNotif ?></span><?php endif; ?>
+        </a>
+        <div id="hdr-notif-panel" class="hidden absolute right-0 top-[calc(100%+10px)] z-50 w-80 overflow-hidden rounded-xl border border-background-200 bg-background-50 shadow-xl" style="width:320px;max-width:calc(100vw - 2rem)">
+          <div class="flex items-center justify-between gap-2 border-b border-background-200 bg-background-100 px-3.5 py-2.5">
+            <span class="font-heading text-xs font-bold uppercase tracking-wide text-foreground-900">Thông báo</span>
+            <?php if ($unreadNotif): ?><span class="rounded-full bg-primary-500 px-2 py-0.5 text-[10px] font-bold text-white"><?= $unreadNotif ?> mới</span><?php endif; ?>
+          </div>
+          <div class="max-h-80 divide-y divide-background-200 overflow-y-auto">
+            <?php if ($hdrNotifs): foreach ($hdrNotifs as $hn):
+              $hnHref = url($hn['link'] ?: '/tai-khoan?tab=notifications');
+              $hnUnread = empty($hn['is_read']);
+            ?>
+              <a href="<?= e($hnHref) ?>" class="flex items-start gap-2.5 px-3.5 py-2.5 text-left transition-colors hover:bg-background-100 <?= $hnUnread ? 'bg-primary-50/40' : '' ?>">
+                <span class="mt-1.5 h-2 w-2 shrink-0 rounded-full <?= $hnUnread ? 'bg-primary-500' : 'bg-background-300' ?>"></span>
+                <span class="min-w-0 flex-1">
+                  <span class="block truncate text-xs font-semibold text-foreground-950"><?= e($hn['title']) ?></span>
+                  <?php if (!empty($hn['body'])): ?><span class="mt-0.5 block line-clamp-2 text-[11px] text-foreground-500"><?= e($hn['body']) ?></span><?php endif; ?>
+                  <span class="mt-0.5 block text-[10px] text-foreground-400"><?= e(date('H:i d/m/Y', strtotime((string) $hn['created_at']))) ?></span>
+                </span>
+              </a>
+            <?php endforeach; else: ?>
+              <p class="p-4 text-center text-xs text-foreground-500">Chưa có thông báo nào.</p>
+            <?php endif; ?>
+          </div>
+          <div class="border-t border-background-200 bg-background-100 px-3.5 py-2 text-center">
+            <a href="<?= url('/tai-khoan?tab=notifications') ?>" class="text-xs font-semibold text-primary-600 hover:underline">Xem tất cả thông báo &rarr;</a>
+          </div>
+        </div>
+      </div>
+      <script>
+        (function(){
+          var w = document.getElementById('hdr-notif-wrap'), p = document.getElementById('hdr-notif-panel'), b = document.getElementById('hdr-notif-btn'), t = 0;
+          if (!w || !p || !b) return;
+          w.addEventListener('mouseenter', function(){ clearTimeout(t); p.classList.remove('hidden'); b.setAttribute('aria-expanded','true'); });
+          w.addEventListener('mouseleave', function(){ t = setTimeout(function(){ p.classList.add('hidden'); b.setAttribute('aria-expanded','false'); }, 180); });
+        })();
+      </script>
       <?php endif; ?>
       <?php render_language_toggle($tr); ?>
       <?php render_theme_toggle($tr); ?>
