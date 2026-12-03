@@ -85,9 +85,21 @@ run_api([
                 'Khách hủy đơn #' . $row['code'],
                 ($row['customer_name'] ?: 'Khách') . ' đã hủy đơn ngày ' . date('d/m/Y', strtotime($row['booking_date'])) . '. Lý do: ' . $reason,
                 'booking',
-                '/chu-san?tab=bookings'
+                '/chu-san?tab=bookings',
+                'ow_cancel:' . $row['code'],
+                'owner',
+                ['ownerPref' => 'cancel', 'bookingId' => $row['id'], 'bookingCode' => $row['code']]
             );
         }
+        notify_admins(
+            'Khách hủy đơn #' . $row['code'],
+            ($row['customer_name'] ?: 'Khách') . ' đã hủy đơn tại ' . ($row['court_name'] ?: 'sân') . '. Lý do: ' . $reason,
+            'booking',
+            '/quan-tri?tab=bookings',
+            'adm_cancel:' . $row['code'],
+            ['bookingId' => $row['id'], 'bookingCode' => $row['code']],
+            'bookings'
+        );
 
         // Nếu đơn đã cọc hoặc thanh toán -> tự động tạo bản ghi hoàn cọc vào bảng refunds
         if (in_array($row['payment_status'], ['paid', 'deposit_paid'], true)) {
@@ -114,10 +126,22 @@ run_api([
                     $ownerId,
                     'Yêu cầu hoàn cọc đơn #' . $row['code'],
                     'Khách hàng ' . ($row['customer_name'] ?: 'Khách') . ' đã hủy đơn trước giờ chơi. Cần hoàn ' . number_format($refundAmount, 0, ',', '.') . 'đ qua STK: ' . ($bankInfo ?: 'Chưa nhập STK'),
-                    'booking',
-                    '/chu-san?tab=bookings'
+                    'payment',
+                    '/chu-san?tab=payments',
+                    'ow_ref:' . $refId,
+                    'owner',
+                    ['bookingId' => $row['id'], 'bookingCode' => $row['code'], 'amount' => $refundAmount]
                 );
             }
+            notify_admins(
+                'Yêu cầu hoàn cọc đơn #' . $row['code'],
+                ($row['customer_name'] ?: 'Khách hàng') . ' hủy đơn tại ' . ($row['court_name'] ?: 'sân') . ', cần hoàn ' . number_format($refundAmount, 0, ',', '.') . 'đ.',
+                'payment',
+                '/quan-tri?tab=payments',
+                'adm_ref:' . $refId,
+                ['bookingCode' => $row['code'], 'amount' => $refundAmount],
+                'payments'
+            );
         }
 
         $mapped = map_booking(q_one(BOOKING_SELECT . ' WHERE b.id = ?', [$row['id']]));
@@ -221,9 +245,26 @@ run_api([
         q('INSERT INTO recurring_bookings (id, court_id, court_name, owner_id, customer_id, customer_name, customer_phone, weekdays, start_slot, duration_minutes, start_date, end_date, price_per_session, status, note) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
             [$id, $court['id'], $court['name'], $court['ownerId'], $u['id'], $u['full_name'] ?: $u['email'], $u['phone'], j($weekdays), $startSlot, $duration, $startDate, $endDate, $price, 'active', mb_substr(in_str('note'), 0, 400)]);
         if ($court['ownerId']) {
-            push_notification((int) $court['ownerId'], 'Yêu cầu lịch cố định mới', ($u['full_name'] ?: $u['email']) . ' đăng ký lịch cố định tại ' . $court['name'] . ' lúc ' . $startSlot, 'booking', '/chu-san?tab=bookings');
+            push_notification(
+                (int) $court['ownerId'],
+                'Yêu cầu lịch cố định mới',
+                ($u['full_name'] ?: $u['email']) . ' đăng ký lịch cố định tại ' . $court['name'] . ' lúc ' . $startSlot,
+                'booking',
+                '/chu-san?tab=bookings',
+                'ow_rec:' . $id,
+                'owner',
+                ['ownerPref' => 'new_booking', 'recurringId' => $id]
+            );
         }
-        push_notification((int) $u['id'], 'Đã tạo lịch cố định thành công', 'Lịch cố định tại ' . $court['name'] . ' (' . $startSlot . ') đã được lưu và gửi tới chủ sân.', 'booking', '/tai-khoan?tab=recurring');
+        push_notification(
+            (int) $u['id'],
+            'Đã tạo lịch cố định thành công',
+            'Lịch cố định tại ' . $court['name'] . ' (' . $startSlot . ') đã được lưu và gửi tới chủ sân.',
+            'booking',
+            '/tai-khoan?tab=recurring',
+            'cust_rec:' . $id,
+            'customer'
+        );
         return ['id' => $id];
     },
 
@@ -333,6 +374,16 @@ run_api([
         q('INSERT INTO user_vouchers (id, user_id, code, title, description, discount_type, discount_value, min_order, source, status, expires_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)
            ON DUPLICATE KEY UPDATE title = VALUES(title), description = VALUES(description), expires_at = VALUES(expires_at), status = "available"',
             [uid('uv-'), $u['id'], $code, $title, $desc, $dtype, $dval, 0, 'wheel', 'available', $expires]);
+        push_notification(
+            (int) $u['id'],
+            "Chúc mừng trúng {$title} ({$code})!",
+            'Phần thưởng từ Vòng quay ưu đãi đã được lưu vào Ví voucher và sẵn sàng áp dụng khi đặt sân.',
+            'promo',
+            '/tai-khoan?tab=vouchers',
+            null,
+            'customer',
+            ['voucherCode' => $code]
+        );
         return [
             'nextSpinAt' => (time() + $cooldown) * 1000,
             'code' => $code,
@@ -342,25 +393,60 @@ run_api([
         ];
     },
 
-    // ---------------- Thông báo ----------------
+    // ---------------- Thông báo 3 vai trò ----------------
     'notifications' => function () {
         $u = current_user();
-        if (!$u) return [];
-        $rows = q_all('SELECT * FROM notifications WHERE user_id = ? ORDER BY created_at DESC LIMIT 50', [$u['id']]);
-        return array_map(fn($r) => [
-            'id' => $r['id'], 'title' => $r['title'], 'body' => $r['body'], 'type' => $r['type'],
-            'link' => $r['link'], 'isRead' => (bool) $r['is_read'], 'createdAt' => iso($r['created_at']),
-        ], $rows);
+        if (!$u) return ['items' => [], 'unreadCount' => 0, 'scopeCounts' => ['all' => 0, 'customer' => 0, 'owner' => 0, 'admin' => 0], 'prefs' => default_notify_prefs()];
+        $scope = in_str('scope') ?: 'all';
+        $limit = max(1, min(100, in_int('limit', 60)));
+        return fetch_user_notifications($u, $scope, $limit, true);
+    },
+
+    'notifications_poll' => function () {
+        $u = current_user();
+        if (!$u) return ['items' => [], 'unreadCount' => 0, 'scopeCounts' => ['all' => 0, 'customer' => 0, 'owner' => 0, 'admin' => 0], 'prefs' => default_notify_prefs()];
+        $scope = in_str('scope') ?: 'all';
+        $res = fetch_user_notifications($u, $scope, 25, false);
+        if (session_status() === PHP_SESSION_ACTIVE) @session_write_close();
+        return $res;
     },
 
     'notification_read' => function () {
         $u = api_require_login();
         $id = in_str('id');
+        $scope = in_str('scope');
         if ($id === 'all') {
-            q('UPDATE notifications SET is_read = 1 WHERE user_id = ?', [$u['id']]);
+            if ($scope === 'owner' || $scope === 'admin') {
+                $prefix = $scope === 'owner' ? '/chu-san%' : '/quan-tri%';
+                q("UPDATE notifications SET is_read = 1 WHERE user_id = ? AND (role_scope = ? OR (role_scope = 'all' AND link LIKE ?))", [$u['id'], $scope, $prefix]);
+            } elseif ($scope === 'customer') {
+                q("UPDATE notifications SET is_read = 1 WHERE user_id = ? AND (role_scope = 'customer' OR (role_scope = 'all' AND link NOT LIKE '/chu-san%' AND link NOT LIKE '/quan-tri%'))", [$u['id']]);
+            } else {
+                q('UPDATE notifications SET is_read = 1 WHERE user_id = ?', [$u['id']]);
+            }
         } else {
             q('UPDATE notifications SET is_read = 1 WHERE id = ? AND user_id = ?', [$id, $u['id']]);
         }
-        return true;
+        $res = fetch_user_notifications($u, $scope ?: 'all', 1, false);
+        return ['ok' => true, 'unreadCount' => $res['unreadCount'], 'scopeCounts' => $res['scopeCounts']];
+    },
+
+    'notification_clear_read' => function () {
+        $u = api_require_login();
+        $scope = in_str('scope') ?: 'all';
+        if ($scope === 'owner' || $scope === 'admin') {
+            $prefix = $scope === 'owner' ? '/chu-san%' : '/quan-tri%';
+            q("DELETE FROM notifications WHERE user_id = ? AND is_read = 1 AND (role_scope = ? OR (role_scope = 'all' AND link LIKE ?))", [$u['id'], $scope, $prefix]);
+        } elseif ($scope === 'customer') {
+            q("DELETE FROM notifications WHERE user_id = ? AND is_read = 1 AND (role_scope = 'customer' OR (role_scope = 'all' AND link NOT LIKE '/chu-san%' AND link NOT LIKE '/quan-tri%'))", [$u['id']]);
+        } else {
+            q('DELETE FROM notifications WHERE user_id = ? AND is_read = 1', [$u['id']]);
+        }
+        return fetch_user_notifications($u, $scope, 60, false);
+    },
+
+    'notification_prefs_save' => function () {
+        $u = api_require_login();
+        return save_user_notify_prefs((int) $u['id'], input());
     },
 ]);

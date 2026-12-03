@@ -447,3 +447,37 @@ html.light .st-hold { background-color: #e0f2fe; color: #0369a1; border-color: #
 html.light .st-confirmed { background-color: #d1fae5; color: #065f46; border-color: #6ee7b7; }
 html.light .st-completed { background-color: #dbeafe; color: #1e40af; border-color: #93c5fd; }
 html.light .st-cancelled { background-color: #ffe4e6; color: #be123c; border-color: #fda4af; }
+
+/* Huy hieu thong bao do noi bat & hieu ung rung chuong + the day 2 giay duoi chuong */
+.notif-badge-red {
+  background-color: #ef4444 !important;
+  color: #ffffff !important;
+  box-shadow: 0 2px 6px rgba(239, 68, 68, 0.45);
+}
+
+@keyframes bmtBellShake {
+  0%, 100% { transform: rotate(0deg); }
+  15% { transform: rotate(16deg); }
+  30% { transform: rotate(-14deg); }
+  45% { transform: rotate(10deg); }
+  60% { transform: rotate(-8deg); }
+  75% { transform: rotate(4deg); }
+}
+
+.notif-bell-shake {
+  display: inline-block;
+  transform-origin: top center;
+  animation: bmtBellShake 0.7s ease-in-out;
+}
+
+@keyframes bmtFlyoutShrink {
+  from { width: 100%; }
+  to { width: 0%; }
+}
+
+.notif-flyout-bar {
+  animation: bmtFlyoutShrink 2000ms linear forwards;
+}
+.notif-flyout-paused .notif-flyout-bar {
+  animation-play-state: paused;
+}

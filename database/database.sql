@@ -636,7 +636,7 @@ CREATE TABLE `owner_settings` (
   `owner_id` int NOT NULL,
   `deposit_rate` int NOT NULL DEFAULT '30',
   `cancel_cutoff_hours` int NOT NULL DEFAULT '4',
-  `hold_minutes` int NOT NULL DEFAULT '5',
+  `hold_minutes` int NOT NULL DEFAULT '15',
   `auto_approve` tinyint(1) NOT NULL DEFAULT '0',
   `policy_note` text COLLATE utf8mb4_unicode_ci,
   `notify_new_booking` tinyint(1) NOT NULL DEFAULT '1',
@@ -653,7 +653,7 @@ CREATE TABLE `owner_settings` (
 --
 
 INSERT INTO `owner_settings` (`owner_id`, `deposit_rate`, `cancel_cutoff_hours`, `hold_minutes`, `auto_approve`, `policy_note`, `notify_new_booking`, `notify_cancel`, `notify_review`, `bank_name`, `bank_account`, `bank_holder`, `updated_at`) VALUES
-(2, 30, 4, 5, 0, 'Khách đến trước 10 phút để nhận sân. Hủy trước 4 giờ hoàn 100% cọc.', 1, 1, 1, 'Vietcombank', '0231000688999', 'TRAN QUOC HUNG', '2026-11-18 19:53:53');
+(2, 30, 4, 15, 0, 'Khách đến trước 10 phút để nhận sân. Hủy trước 4 giờ hoàn 100% cọc.', 1, 1, 1, 'Vietcombank', '0231000688999', 'TRAN QUOC HUNG', '2026-11-18 19:53:53');
 
 -- --------------------------------------------------------
 

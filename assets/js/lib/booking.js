@@ -1,4 +1,4 @@
-import { DEPOSIT_RATE } from "./payment.js";
+import { DEPOSIT_RATE } from "./payment.js?v=20261203_04";
 const DURATION_OPTIONS = [
   { value: 60, label: "60 phút" },
   { value: 90, label: "90 phút" },

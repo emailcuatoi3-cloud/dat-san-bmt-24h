@@ -22,7 +22,8 @@ export function refreshBadges() {
     el.textContent = n > 99 ? '99+' : n;
     el.classList.toggle('hidden', !n);
   };
-  set(document.getElementById('owner-bell'), pending);
+  if (typeof window.__refreshOwnerBell === 'function') window.__refreshOwnerBell();
+  else set(document.getElementById('owner-bell'), pending);
   set(document.querySelector('[data-badge="bookings"]'), pending);
   set(document.querySelector('[data-badge="reviews"]'), S.unreplied);
 }

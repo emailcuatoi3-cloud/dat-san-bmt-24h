@@ -24,7 +24,7 @@ function build_venue_context(): string
         $hotline = $settings['hotline'] ?? (defined('HOTLINE') ? HOTLINE : '0262 399 8888');
         $siteAddress = $settings['site_address'] ?? 'TP. Buôn Ma Thuột, Tỉnh Đắk Lắk';
         $depositRate = $settings['deposit_rate'] ?? '30';
-        $holdMinutes = $settings['hold_minutes'] ?? '5';
+        $holdMinutes = $settings['hold_minutes'] ?? (string) HOLD_MINUTES;
         $cutoffHours = $settings['cancel_cutoff_hours'] ?? '4';
         $generalPolicy = $settings['general_policy'] ?? '';
 
