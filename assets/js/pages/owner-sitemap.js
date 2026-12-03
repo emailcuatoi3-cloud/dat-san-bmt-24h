@@ -16,9 +16,9 @@ import { hoursForDate } from '../lib/openingHours.js?v=20261123_04';
 import {
   S, PAGE, TODAY, main, actions, BTN, BTN_OUT, BTN_SM, BTN_SM_PRI, BTN_SM_DANGER, INPUT, LABEL, CARD,
   chip, statCard, sectionTitle, modal, slotText, dateText, money, isActive, courtById,
-} from './owner-shared.js?v=20261202_02';
-import { renderOverview, renderBookings, renderInvoices, renderCourts, renderSchedule, renderBlockedSlotsManager, openQuickBlockModal, renderReviews, openCounterBooking, openBookingDetail } from './owner-ops.js?v=20261202_02';
-import { renderReports, renderCustomers, renderServices, renderPromotions, renderDeposits } from './owner-biz.js?v=20261202_02';
+} from './owner-shared.js?v=20261203_04';
+import { renderOverview, renderBookings, renderInvoices, renderCourts, renderSchedule, renderBlockedSlotsManager, openQuickBlockModal, renderReviews, openCounterBooking, openBookingDetail } from './owner-ops.js?v=20261203_04';
+import { renderReports, renderCustomers, renderServices, renderPromotions, renderDeposits } from './owner-biz.js?v=20261203_04';
 
 const subState = {};
 const getSub = (tab, def) => {
@@ -560,7 +560,7 @@ export async function renderSitemapSettings() {
   actions().innerHTML = '';
   main().innerHTML = loadingBlock('Đang tải cài đặt cơ sở...');
   if (sub === 'policy') {
-    const cfg = await api('owner', 'settings_get').catch(() => ({ depositRate: 30, cancelCutoffHours: 4, holdMinutes: 5, autoApprove: false, policyNote: '' }));
+    const cfg = await api('owner', 'settings_get').catch(() => ({ depositRate: 30, cancelCutoffHours: 4, holdMinutes: 15, autoApprove: false, policyNote: '' }));
     main().innerHTML = `<form id="ow-policy-form" class="${CARD} p-6 space-y-4 max-w-2xl">
       <h3 class="font-heading text-base font-bold text-foreground-950">Chính sách đặt sân, tiền cọc &amp; hủy sân</h3>
       <div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
@@ -579,7 +579,8 @@ export async function renderSitemapSettings() {
       toast('Đã lưu chính sách cơ sở.');
     };
   } else {
-    const [cfg, notifs] = await Promise.all([api('owner', 'settings_get').catch(() => ({})), api('account', 'notifications').catch(() => [])]);
+    const [cfg, notifRes] = await Promise.all([api('owner', 'settings_get').catch(() => ({})), api('account', 'notifications', { scope: 'owner', limit: 30 }).catch(() => ({ items: [] }))]);
+    const notifs = Array.isArray(notifRes) ? notifRes : (notifRes?.items || []);
     main().innerHTML = `<div class="grid grid-cols-1 gap-5 lg:grid-cols-2">
       <form id="ow-nt-form" class="${CARD} p-5 space-y-3 h-fit">
         <h3 class="font-heading text-base font-bold text-foreground-950">Cấu hình nhận thông báo</h3>

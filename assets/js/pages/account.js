@@ -1,14 +1,18 @@
 /** Trang tài khoản khách hàng: tổng quan, đơn sắp tới, lịch sử, hóa đơn, sân yêu thích, hồ sơ. */
 import { $, $$, APP, PAGE, api, esc, url, toast, openModal, statusBadge, setBusy, formatVnd, loadingBlock, copyText, formatDateTime } from '../core/ui.js';
+import {
+  ntStore, NOTIF_TYPE_META, SCOPE_LABEL, fetchNotifications, markNotificationRead, clearReadNotifications,
+  saveNotifyPrefs, formatRelativeTime, updatePushBtnElement, handlePushPermissionClick,
+} from '../core/notificationCenter.js?v=20261203_04';
 import { bindFavoriteButtons, courtCard, getFavorites } from '../core/components.js';
 import { openReviewModal } from '../core/reviewModal.js';
 import { ticketData, ticketQrUrl, downloadTicket } from '../core/ticket.js';
 import { invoiceBadge, openInvoiceModal, exportInvoices, slotRange } from '../core/invoice.js';
 import { formatLongDate, formatRelativeDay, formatShortDate, isTodayOrLater, parseIsoDate, slotEndTime } from '../lib/format.js';
-import { formatCountdown, remainingHoldSeconds } from '../lib/booking.js';
+import { formatCountdown, remainingHoldSeconds } from '../lib/booking.js?v=20261203_04';
 import { readMyBookingCodes, rememberBookingCode } from '../lib/myBookings.js';
 import { CANCEL_CUTOFF_HOURS, cancelLockedNotice, cancelPolicyFull, formatCancelDeadline, isBeforeCancelCutoff } from '../lib/cancelPolicy.js';
-import { HOTLINE } from '../lib/payment.js';
+import { HOTLINE, HOLD_MINUTES } from '../lib/payment.js?v=20261203_04';
 import { WEEKDAY_SHORT } from '../lib/promotions.js';
 
 const user = APP.user;
@@ -25,6 +29,10 @@ const st = {
   recurring: null,
   vouchers: null,
   notifications: null,
+  notifScope: 'all',
+  notifFilter: 'all',
+  notifSearch: '',
+  notifPrefsOpen: false,
 };
 const main = $('#account-main');
 
@@ -41,7 +49,25 @@ async function load() {
     st.error = 'Chưa tải được các đơn đã đặt trên thiết bị này. Vui lòng thử lại.';
   }
   st.loading = false;
+  if (user) {
+    fetchNotifications({ scope: 'all', limit: 60, force: true, quiet: true }).then((store) => {
+      st.notifications = store.items || [];
+      render();
+    });
+  }
   render();
+  // Tự động mở hộp thoại đánh giá nếu đi từ thông báo ?tab=history&review=CODE
+  const reviewCode = new URLSearchParams(window.location.search).get('review');
+  if (reviewCode) {
+    const cleanParams = new URLSearchParams(window.location.search);
+    cleanParams.delete('review');
+    const qs = cleanParams.toString();
+    history.replaceState(null, '', window.location.pathname + (qs ? `?${qs}` : ''));
+    const target = st.bookings.find((b) => b.code === reviewCode);
+    if (target && !st.reviewed.has(target.code)) {
+      review(target);
+    }
+  }
 }
 
 const isUpcoming = (b) => (b.status === 'pending' || b.status === 'confirmed') && isTodayOrLater(b.date);
@@ -378,28 +404,122 @@ function renderNotifications() {
   if (!user)
     return `<div class="rounded-lg border border-background-200 bg-white p-6 text-center"><span class="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-primary-50 text-primary-600"><i class="ri-notification-3-line text-2xl"></i></span><p class="mt-4 font-heading text-base font-bold text-foreground-950">Đăng nhập để xem thông báo</p><a href="${url('/dang-nhap?redirect=' + encodeURIComponent('/tai-khoan?tab=notifications'))}" class="mt-4 inline-block rounded-md bg-primary-500 px-4 py-2.5 text-sm font-semibold text-white hover:bg-primary-600">Đăng nhập</a></div>`;
   if (st.notifications === null) {
-    api('account', 'notifications').then((n) => (st.notifications = n)).catch(() => (st.notifications = [])).finally(render);
-    return loadingBlock('Đang tải thông báo...');
+    if (ntStore.loaded) {
+      st.notifications = ntStore.items || [];
+    } else {
+      fetchNotifications({ scope: 'all', limit: 60, force: true, quiet: true })
+        .then((s) => (st.notifications = s.items || []))
+        .catch(() => (st.notifications = []))
+        .finally(render);
+      return loadingBlock('Đang tải thông báo...');
+    }
   }
-  const unread = st.notifications.filter((n) => !n.isRead).length;
-  const iconOf = { booking: 'ri-calendar-check-line text-primary-600', payment: 'ri-bank-card-line text-accent-600', promo: 'ri-coupon-3-line text-secondary-700', system: 'ri-notification-3-line text-foreground-600' };
+
+  const allItems = st.notifications || [];
+  const role = user.role || 'customer';
+  const showRoles = role === 'owner' || role === 'admin';
+  const byScope = allItems.filter((n) => st.notifScope === 'all' || n.roleScope === st.notifScope);
+  const unreadInScope = byScope.filter((n) => !n.isRead).length;
+  const readCount = byScope.filter((n) => n.isRead).length;
+  const q = st.notifSearch.trim().toLowerCase();
+  const list = byScope.filter((n) => {
+    if (st.notifFilter === 'unread' && n.isRead) return false;
+    if (st.notifFilter !== 'all' && st.notifFilter !== 'unread' && n.type !== st.notifFilter) return false;
+    if (q && !`${n.title} ${n.body} ${n.meta?.bookingCode || ''}`.toLowerCase().includes(q)) return false;
+    return true;
+  });
+
+  const roleTabs = showRoles
+    ? [
+        ['all', `Tất cả (${allItems.length})`],
+        ['customer', 'Khách hàng'],
+        ...(role === 'owner' ? [['owner', 'Chủ sân']] : []),
+        ...(role === 'admin' ? [['admin', 'Quản trị']] : []),
+      ]
+    : [];
+
+  const filterChips = [
+    ['all', 'Tất cả'],
+    ['unread', `Chưa đọc${unreadInScope ? ` (${unreadInScope})` : ''}`],
+    ['booking', 'Đơn sân'],
+    ['payment', `Thanh toán · Cọc ${HOLD_MINUTES}p`],
+    ['reminder', 'Nhắc lịch'],
+    ['review', 'Đánh giá'],
+    ['promo', 'Ưu đãi'],
+    ['system', 'Hệ thống'],
+  ];
+
+  const prefs = ntStore.prefs || {};
+  const prefsBox = st.notifPrefsOpen ? `
+    <div class="rounded-lg border border-background-200 bg-background-50 p-4">
+      <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-background-200">
+        <div>
+          <p class="text-sm font-bold text-foreground-950">Cài đặt nhận thông báo</p>
+          <p class="text-xs text-foreground-500">Tùy chọn được lưu đồng bộ theo tài khoản của bạn.</p>
+        </div>
+        <button type="button" id="acct-push-perm-btn" class="inline-flex cursor-pointer items-center gap-1 rounded-md border px-2.5 py-1.5 text-xs font-semibold"></button>
+      </div>
+      <div class="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+        ${[
+          ['sound', 'Âm thanh thông báo'],
+          ['reminder', 'Nhắc lịch chơi (2h / 30p)'],
+          ['review', 'Mời đánh giá sau trận'],
+          ['promo', 'Ưu đãi & voucher sắp hết hạn'],
+        ].map(([k, lbl]) => `
+          <label class="flex cursor-pointer items-center gap-2 rounded-md border border-background-200 bg-white px-3 py-2 text-xs font-medium text-foreground-800">
+            <input type="checkbox" data-acct-pref="${k}" ${prefs[k] !== false ? 'checked' : ''} class="accent-primary-500">
+            <span>${lbl}</span>
+          </label>`).join('')}
+      </div>
+    </div>` : '';
+
   return `<div class="flex flex-col gap-4">
-    <div class="flex flex-wrap items-end justify-between gap-3 rounded-lg border border-background-200 bg-white p-5">
-      <div><h2 class="font-heading text-lg font-bold text-foreground-950">Thông báo</h2><p class="mt-1 text-sm text-foreground-600">Cập nhật trạng thái duyệt đơn, xác nhận tiền cọc, lịch cố định và ưu đãi mới.</p></div>
-      ${unread ? `<button type="button" data-nt-read="all" class="cursor-pointer rounded-md border border-background-300 px-3.5 py-2 text-xs font-semibold text-foreground-800 hover:border-primary-400"><i class="ri-check-double-line mr-1"></i>Đánh dấu đã đọc tất cả (${unread})</button>` : ''}
-    </div>
-    ${st.notifications.length ? `<div class="overflow-hidden rounded-lg border border-background-200 bg-white divide-y divide-background-200">${st.notifications.map((n) => `<div class="flex items-start gap-3 p-4 ${n.isRead ? '' : 'bg-primary-50/40'}">
-      <span class="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-background-100"><i class="${iconOf[n.type] || iconOf.system} text-lg"></i></span>
-      <div class="min-w-0 flex-1">
-        <div class="flex items-center gap-2"><p class="text-sm font-bold text-foreground-950">${esc(n.title)}</p>${!n.isRead ? '<span class="h-2 w-2 rounded-full bg-primary-500"></span>' : ''}</div>
-        <p class="mt-0.5 text-xs leading-relaxed text-foreground-600">${esc(n.body)}</p>
-        <div class="mt-2 flex flex-wrap items-center gap-3 text-[11px] text-foreground-400">
-          <span>${formatDateTime(n.createdAt)}</span>
-          ${n.link ? `<a href="${url(n.link)}" class="font-semibold text-primary-600 hover:underline">Xem chi tiết</a>` : ''}
-          ${!n.isRead ? `<button type="button" data-nt-read="${n.id}" class="cursor-pointer font-semibold text-foreground-600 hover:text-primary-700">Đánh dấu đã đọc</button>` : ''}
+    <div class="rounded-lg border border-background-200 bg-white p-5 space-y-4">
+      <div class="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h2 class="font-heading text-lg font-bold text-foreground-950">Trung tâm thông báo</h2>
+          <p class="mt-1 text-sm text-foreground-600">Theo dõi duyệt đơn, đếm ngược cọc ${HOLD_MINUTES} phút, nhắc lịch trước giờ chơi, đánh giá sân và tin hệ thống.</p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <button type="button" data-nt-prefs-toggle class="cursor-pointer rounded-md border ${st.notifPrefsOpen ? 'border-primary-400 bg-primary-50 text-primary-700' : 'border-background-300 text-foreground-700 hover:border-primary-400'} px-3 py-2 text-xs font-semibold"><i class="ri-settings-3-line mr-1"></i>Tùy chọn</button>
+          ${readCount ? `<button type="button" data-nt-clear-read class="cursor-pointer rounded-md border border-background-300 px-3 py-2 text-xs font-semibold text-foreground-700 hover:border-accent-400 hover:text-accent-700"><i class="ri-delete-bin-6-line mr-1"></i>Xóa tin đã đọc (${readCount})</button>` : ''}
+          ${unreadInScope ? `<button type="button" data-nt-read="all" class="cursor-pointer rounded-md bg-primary-500 px-3.5 py-2 text-xs font-semibold text-white hover:bg-primary-600"><i class="ri-check-double-line mr-1"></i>Đọc tất cả (${unreadInScope})</button>` : ''}
         </div>
       </div>
-    </div>`).join('')}</div>` : emptyState('ri-notification-off-line', 'Chưa có thông báo nào', 'Khi có cập nhật về đơn đặt sân hoặc ưu đãi mới, thông báo sẽ hiện tại đây.')}
+      ${prefsBox}
+      ${roleTabs.length ? `<div class="flex flex-wrap gap-1.5 border-t border-background-200 pt-3">${roleTabs.map(([k, l]) => `<button type="button" data-nt-page-scope="${k}" class="cursor-pointer rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${st.notifScope === k ? 'bg-primary-500 text-white' : 'bg-background-100 text-foreground-700 hover:bg-background-200'}">${l}</button>`).join('')}</div>` : ''}
+      <div class="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between border-t border-background-200 pt-3">
+        <div class="flex flex-wrap gap-1.5">${filterChips.map(([k, l]) => `<button type="button" data-nt-page-filter="${k}" class="cursor-pointer rounded-full px-3 py-1 text-xs font-semibold transition-colors ${st.notifFilter === k ? 'bg-primary-50 text-primary-700 ring-1 ring-primary-300' : 'bg-background-100 text-foreground-600 hover:text-foreground-900'}">${l}</button>`).join('')}</div>
+        <input type="search" id="nt-page-search" value="${esc(st.notifSearch)}" placeholder="Tìm theo tiêu đề hoặc mã đơn..." class="w-full sm:w-56 rounded-md border border-background-300 bg-background-50 px-3 py-1.5 text-xs text-foreground-900 focus:border-primary-400 focus:outline-none">
+      </div>
+    </div>
+    ${list.length ? `<div class="overflow-hidden rounded-lg border border-background-200 bg-white divide-y divide-background-200">${list.map((n) => {
+      const meta = NOTIF_TYPE_META[n.type] || NOTIF_TYPE_META.system;
+      const holdExp = n.meta?.kind === 'hold_5m' ? n.meta?.holdExpiresAt : null;
+      const holdLeft = holdExp ? remainingHoldSeconds(holdExp) : 0;
+      const activeHold = Boolean(holdExp && holdLeft > 0);
+      const reviewCode = n.meta?.kind === 'review_invite' ? n.meta?.bookingCode : '';
+      const canReviewHere = Boolean(reviewCode && st.bookings.some((b) => b.code === reviewCode) && !st.reviewed.has(reviewCode));
+      return `<div class="flex items-start gap-3 p-4 transition-colors ${n.isRead ? '' : 'bg-primary-50/40'}">
+        <span class="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border ${meta.badgeCls}"><i class="${meta.icon} text-lg" aria-hidden="true"></i></span>
+        <div class="min-w-0 flex-1">
+          <div class="flex flex-wrap items-center gap-2">
+            <p class="text-sm font-bold text-foreground-950">${esc(n.title)}</p>
+            ${!n.isRead ? `<span class="h-2 w-2 rounded-full ${activeHold ? 'bg-accent-500 animate-pulse' : meta.dotCls}"></span>` : ''}
+            <span class="rounded border px-1.5 py-0.5 text-[10px] font-semibold ${meta.badgeCls}">${meta.label}</span>
+            ${showRoles && n.roleScope ? `<span class="rounded bg-background-100 px-1.5 py-0.5 text-[10px] font-semibold text-foreground-600">${SCOPE_LABEL[n.roleScope] || n.roleScope}</span>` : ''}
+            ${activeHold ? `<span class="inline-flex items-center gap-1 rounded-full bg-accent-500 px-2 py-0.5 text-[11px] font-bold text-background-950 animate-pulse"><i class="ri-time-line"></i>Còn <span data-countdown="${esc(holdExp)}">${formatCountdown(holdLeft)}</span></span>` : ''}
+          </div>
+          ${n.body ? `<p class="mt-1 text-xs leading-relaxed text-foreground-600">${esc(n.body)}</p>` : ''}
+          <div class="mt-2.5 flex flex-wrap items-center gap-3 text-[11px] text-foreground-400">
+            <span title="${formatDateTime(n.createdAt)}">${formatRelativeTime(n.createdAt)} (${formatDateTime(n.createdAt)})</span>
+            ${canReviewHere ? `<button type="button" data-nt-review="${esc(reviewCode)}" data-nt-id="${esc(n.id)}" class="cursor-pointer rounded-md bg-primary-500 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-primary-600"><i class="ri-star-line mr-1"></i>Đánh giá ngay</button>` : ''}
+            ${n.link ? `<a href="${url(n.link)}" data-nt-follow="${esc(n.id)}" class="font-semibold ${activeHold ? 'text-accent-700' : 'text-primary-600'} hover:underline">${activeHold ? 'Chuyển cọc ngay' : n.meta?.kind === 'reminder' ? 'Mở vé QR' : 'Xem chi tiết'} &rarr;</a>` : ''}
+            ${!n.isRead ? `<button type="button" data-nt-read="${n.id}" class="cursor-pointer font-semibold text-foreground-600 hover:text-primary-700">Đánh dấu đã đọc</button>` : ''}
+          </div>
+        </div>
+      </div>`;
+    }).join('')}</div>` : emptyState('ri-notification-off-line', 'Không có thông báo phù hợp', `Các cập nhật về đơn sân, giữ chỗ ${HOLD_MINUTES}p, nhắc lịch chơi, đánh giá và ưu đãi sẽ hiện tại đây.`)}
   </div>`;
 }
 
@@ -502,7 +622,8 @@ function render() {
     a.className = `flex shrink-0 items-center gap-2 whitespace-nowrap rounded-md px-3 py-2.5 text-sm font-medium transition-colors lg:justify-between ${active ? 'bg-primary-50 text-primary-700' : 'text-foreground-600 hover:bg-background-100 hover:text-foreground-950'}`;
     const unreadNt = Array.isArray(st.notifications) ? st.notifications.filter((n) => !n.isRead).length : 0;
     const count = a.dataset.tab === 'history' ? g.upcoming.length + g.history.length : a.dataset.tab === 'notifications' ? unreadNt : a.dataset.tab === 'vouchers' && Array.isArray(st.vouchers) ? st.vouchers.length : 0;
-    $('[data-count]', a).innerHTML = count ? `<span class="rounded-full px-1.5 py-0.5 text-[11px] font-bold ${active ? 'bg-primary-500 text-white' : 'bg-background-200 text-foreground-700'}">${count}</span>` : '';
+    const isNotifBadge = a.dataset.tab === 'notifications' && count > 0;
+    $('[data-count]', a).innerHTML = count ? `<span class="rounded-full px-1.5 py-0.5 text-[11px] font-bold ${isNotifBadge ? 'notif-badge-red bg-red-500 text-white' : active ? 'bg-primary-500 text-white' : 'bg-background-200 text-foreground-700'}">${count}</span>` : '';
   });
   const views = {
     overview: renderOverview,
@@ -519,6 +640,8 @@ function render() {
   main.innerHTML = (views[st.tab] || renderHistory)(g);
   const grid = $('[data-fav-grid]');
   if (grid) bindFavoriteButtons(grid);
+  const acctPush = $('#acct-push-perm-btn');
+  if (acctPush) updatePushBtnElement(acctPush);
   startCountdownTicker();
 }
 
@@ -740,11 +863,60 @@ document.addEventListener('click', (e) => {
   }
   const nr = t.closest('[data-nt-read]');
   if (nr) {
-    api('account', 'notification_read', { id: nr.dataset.ntRead }).then(() => {
-      st.notifications = null;
-      render();
-    }).catch((err) => toast(err.message, 'error'));
+    markNotificationRead(nr.dataset.ntRead, st.notifScope).catch((err) => toast(err.message, 'error'));
+    return;
   }
+  const nFollow = t.closest('[data-nt-follow]');
+  if (nFollow) {
+    markNotificationRead(nFollow.dataset.ntFollow, st.notifScope);
+    return;
+  }
+  const nRev = t.closest('[data-nt-review]');
+  if (nRev) {
+    if (nRev.dataset.ntId) markNotificationRead(nRev.dataset.ntId, st.notifScope);
+    const target = st.bookings.find((b) => b.code === nRev.dataset.ntReview);
+    if (target) review(target);
+    return;
+  }
+  const nScope = t.closest('[data-nt-page-scope]');
+  if (nScope) {
+    st.notifScope = nScope.dataset.ntPageScope;
+    return render();
+  }
+  const nFilt = t.closest('[data-nt-page-filter]');
+  if (nFilt) {
+    st.notifFilter = nFilt.dataset.ntPageFilter;
+    return render();
+  }
+  if (t.closest('[data-nt-clear-read]')) {
+    clearReadNotifications(st.notifScope).then(() => toast('Đã dọn sạch thông báo đã đọc.'));
+    return;
+  }
+  if (t.closest('[data-nt-prefs-toggle]')) {
+    st.notifPrefsOpen = !st.notifPrefsOpen;
+    return render();
+  }
+  if (t.closest('#acct-push-perm-btn')) {
+    handlePushPermissionClick($('#acct-push-perm-btn'));
+  }
+});
+
+main.addEventListener('input', (e) => {
+  if (e.target.id === 'nt-page-search') {
+    const pos = e.target.selectionStart;
+    st.notifSearch = e.target.value;
+    render();
+    const el = $('#nt-page-search');
+    if (el) {
+      el.focus();
+      try { el.setSelectionRange(pos, pos); } catch {}
+    }
+  }
+});
+
+main.addEventListener('change', (e) => {
+  const prefChk = e.target.closest('[data-acct-pref]');
+  if (prefChk) saveNotifyPrefs({ [prefChk.dataset.acctPref]: prefChk.checked });
 });
 
 main.addEventListener('submit', async (e) => {
@@ -808,4 +980,16 @@ main.addEventListener('submit', async (e) => {
 });
 
 window.addEventListener('bmt24h-favorites', () => st.tab === 'favorites' && render());
+window.addEventListener('bmt24h-notifications', () => {
+  st.notifications = ntStore.items || [];
+  const countEl = document.querySelector('#account-nav [data-tab="notifications"] [data-count]');
+  const unreadNt = ntStore.unreadCount || st.notifications.filter((n) => !n.isRead).length;
+  if (countEl) {
+    const active = st.tab === 'notifications';
+    countEl.innerHTML = unreadNt ? `<span class="notif-badge-red rounded-full bg-red-500 px-1.5 py-0.5 text-[11px] font-bold text-white">${unreadNt}</span>` : '';
+  }
+  if (st.tab === 'notifications' && document.activeElement?.id !== 'nt-page-search') {
+    render();
+  }
+});
 load();

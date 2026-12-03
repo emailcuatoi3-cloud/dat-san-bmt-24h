@@ -2,6 +2,7 @@
  * Kênh chủ sân — nhóm VẬN HÀNH: tổng quan, đơn đặt sân, sân của tôi, lịch & khung giờ, đánh giá, hóa đơn.
  */
 import { api, esc, toast, confirmBox, setBusy, formData, on, statusBadge, emptyState, loadingBlock, errorBlock, formatDateTime } from '../core/ui.js?v=20261123_04';
+import { broadcastNotificationPulse } from '../core/notificationCenter.js?v=20261203_04';
 import { openInvoiceModal, invoiceBadge, filterByDate, exportInvoices, bookingToInvoice, getMockInvoice } from '../core/invoice.js?v=20261123_04';
 import { detectBookingConflicts, collectConflictIds } from '../lib/bookingConflicts.js?v=20261123_04';
 import { parseTicketPayload } from '../lib/checkin.js?v=20261123_04';
@@ -9,7 +10,7 @@ import { TIME_OPTIONS, WEEKDAY_KEYS, WEEKDAY_LABELS, normalizeWeeklyHours, weekd
 import {
   S, PAGE, TODAY, main, actions, loadData, refreshBadges, BTN, BTN_OUT, BTN_DANGER, BTN_SM, BTN_SM_PRI, BTN_SM_DANGER, INPUT, LABEL, CARD,
   chip, statCard, sectionTitle, modal, slotText, dateText, longDate, money, isActive, courtById, addDays, sourceBadge, courtOptions,
-} from './owner-shared.js?v=20261202_02';
+} from './owner-shared.js?v=20261203_04';
 
 const rerender = () => window.__ownerRender && window.__ownerRender();
 
@@ -22,6 +23,7 @@ async function setStatus(b, status, reason = '') {
   const i = S.bookings.findIndex((x) => x.id === b.id);
   if (i >= 0) S.bookings[i] = updated;
   refreshBadges();
+  broadcastNotificationPulse('owner_booking_status');
   return updated;
 }
 
@@ -45,7 +47,7 @@ export async function approveBooking(b) {
   isApproving = true;
   try {
     const updated = await setStatus(b, 'confirmed');
-    toast(updated?.paymentStatus === 'unpaid' ? `Đã duyệt đơn ${b.code}. Khách có 5 phút để chuyển cọc giữ sân.` : `Đã duyệt đơn ${b.code}.`);
+    toast(updated?.paymentStatus === 'unpaid' ? `Đã duyệt đơn ${b.code}. Khách có 15 phút để chuyển cọc giữ sân.` : `Đã duyệt đơn ${b.code}.`);
     rerender();
   } catch (e) {
     toast(e.message, 'error');
@@ -98,14 +100,14 @@ export async function checkIn(b, code = '') {
 
 export function bookingStatusPill(b) {
   if ((b.status === 'pending' || b.status === 'confirmed') && b.source === 'online' && b.approvedAt && b.paymentStatus === 'unpaid' && b.holdExpiresAt) {
-    return `<span class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold whitespace-nowrap st-hold"><span class="h-1.5 w-1.5 rounded-full st-dot-hold animate-pulse"></span>Đã duyệt · Chờ cọc 5p</span>`;
+    return `<span class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold whitespace-nowrap st-hold"><span class="h-1.5 w-1.5 rounded-full st-dot-hold animate-pulse"></span>Đã duyệt · Chờ cọc 15p</span>`;
   }
   return statusBadge(b.status);
 }
 
 export function cancelActorText(b) {
   if (b.status !== 'cancelled') return '';
-  if (b.cancelledBy === 'system') return 'Hệ thống hủy (quá hạn cọc 5p)';
+  if (b.cancelledBy === 'system') return 'Hệ thống hủy (quá hạn cọc 15p)';
   if (b.cancelledBy === 'owner' || (!b.cancelledBy && b.rejectReason)) return b.approvedAt ? 'Chủ sân đã hủy' : 'Chủ sân từ chối';
   if (b.cancelledBy && b.cancelledBy.startsWith('staff:')) return `Nhân viên hủy (${b.cancelledBy.slice(6)})`;
   if (b.cancelledBy === 'customer' || (!b.cancelledBy && b.cancelReason)) return 'Khách tự hủy';
@@ -224,7 +226,7 @@ function buildBookingTimeline(b) {
       at: b.approvedAt,
       actor: 'Chủ sân',
       action: 'Đã duyệt đơn',
-      detail: b.paymentStatus === 'unpaid' && b.source === 'online' ? 'Mở cổng cọc VietQR (5 phút)' : 'Xác nhận lịch chơi',
+      detail: b.paymentStatus === 'unpaid' && b.source === 'online' ? 'Mở cổng cọc VietQR (15 phút)' : 'Xác nhận lịch chơi',
     });
   }
   if (['deposit_paid', 'paid', 'refunded'].includes(b.paymentStatus)) {

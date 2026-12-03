@@ -8,8 +8,8 @@ import { hoursForDate, toMinutes } from '../lib/openingHours.js';
 import {
   S, TODAY, main, actions, BTN, BTN_OUT, BTN_SM, BTN_SM_PRI, BTN_SM_DANGER, INPUT, LABEL, CARD,
   chip, statCard, sectionTitle, modal, slotText, dateText, money, isActive, addDays, phoneKey, sourceBadge,
-} from './owner-shared.js?v=20261202_02';
-import { openBookingDetail } from './owner-ops.js?v=20261202_02';
+} from './owner-shared.js?v=20261203_04';
+import { openBookingDetail } from './owner-ops.js?v=20261203_04';
 
 const table = (head, rows, min = 640) =>
   `<div class="overflow-x-auto"><table class="w-full text-sm" style="min-width:${min}px"><thead class="bg-background-100 text-left text-xs font-semibold uppercase tracking-wide text-foreground-500"><tr>${head.map((h) => `<th class="px-4 py-3 ${h.startsWith('>') ? 'text-right' : ''}">${h.replace(/^>/, '')}</th>`).join('')}</tr></thead><tbody class="divide-y divide-background-200">${rows}</tbody></table></div>`;
