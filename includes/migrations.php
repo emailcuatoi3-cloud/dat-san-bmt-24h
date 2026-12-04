@@ -189,6 +189,28 @@ function ensure_sitemap_schema(): void
         }
     } catch (Throwable $e) {}
 
+    // Bổ sung đa thuộc tính cho Revive chanh muối & gỡ Sting dâu khỏi danh sách dịch vụ mặc định
+    try {
+        $pdo->exec("DELETE FROM service_variants WHERE service_id = 'sv-sting'");
+        $pdo->exec("DELETE FROM owner_services WHERE id = 'sv-sting'");
+        $revRow = $pdo->query("SELECT id, has_variants FROM owner_services WHERE id = 'sv-revive'")->fetch(PDO::FETCH_ASSOC);
+        if ($revRow && empty($revRow['has_variants'])) {
+            $revSchema = json_encode([
+                ['name' => 'Quy cách & Nhiệt độ', 'options' => ['Chai 500ml (Ướp lạnh)', 'Chai 500ml (Nhiệt độ phòng)', 'Lốc 6 chai (Ướp lạnh)']],
+            ], JSON_UNESCAPED_UNICODE);
+            $pdo->prepare("UPDATE owner_services SET has_variants = 1, attributes_schema = ?, stock = 96 WHERE id = 'sv-revive'")->execute([$revSchema]);
+            $revVars = [
+                ['svvar-revive-cold', 'REV-500-COLD', 'Chai 500ml · Ướp lạnh', ['Quy cách & Nhiệt độ' => 'Chai 500ml (Ướp lạnh)'], 15000, 50, 1],
+                ['svvar-revive-room', 'REV-500-ROOM', 'Chai 500ml · Nhiệt độ phòng', ['Quy cách & Nhiệt độ' => 'Chai 500ml (Nhiệt độ phòng)'], 15000, 36, 2],
+                ['svvar-revive-pack', 'REV-PACK-6', 'Lốc 6 chai · Ướp lạnh', ['Quy cách & Nhiệt độ' => 'Lốc 6 chai (Ướp lạnh)'], 80000, 10, 3],
+            ];
+            $insVar = $pdo->prepare("INSERT IGNORE INTO service_variants (id, service_id, owner_id, sku, name, attributes, price, stock, active, sort_order) VALUES (?, 'sv-revive', 2, ?, ?, ?, ?, ?, 1, ?)");
+            foreach ($revVars as $rv) {
+                $insVar->execute([$rv[0], $rv[1], $rv[2], json_encode($rv[3], JSON_UNESCAPED_UNICODE), $rv[4], $rv[5], $rv[6]]);
+            }
+        }
+    } catch (Throwable $e) {}
+
     // Kiểm tra nhanh nếu các cột mở rộng mới nhất đã tồn tại thì bỏ qua DDL nặng
     try {
         $hasSport = $pdo->query("SHOW COLUMNS FROM owner_services LIKE 'sport'")->fetchColumn();

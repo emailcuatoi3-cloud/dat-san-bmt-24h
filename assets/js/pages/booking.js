@@ -613,9 +613,14 @@ function renderSteps() {
         const n = i + 1;
         const done = n < S.step;
         const active = n === S.step;
-        return `<li class="flex items-center gap-2 ${i < 2 ? 'flex-1' : ''}"><div class="flex items-center gap-2.5">
-          <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-bold transition-colors ${active ? 'bg-accent-500 text-background-950' : done ? 'bg-primary-100 text-primary-700' : 'bg-background-100 text-foreground-400'}">${done ? '<i class="ri-check-line text-base" aria-hidden="true"></i>' : n}</span>
-          <span class="whitespace-nowrap text-sm font-medium ${active ? 'text-foreground-950' : done ? 'text-primary-700' : 'text-foreground-400'}">${label}</span></div>
+        const canBack = done && S.step === 2 && n === 1;
+        const inner = `<span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-bold transition-colors ${active ? 'bg-accent-500 text-background-950' : done ? 'bg-primary-100 text-primary-700' : 'bg-background-100 text-foreground-400'}">${done ? '<i class="ri-check-line text-base" aria-hidden="true"></i>' : n}</span>
+          <span class="whitespace-nowrap text-sm font-medium ${active ? 'text-foreground-950' : done ? 'text-primary-700' : 'text-foreground-400'}">${label}</span>`;
+        return `<li class="flex items-center gap-2 ${i < 2 ? 'flex-1' : ''}">${
+          canBack
+            ? `<button type="button" data-goto-step="1" title="Quay lại chọn sân & giờ" class="flex cursor-pointer items-center gap-2.5 rounded-md px-1.5 py-1 -mx-1.5 transition-colors hover:bg-primary-50">${inner}</button>`
+            : `<div class="flex items-center gap-2.5">${inner}</div>`
+        }
           ${i < 2 ? `<span class="mx-1 h-px flex-1 ${done ? 'bg-primary-300' : 'bg-background-300'}"></span>` : ''}</li>`;
       })
       .join('')}</ol></div>`;
@@ -649,7 +654,7 @@ function renderSummary() {
   const c = court();
   $('[data-policy-date]').textContent = formatLongDate(S.date);
   if (!c) {
-    $('#summary').innerHTML = `<div class="rounded-lg border border-background-200 bg-white p-5"><h2 class="font-heading text-base font-bold text-foreground-950">Tóm tắt đơn</h2><div class="mt-4 rounded-md border border-dashed border-background-300 bg-background-50 px-4 py-8 text-center"><i class="ri-calendar-2-line text-2xl text-foreground-300" aria-hidden="true"></i><p class="mt-2 text-xs text-foreground-500">Chọn sân để xem tóm tắt đơn của bạn.</p></div></div>`;
+    $('#summary').innerHTML = `<div class="rounded-lg border border-background-200 bg-white p-5"><h2 class="font-heading text-base font-bold text-foreground-950">Chi tiết đơn</h2><div class="mt-4 rounded-md border border-dashed border-background-300 bg-background-50 px-4 py-8 text-center"><i class="ri-calendar-2-line text-2xl text-foreground-300" aria-hidden="true"></i><p class="mt-2 text-xs text-foreground-500">Chọn sân để xem chi tiết đơn của bạn.</p></div></div>`;
     return;
   }
   const bands = S.startSlot ? getPriceBandsInRange(c, S.startSlot, S.duration) : [];
@@ -678,16 +683,47 @@ function renderSummary() {
   const recDiscountFee = (S.startSlot && S.bookingType === 'recurring') ? Math.max(0, (singlePreRecFee - perSessionFinalFee) * recurringSessionCount()) : 0;
   const exTotal = extrasTotal();
   const disTotal = discount();
+  const bk = S.booking;
+  const bkStatusText = !bk
+    ? ''
+    : bk.status === 'cancelled'
+      ? 'Đã hủy'
+      : bk.approvedAt && bk.paymentStatus === 'unpaid'
+        ? 'Đã duyệt · Chờ cọc 15p'
+        : !bk.approvedAt
+          ? 'Chờ chủ sân duyệt'
+          : 'Đã xác nhận';
+  const bkStatusCls = !bk
+    ? ''
+    : bk.status === 'cancelled'
+      ? 'st-cancelled'
+      : bk.approvedAt && bk.paymentStatus === 'unpaid'
+        ? 'st-hold'
+        : !bk.approvedAt
+          ? 'st-pending'
+          : 'st-confirmed';
+  const contactName = (bk?.customerName || S.form?.name || '').trim();
+  const contactPhone = (bk?.customerPhone || S.form?.phone || '').trim();
+  const contactEmail = (bk?.customerEmail || S.form?.email || '').trim();
+  const contactNote = (bk?.note || S.form?.note || '').trim();
+  const hasContactInfo = Boolean(contactName || contactPhone || contactEmail || contactNote) && S.step >= 2;
+  const payModeLabel = S.depositMode === 'full' ? 'VietQR – Thanh toán 100%' : 'VietQR – Cọc 30%';
+  const durHoursLabel = durFactor === 1.5 ? '1,5 giờ' : `${durFactor} giờ`;
+
   $('#summary').innerHTML = `<div class="rounded-lg border border-background-200 bg-white p-5">
-    <h2 class="font-heading text-base font-bold text-foreground-950">Tóm tắt đơn</h2>
-    <div class="mt-4 flex gap-3">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <h2 class="font-heading text-base font-bold text-foreground-950">Chi tiết đơn</h2>
+      ${bk ? `<span class="inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold ${bkStatusCls}">${esc(bkStatusText)}</span>` : ''}
+    </div>
+    ${bk ? `<div class="mt-2 flex items-center justify-between rounded-md bg-background-50 px-3 py-1.5 text-xs"><span class="text-foreground-500">Mã đơn</span><span class="font-mono font-bold text-primary-700">${esc(bk.code)}</span></div>` : ''}
+    <div class="mt-3.5 flex gap-3">
       <div class="h-16 w-20 shrink-0 overflow-hidden rounded-md bg-background-100"><img src="${esc(c.images[0])}" alt="${esc(c.name)}" class="h-full w-full object-cover object-top"></div>
       <div class="min-w-0"><p class="font-heading text-sm font-bold leading-snug text-foreground-950">${esc(c.name)}</p><p class="mt-0.5 flex items-start gap-1 text-xs text-foreground-500"><i class="ri-map-pin-line mt-0.5" aria-hidden="true"></i><span class="line-clamp-2">${esc(c.address)}</span></p></div>
     </div>
     <dl class="mt-4 space-y-2.5 border-t border-background-200 pt-4 text-sm">
       ${row('Ngày chơi', formatLongDate(S.date))}
       ${row('Khung giờ', S.startSlot ? formatTimeRange(S.startSlot, S.duration) : 'Chưa chọn')}
-      ${row('Thời lượng', `${S.duration} phút`)}
+      ${row('Thời lượng', `${S.duration} phút (${durHoursLabel})`)}
       ${row(c.sport === 'badminton' ? 'Hạng sân' : 'Kích thước sân', esc(currentFieldType()))}
       ${row('Không gian', c.sport === 'badminton' ? 'Trong nhà (Có mái che)' : (S.spaceType === 'indoor' ? 'Có mái che (+30k/h)' : 'Ngoài trời (Tiêu chuẩn)'))}
       ${row('Hình thức đặt', S.bookingType === 'recurring' ? 'Lịch cố định (Giảm 10%)' : 'Theo buổi')}
@@ -698,6 +734,16 @@ function renderSummary() {
         ${S.startSlot ? row('Giá mỗi buổi', `${formatVnd(slotPrice(c, S.startSlot))}/buổi`, 'text-primary-700 font-semibold') : ''}
       ` : ''}
       ${band ? row('Khung giá', bandHtml) : row('Khung giá', 'Chưa chọn giờ')}
+      ${row('Thanh toán', payModeLabel)}
+      ${hasContactInfo ? `
+        <div class="space-y-1.5 border-t border-dashed border-background-200 pt-2.5 text-xs">
+          <p class="font-bold text-foreground-800">Thông tin người đặt</p>
+          ${contactName ? row('Họ tên', esc(contactName)) : ''}
+          ${contactPhone ? row('Số điện thoại', esc(contactPhone)) : ''}
+          ${contactEmail ? row('Email', `<span class="break-all">${esc(contactEmail)}</span>`) : ''}
+          ${contactNote ? row('Ghi chú', `<span class="line-clamp-2">${esc(contactNote)}</span>`) : ''}
+        </div>
+      ` : ''}
       ${extrasTotal() > 0 ? `
         <div class="space-y-1.5 border-t border-dashed border-background-200 pt-2 text-xs">
           <div class="flex items-center justify-between font-bold text-foreground-800">
@@ -723,7 +769,7 @@ function renderSummary() {
       ${S.startSlot ? `
         <div class="mb-3 space-y-1.5 border-b border-dashed border-background-200 pb-3 text-xs">
           <div class="flex items-center justify-between text-foreground-600">
-            <span>Tiền sân gốc (${S.duration} phút${S.bookingType === 'recurring' ? ` × ${recurringSessionCount()} buổi` : ''}):</span>
+            <span>Tiền sân gốc (${durHoursLabel}${S.bookingType === 'recurring' ? ` × ${recurringSessionCount()} buổi` : ''}):</span>
             <span class="font-medium text-foreground-900">${formatVnd(baseRangeFee * recurringSessionCount())}</span>
           </div>
           ${fieldExtraFee > 0 ? `
@@ -2679,8 +2725,19 @@ async function goNext() {
   S.fieldErrors = errors;
   if (Object.keys(errors).length) {
     renderStep2();
-    if (errors.agree && !errors.name && !errors.phone && !errors.email) {
-      $('#b-agree-wrap')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    const targetId = errors.name
+      ? '#b-name'
+      : errors.phone
+        ? '#b-phone'
+        : errors.email
+          ? '#b-email'
+          : '#b-agree-wrap';
+    const targetEl = $(targetId);
+    if (targetEl) {
+      targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      if (typeof targetEl.focus === 'function' && targetId !== '#b-agree-wrap') {
+        targetEl.focus({ preventScroll: true });
+      }
     }
     return;
   }
@@ -2743,6 +2800,10 @@ const app = $('#booking-app');
 app.addEventListener('click', async (event) => {
   const t = event.target;
   const el = (sel) => t.closest(sel);
+  if (el('[data-goto-step]')) {
+    const targetStep = Number(el('[data-goto-step]').dataset.gotoStep);
+    if (S.step === 2 && targetStep === 1) return goBack();
+  }
   if (el('[data-next]')) return goNext();
   if (el('[data-back-step]')) return goBack();
   if (el('[data-court]')) {
