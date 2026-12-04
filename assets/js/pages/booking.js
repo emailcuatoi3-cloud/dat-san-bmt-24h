@@ -613,9 +613,14 @@ function renderSteps() {
         const n = i + 1;
         const done = n < S.step;
         const active = n === S.step;
-        return `<li class="flex items-center gap-2 ${i < 2 ? 'flex-1' : ''}"><div class="flex items-center gap-2.5">
-          <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-bold transition-colors ${active ? 'bg-accent-500 text-background-950' : done ? 'bg-primary-100 text-primary-700' : 'bg-background-100 text-foreground-400'}">${done ? '<i class="ri-check-line text-base" aria-hidden="true"></i>' : n}</span>
-          <span class="whitespace-nowrap text-sm font-medium ${active ? 'text-foreground-950' : done ? 'text-primary-700' : 'text-foreground-400'}">${label}</span></div>
+        const canBack = done && S.step === 2 && n === 1;
+        const inner = `<span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-bold transition-colors ${active ? 'bg-accent-500 text-background-950' : done ? 'bg-primary-100 text-primary-700' : 'bg-background-100 text-foreground-400'}">${done ? '<i class="ri-check-line text-base" aria-hidden="true"></i>' : n}</span>
+          <span class="whitespace-nowrap text-sm font-medium ${active ? 'text-foreground-950' : done ? 'text-primary-700' : 'text-foreground-400'}">${label}</span>`;
+        return `<li class="flex items-center gap-2 ${i < 2 ? 'flex-1' : ''}">${
+          canBack
+            ? `<button type="button" data-goto-step="1" title="Quay lại chọn sân & giờ" class="flex cursor-pointer items-center gap-2.5 rounded-md px-1.5 py-1 -mx-1.5 transition-colors hover:bg-primary-50">${inner}</button>`
+            : `<div class="flex items-center gap-2.5">${inner}</div>`
+        }
           ${i < 2 ? `<span class="mx-1 h-px flex-1 ${done ? 'bg-primary-300' : 'bg-background-300'}"></span>` : ''}</li>`;
       })
       .join('')}</ol></div>`;
@@ -2679,8 +2684,19 @@ async function goNext() {
   S.fieldErrors = errors;
   if (Object.keys(errors).length) {
     renderStep2();
-    if (errors.agree && !errors.name && !errors.phone && !errors.email) {
-      $('#b-agree-wrap')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    const targetId = errors.name
+      ? '#b-name'
+      : errors.phone
+        ? '#b-phone'
+        : errors.email
+          ? '#b-email'
+          : '#b-agree-wrap';
+    const targetEl = $(targetId);
+    if (targetEl) {
+      targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      if (typeof targetEl.focus === 'function' && targetId !== '#b-agree-wrap') {
+        targetEl.focus({ preventScroll: true });
+      }
     }
     return;
   }
@@ -2743,6 +2759,10 @@ const app = $('#booking-app');
 app.addEventListener('click', async (event) => {
   const t = event.target;
   const el = (sel) => t.closest(sel);
+  if (el('[data-goto-step]')) {
+    const targetStep = Number(el('[data-goto-step]').dataset.gotoStep);
+    if (S.step === 2 && targetStep === 1) return goBack();
+  }
   if (el('[data-next]')) return goNext();
   if (el('[data-back-step]')) return goBack();
   if (el('[data-court]')) {
