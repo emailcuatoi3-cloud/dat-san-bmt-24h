@@ -154,6 +154,194 @@ function send_booking_ticket_email(array $booking): bool
 }
 
 /**
+ * Gửi email xác nhận ngay khi khách hàng gửi yêu cầu đặt sân (Bước 2 -> Bước 3)
+ */
+function send_booking_request_email(array $booking): bool
+{
+    $toEmail = trim((string) ($booking['customerEmail'] ?? $booking['customer_email'] ?? ''));
+    if (!$toEmail && !empty($booking['customerId'])) {
+        $toEmail = (string) q_val('SELECT email FROM users WHERE id = ?', [$booking['customerId']]);
+    }
+    if (!$toEmail || !filter_var($toEmail, FILTER_VALIDATE_EMAIL)) {
+        return false;
+    }
+
+    $code = htmlspecialchars((string) ($booking['code'] ?? ''), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+    $name = htmlspecialchars((string) ($booking['customerName'] ?? $booking['customer_name'] ?? 'Quý khách'), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+    $court = htmlspecialchars((string) ($booking['courtName'] ?? $booking['court_name'] ?? 'Sân thể thao'), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+    $rawDate = (string) ($booking['date'] ?? $booking['booking_date'] ?? 'now');
+    $date = date('d/m/Y', strtotime($rawDate));
+    $slots = $booking['slots'] ?? [];
+    if (is_string($slots)) {
+        $slots = json_decode($slots, true) ?: [];
+    }
+    $start = (string) ($booking['startSlot'] ?? $booking['start_slot'] ?? ($slots[0] ?? '18:00'));
+    $duration = (int) ($booking['durationMinutes'] ?? $booking['duration_minutes'] ?? 60);
+    $totalPrice = (int) ($booking['totalPrice'] ?? $booking['total_price'] ?? 0);
+    $depositAmt = (int) ($booking['depositAmount'] ?? $booking['deposit_amount'] ?? 0);
+    $totalFmt = number_format($totalPrice, 0, ',', '.') . 'đ';
+    $depositFmt = number_format($depositAmt, 0, ',', '.') . 'đ';
+    $holdMins = max(1, (int) (function_exists('system_setting') ? system_setting('hold_minutes', (string) (defined('HOLD_MINUTES') ? HOLD_MINUTES : 15)) : (defined('HOLD_MINUTES') ? HOLD_MINUTES : 15)));
+
+    $html = <<<HTML
+<!DOCTYPE html>
+<html lang="vi">
+<head><meta charset="UTF-8"><title>Tiếp nhận yêu cầu đặt sân #{$code}</title></head>
+<body style="margin:0;padding:20px 0;background-color:#f4f6f8;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#1e293b;">
+  <table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0">
+    <tr><td align="center">
+      <table role="presentation" width="100%" style="max-width:600px;background-color:#ffffff;border-radius:12px;overflow:hidden;border:1px solid #e2e8f0;">
+        <tr>
+          <td style="background:linear-gradient(135deg,#059669 0%,#10b981 100%);padding:24px;text-align:center;color:#ffffff;">
+            <h1 style="margin:0;font-size:20px;font-weight:800;">ĐẶT SÂN BMT 24H</h1>
+            <p style="margin:6px 0 0;font-size:13px;opacity:.9;">Xác nhận tiếp nhận yêu cầu đặt sân #{$code}</p>
+          </td>
+        </tr>
+        <tr>
+          <td style="padding:24px;">
+            <p style="margin:0 0 12px;font-size:15px;">Xin chào <strong>{$name}</strong>,</p>
+            <p style="margin:0 0 18px;font-size:14px;line-height:1.6;color:#475569;">
+              Hệ thống đã tiếp nhận yêu cầu đặt sân của bạn và gửi đến chủ sân duyệt. Sau khi chủ sân duyệt, bạn có {$holdMins} phút để chuyển cọc giữ chỗ.
+            </p>
+            <table role="presentation" width="100%" style="border-collapse:collapse;font-size:13px;margin-bottom:20px;">
+              <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;width:140px;">Mã đơn:</td><td style="padding:8px 0;font-weight:700;color:#059669;">#{$code}</td></tr>
+              <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;">Sân:</td><td style="padding:8px 0;font-weight:700;">{$court}</td></tr>
+              <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;">Ngày chơi:</td><td style="padding:8px 0;font-weight:600;">{$date}</td></tr>
+              <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;">Khung giờ:</td><td style="padding:8px 0;font-weight:600;">{$start} ({$duration} phút)</td></tr>
+              <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;">Tổng tiền đơn:</td><td style="padding:8px 0;font-weight:700;">{$totalFmt}</td></tr>
+              <tr><td style="padding:8px 0;color:#64748b;">Tiền cọc dự kiến:</td><td style="padding:8px 0;font-weight:700;color:#b45309;">{$depositFmt}</td></tr>
+            </table>
+            <p style="margin:0;font-size:12px;color:#64748b;">Hotline hỗ trợ: <strong style="color:#059669;">0262 399 8888</strong></p>
+          </td>
+        </tr>
+      </table>
+    </td></tr>
+  </table>
+</body>
+</html>
+HTML;
+
+    $dir = __DIR__ . '/../uploads/emails';
+    if (!is_dir($dir)) {
+        @mkdir($dir, 0777, true);
+    }
+    @file_put_contents($dir . '/' . ($booking['code'] ?? 'request') . '_request.html', $html);
+
+    $subject = '=?UTF-8?B?' . base64_encode('Xác nhận yêu cầu đặt sân #' . ($booking['code'] ?? '') . ' - ' . SITE_NAME) . '?=';
+    if (SMTP_USER && SMTP_PASS) {
+        return send_smtp_mail($toEmail, $subject, $html);
+    }
+
+    $headers = [
+        'MIME-Version: 1.0',
+        'Content-type: text/html; charset=UTF-8',
+        'From: ' . SMTP_FROM_NAME . ' <' . (SMTP_USER ?: 'no-reply@datsanbmt24h.vn') . '>',
+        'X-Mailer: PHP/' . phpversion(),
+    ];
+    return @mail($toEmail, $subject, $html, implode("\r\n", $headers));
+}
+
+/**
+ * Gửi email thông báo khi đơn được chủ sân duyệt hoặc bị hủy/từ chối
+ */
+function send_booking_status_email(array $booking, string $status, string $reason = '', string $actor = 'owner'): bool
+{
+    $toEmail = trim((string) ($booking['customerEmail'] ?? $booking['customer_email'] ?? ''));
+    if (!$toEmail && !empty($booking['customerId'])) {
+        $toEmail = (string) q_val('SELECT email FROM users WHERE id = ?', [$booking['customerId']]);
+    }
+    if (!$toEmail && !empty($booking['customer_id'])) {
+        $toEmail = (string) q_val('SELECT email FROM users WHERE id = ?', [$booking['customer_id']]);
+    }
+    if (!$toEmail || !filter_var($toEmail, FILTER_VALIDATE_EMAIL)) {
+        return false;
+    }
+
+    $code = htmlspecialchars((string) ($booking['code'] ?? ''), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+    $name = htmlspecialchars((string) ($booking['customerName'] ?? $booking['customer_name'] ?? 'Quý khách'), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+    $court = htmlspecialchars((string) ($booking['courtName'] ?? $booking['court_name'] ?? 'Sân thể thao'), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+    $rawDate = (string) ($booking['date'] ?? $booking['booking_date'] ?? 'now');
+    $date = date('d/m/Y', strtotime($rawDate));
+    $slots = $booking['slots'] ?? [];
+    if (is_string($slots)) $slots = json_decode($slots, true) ?: [];
+    $start = (string) ($booking['startSlot'] ?? $booking['start_slot'] ?? ($slots[0] ?? '18:00'));
+    $duration = (int) ($booking['durationMinutes'] ?? $booking['duration_minutes'] ?? 60);
+    $totalFmt = number_format((int) ($booking['totalPrice'] ?? $booking['total_price'] ?? 0), 0, ',', '.') . 'đ';
+    $depositAmt = (int) ($booking['depositAmount'] ?? $booking['deposit_amount'] ?? 0);
+    $depositFmt = number_format($depositAmt, 0, ',', '.') . 'đ';
+    $paymentStatus = (string) ($booking['paymentStatus'] ?? $booking['payment_status'] ?? 'unpaid');
+    $safeReason = htmlspecialchars($reason ?: 'Theo yêu cầu xử lý đơn', ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+
+    $isConfirmed = ($status === 'confirmed');
+    $actorLabel = $actor === 'customer' ? 'Khách hàng tự hủy' : ($actor === 'system' ? 'Hệ thống tự động hủy (quá hạn giữ chỗ)' : 'Chủ sân từ chối / hủy đơn');
+    $headerBg = $isConfirmed ? 'linear-gradient(135deg,#059669 0%,#10b981 100%)' : 'linear-gradient(135deg,#e11d48 0%,#f43f5e 100%)';
+    $titleText = $isConfirmed ? "Đơn #{$code} đã được chủ sân duyệt" : "Thông báo hủy đơn đặt sân #{$code}";
+    $holdMins = max(1, (int) (function_exists('system_setting') ? system_setting('hold_minutes', (string) (defined('HOLD_MINUTES') ? HOLD_MINUTES : 15)) : (defined('HOLD_MINUTES') ? HOLD_MINUTES : 15)));
+    $leadText = $isConfirmed
+        ? ($paymentStatus === 'unpaid' && $depositAmt > 0
+            ? "Chủ sân đã xác nhận lịch chơi của bạn. Vui lòng chuyển khoản tiền cọc <strong>{$depositFmt}</strong> trong vòng <strong>{$holdMins} phút</strong> để hoàn tất giữ sân và nhận mã QR."
+            : 'Đơn đặt sân của bạn đã được xác nhận thành công. Vui lòng có mặt đúng giờ tại sân.')
+        : "Đơn đặt sân của bạn đã chuyển sang trạng thái <strong>Đã hủy</strong>.<br><strong>Người thực hiện:</strong> {$actorLabel}<br><strong>Lý do:</strong> {$safeReason}";
+    $reasonRow = !$isConfirmed
+        ? "<tr><td style=\"padding:8px 0;color:#64748b;\">Lý do &amp; người hủy:</td><td style=\"padding:8px 0;font-weight:700;color:#be123c;\">{$actorLabel}: {$safeReason}</td></tr>"
+        : "<tr><td style=\"padding:8px 0;color:#64748b;\">Tiền cọc / Thanh toán:</td><td style=\"padding:8px 0;font-weight:700;color:#059669;\">{$depositFmt}</td></tr>";
+
+    $html = <<<HTML
+<!DOCTYPE html>
+<html lang="vi">
+<head><meta charset="UTF-8"><title>{$titleText}</title></head>
+<body style="margin:0;padding:20px 0;background-color:#f4f6f8;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#1e293b;">
+  <table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0">
+    <tr><td align="center">
+      <table role="presentation" width="100%" style="max-width:600px;background-color:#ffffff;border-radius:12px;overflow:hidden;border:1px solid #e2e8f0;">
+        <tr>
+          <td style="background:{$headerBg};padding:24px;text-align:center;color:#ffffff;">
+            <h1 style="margin:0;font-size:20px;font-weight:800;">ĐẶT SÂN BMT 24H</h1>
+            <p style="margin:6px 0 0;font-size:13px;opacity:.92;">{$titleText}</p>
+          </td>
+        </tr>
+        <tr>
+          <td style="padding:24px;">
+            <p style="margin:0 0 12px;font-size:15px;">Xin chào <strong>{$name}</strong>,</p>
+            <p style="margin:0 0 18px;font-size:14px;line-height:1.6;color:#475569;">{$leadText}</p>
+            <table role="presentation" width="100%" style="border-collapse:collapse;font-size:13px;margin-bottom:20px;">
+              <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;width:150px;">Mã đơn:</td><td style="padding:8px 0;font-weight:700;color:#059669;">#{$code}</td></tr>
+              <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;">Sân:</td><td style="padding:8px 0;font-weight:700;">{$court}</td></tr>
+              <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;">Ngày chơi:</td><td style="padding:8px 0;font-weight:600;">{$date}</td></tr>
+              <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;">Khung giờ:</td><td style="padding:8px 0;font-weight:600;">{$start} ({$duration} phút)</td></tr>
+              <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;">Tổng tiền đơn:</td><td style="padding:8px 0;font-weight:700;">{$totalFmt}</td></tr>
+              {$reasonRow}
+            </table>
+            <p style="margin:0;font-size:12px;color:#64748b;">Cần hỗ trợ? Hotline: <strong style="color:#059669;">0262 399 8888</strong></p>
+          </td>
+        </tr>
+      </table>
+    </td></tr>
+  </table>
+</body>
+</html>
+HTML;
+
+    $dir = __DIR__ . '/../uploads/emails';
+    if (!is_dir($dir)) @mkdir($dir, 0777, true);
+    $suffix = $isConfirmed ? 'approved' : 'cancelled';
+    @file_put_contents($dir . '/' . ($booking['code'] ?? 'booking') . "_{$suffix}.html", $html);
+
+    $subject = '=?UTF-8?B?' . base64_encode($titleText . ' - ' . SITE_NAME) . '?=';
+    if (SMTP_USER && SMTP_PASS) {
+        return send_smtp_mail($toEmail, $subject, $html);
+    }
+
+    $headers = [
+        'MIME-Version: 1.0',
+        'Content-type: text/html; charset=UTF-8',
+        'From: ' . SMTP_FROM_NAME . ' <' . (SMTP_USER ?: 'no-reply@datsanbmt24h.vn') . '>',
+        'X-Mailer: PHP/' . phpversion(),
+    ];
+    return @mail($toEmail, $subject, $html, implode("\r\n", $headers));
+}
+
+/**
  * Tạo nội dung Email HTML chứa mã OTP đặt lại mật khẩu
  */
 function render_otp_email_html(array $user, string $otp, int $expiresMinutes = 10): string

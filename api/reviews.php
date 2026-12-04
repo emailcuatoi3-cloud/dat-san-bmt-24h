@@ -169,9 +169,35 @@ run_api([
 
         $id = uid('rv-');
         $label = $slots ? $slots[0] . ' - ' . slot_end(end($slots)) . ' · ' . count($slots) . ' giờ' : 'Lượt chơi đã hoàn thành';
+        $reviewerName = $b['customer_name'] ?: 'Khách chơi';
         q('INSERT INTO reviews (id, booking_id, booking_code, court_id, customer_name, booking_label, rating, comment, tags) VALUES (?,?,?,?,?,?,?,?,?)',
-            [$id, $b['id'], $b['code'], $b['court_id'], $b['customer_name'] ?: 'Khách chơi', $label, $rating, $comment, j($tags)]);
+            [$id, $b['id'], $b['code'], $b['court_id'], $reviewerName, $label, $rating, $comment, j($tags)]);
         refresh_court_rating($b['court_id']);
+
+        $courtRow = q_one('SELECT id, owner_id, name, slug FROM courts WHERE id = ?', [$b['court_id']]);
+        if (!empty($courtRow['owner_id'])) {
+            push_notification(
+                (int) $courtRow['owner_id'],
+                "Đánh giá mới {$rating}★ tại {$courtRow['name']}",
+                "{$reviewerName}: \"" . mb_substr($comment, 0, 120) . '"',
+                'review',
+                '/chu-san?tab=customers&sub=reviews',
+                'ow_rev:' . $id,
+                'owner',
+                ['ownerPref' => 'review', 'reviewId' => $id, 'courtId' => $courtRow['id'], 'rating' => $rating]
+            );
+        }
+        if (!empty($courtRow)) {
+            notify_admins(
+                "Đánh giá mới {$rating}★ cần kiểm duyệt",
+                "{$reviewerName} vừa đánh giá {$courtRow['name']}: \"" . mb_substr($comment, 0, 120) . '"',
+                'review',
+                '/quan-tri?tab=moderation',
+                'adm_rev:' . $id,
+                ['reviewId' => $id, 'courtId' => $courtRow['id'], 'rating' => $rating],
+                'moderation'
+            );
+        }
 
         return map_review(q_one(REVIEW_SELECT . ' WHERE r.id = ?', [$id]));
     },

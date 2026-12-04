@@ -144,10 +144,7 @@ q("UPDATE bookings SET
 $updatedBooking = q_one('SELECT * FROM bookings WHERE id = ?', [$booking['id']]);
 
 // 1. Gửi thông báo đến tài khoản Khách hàng
-$targetUserId = (int) ($updatedBooking['customer_id'] ?: 0);
-if (!$targetUserId && !empty($updatedBooking['customer_phone'])) {
-    $targetUserId = (int) q_val('SELECT id FROM users WHERE phone = ?', [$updatedBooking['customer_phone']]);
-}
+$targetUserId = resolve_booking_customer_id($updatedBooking);
 if ($targetUserId > 0) {
     $payText = $isFull ? 'toàn bộ tiền sân' : 'tiền cọc ' . number_format($depositRequired, 0, ',', '.') . 'đ';
     push_notification(
@@ -155,7 +152,10 @@ if ($targetUserId > 0) {
         'Thanh toán đơn #' . $bookingCode . ' thành công!',
         'Hệ thống tự động nhận ' . $payText . ' qua chuyển khoản ngân hàng. Vé QR đặt sân của bạn đã sẵn sàng!',
         'payment',
-        '/tai-khoan?tab=history'
+        '/don-dat-san/' . $bookingCode . '?ve=1',
+        'paid_cust:' . $bookingCode,
+        'customer',
+        ['kind' => 'deposit_paid', 'bookingId' => $updatedBooking['id'], 'bookingCode' => $bookingCode]
     );
 }
 
@@ -167,7 +167,10 @@ if (!empty($court['owner_id'])) {
         'Đơn #' . $bookingCode . ' đã cọc qua Ngân hàng',
         'Khách ' . ($updatedBooking['customer_name'] ?: 'Khách') . ' đã chuyển khoản thành công cho lịch đặt ' . date('d/m/Y', strtotime($updatedBooking['booking_date'])) . '.',
         'payment',
-        '/chu-san?tab=bookings'
+        '/chu-san?tab=bookings',
+        'paid_owner:' . $bookingCode,
+        'owner',
+        ['kind' => 'deposit_paid', 'bookingId' => $updatedBooking['id'], 'bookingCode' => $bookingCode]
     );
 }
 

@@ -7,19 +7,20 @@
 
 import { $, $$, PAGE, APP, api, esc, url, cx, formatVnd, copyText, openModal, toast } from '../core/ui.js';
 import { ticketData, ticketQrUrl, downloadTicket, openShareSheet } from '../core/ticket.js';
-import { buildDaySlots, calcCourtPriceForRange, getPriceBands, lowestPrice, priceBandAt, fieldPriceStep } from '../lib/courtPricing.js';
-import { DURATION_OPTIONS, calcDeposit, endTimeOf, extraServices, formatCountdown, formatTimeRange, remainingHoldSeconds, slotsInRange } from '../lib/booking.js';
-import { formatLongDate, formatShortDate, getUpcomingDates, isPastSlot, isTodayIso, toIsoDate } from '../lib/format.js';
+import { buildDaySlots, calcCourtPriceForRange, calcRawCourtPriceForRange, getPriceBands, getPriceBandsInRange, lowestPrice, priceBandAt, fieldPriceStep } from '../lib/courtPricing.js';
+import { DURATION_OPTIONS, calcDeposit, endTimeOf, extraServices, formatCountdown, formatTimeRange, remainingHoldSeconds, slotsInRange, timeToMinutes } from '../lib/booking.js';
+import { formatLongDate, formatShortDate, getUpcomingDates, isPastSlot, isTodayIso, parseIsoDate, toIsoDate } from '../lib/format.js';
 import { describeDiscount, describeConditions, computeDiscount, checkPromotion, normalizePromoCode } from '../lib/promotions.js';
 import { rememberBookingCode } from '../lib/myBookings.js';
 import { bankAccount, buildVietQrUrl, AUTO_CONFIRM_SECONDS, HOTLINE, HOLD_MINUTES } from '../lib/payment.js';
 import { formatCancelDeadline, isBeforeCancelCutoff, CANCEL_CUTOFF_HOURS } from '../lib/cancelPolicy.js';
-import { subscribeSlots, createLivePulseBadge } from '../core/realtime.js';
+import { subscribeSlots } from '../core/realtime.js';
 
 const courts = PAGE.courts || [];
 const preset = PAGE.preset || {};
 const todayIso = toIsoDate(new Date());
-const dateOptions = getUpcomingDates(14);
+const quickDates = getUpcomingDates(14);
+const dateOptions = getUpcomingDates(180);
 const presetDate = preset.date && preset.date >= todayIso ? preset.date : todayIso;
 
 const initCourt = courts.find((c) => c.slug === preset.slug);
@@ -35,7 +36,7 @@ const S = {
   recurringWeekdays: [1, 3, 5], // Đa thuộc tính: Mặc định Thứ 2, 4, 6 (1=T2..7=CN)
   recurringWeeks: 4, // Đa thuộc tính: Thời hạn gói 1 tháng = 4 tuần
   filters: { keyword: '', sport: 'all', area: '', priceId: 'all', sort: 'popular' },
-  availability: { occupied: {}, occupiedDetails: {}, blocked: {}, loading: true },
+  availability: { occupied: {}, occupiedDetails: {}, blocked: {}, recurringOccupiedDetails: {}, recurringBlockedDetails: {}, loading: true },
   form: { name: '', phone: '', email: '', note: '', ...(PAGE.contact || {}) },
   extras: [],
   agree: false,
@@ -124,23 +125,26 @@ function restoreDraft() {
     // Ưu tiên thông tin của tài khoản nếu vừa mới đăng nhập thành công
     S.form = { ...(draft.form || {}), ...(PAGE.contact || {}) };
 
-    // Bước 3: Đang chờ duyệt hoặc chuyển cọc
+    // Bước 3: Chỉ khôi phục nếu đơn vẫn còn hiệu lực (đang chờ duyệt hoặc còn thời gian chuyển cọc)
     if (draft.step === 3 && draft.booking) {
-      if (!draft.booking.approvedAt) {
-        S.booking = draft.booking;
+      const bk = draft.booking;
+      if (bk.status === 'cancelled' || bk.status === 'completed' || ['paid', 'deposit_paid'].includes(bk.paymentStatus)) {
+        clearDraft();
+        return false;
+      }
+      if (!bk.approvedAt) {
+        S.booking = bk;
         S.step = 3;
         return true;
       }
-      const remaining = remainingHoldSeconds(draft.booking.holdExpiresAt);
+      const remaining = remainingHoldSeconds(bk.holdExpiresAt);
       if (remaining > 0) {
-        S.booking = draft.booking;
+        S.booking = bk;
         S.step = 3;
         return true;
-      } else {
-        S.step = 2;
-        S.error = 'Thời gian 5 phút chuyển cọc trước đó đã hết hạn. Vui lòng gửi lại yêu cầu đặt sân nhé.';
-        return true;
       }
+      clearDraft();
+      return false;
     }
 
     if (draft.step === 2 && S.courtSlug && S.startSlot) {
@@ -156,18 +160,19 @@ const currentServices = () => {
   const c = court();
   const all = Array.isArray(PAGE.services) && PAGE.services.length > 0
     ? PAGE.services
-    : extraServices.map((x) => ({ id: x.id, name: x.label, price: x.price, unit: 'lượt', hasVariants: false, variants: [], sport: 'all' }));
+    : extraServices.map((x) => ({ id: x.id, name: x.label, price: x.price, unit: 'lượt', hasVariants: false, variants: [], sport: 'all', isShared: true }));
   if (!c) return all;
 
-  // Lọc chỉ những dịch vụ thuộc đúng môn thể thao của sân đang chọn (hoặc dùng chung 'all'), loại bỏ phần bóng thi đấu:
+  // Lọc các dịch vụ thuộc đúng môn thể thao của sân đang chọn (hoặc dùng chung 'all'), loại bỏ phần bóng thi đấu:
   const sport = c.sport; // 'football' hoặc 'badminton'
-  let list = all.filter(
+  const list = all.filter(
     (s) => (!s.sport || s.sport === 'all' || s.sport === sport) && s.id !== 'sv-ball' && !s.name?.toLowerCase().includes('bóng thi đấu')
   );
 
+  // Luôn gộp dịch vụ dùng chung hệ thống (Admin + Chủ sân) với dịch vụ riêng của chủ sân này:
   if (c.ownerId) {
-    const ownerList = list.filter((s) => s.ownerId === c.ownerId);
-    if (ownerList.length > 0) return ownerList;
+    const merged = list.filter((s) => s.isShared || s.ownerId === c.ownerId);
+    if (merged.length > 0) return merged;
   }
   return list;
 };
@@ -284,22 +289,29 @@ const currentFieldType = () => {
   return S.fieldType;
 };
 
-/** Tính giá theo slot có áp dụng ma trận đa thuộc tính Đắk Lắk (Kích thước, Mái che, Cố định) */
-const slotPrice = (c, slot) => {
+/** Tính giá thô 1 buổi (chưa giảm 10% cố định, chưa làm tròn) — đồng bộ tuyệt đối với Backend court_price */
+const slotRawBasePrice = (c, slot) => {
   if (!c || !slot) return 0;
-  let base = calcCourtPriceForRange(c, slot, S.duration);
-  // 1. Kích thước sân (Sân 5 / Sân 7 / Sân VIP)
+  let raw = calcRawCourtPriceForRange(c, slot, S.duration);
+  // 1. Kích thước sân (Sân 5 / Sân 7 / Sân 11 / Sân VIP)
   const types = (c.fieldTypes && c.fieldTypes.length > 0) ? c.fieldTypes : (c.sport === 'football' ? ['Sân 5 người', 'Sân 7 người'] : ['Sân tiêu chuẩn', 'Sân VIP']);
   const fType = currentFieldType();
   const fIdx = types.indexOf(fType);
   if (fIdx > 0) {
     const step = typeof fieldPriceStep === 'function' ? fieldPriceStep(c) : (c.sport === 'football' ? 140000 : 30000);
-    base += (step * (S.duration / 60)) * fIdx;
+    raw += (step * (S.duration / 60)) * fIdx;
   }
   // 2. Không gian sân (Có mái che: +30k/h tránh mưa dông Đắk Lắk - CHỈ ÁP DỤNG CHO BÓNG ĐÁ)
   if (S.spaceType === 'indoor' && c.sport === 'football') {
-    base += 30000 * (S.duration / 60);
+    raw += 30000 * (S.duration / 60);
   }
+  return raw;
+};
+
+/** Tính giá theo slot có áp dụng ma trận đa thuộc tính Đắk Lắk (Kích thước, Mái che, Cố định) */
+const slotPrice = (c, slot) => {
+  if (!c || !slot) return 0;
+  let base = slotRawBasePrice(c, slot);
   // 3. Hình thức đặt (Lịch cố định: giảm 10% tiền sân mỗi buổi)
   if (S.bookingType === 'recurring') {
     base = Math.round((base * 0.9) / 1000) * 1000;
@@ -321,23 +333,157 @@ const unavailable = () => {
   const blocked = S.availability.blocked[`${c.id}:${S.date}`] || [];
 
   // Lấy thuộc tính sân đang được khách chọn (kích thước & không gian)
-  const currentFieldType = S.fieldType || (c.fieldTypes && c.fieldTypes[0]) || '';
-  const currentSpaceType = S.spaceType || 'outdoor';
+  const currentField = S.fieldType || (c.fieldTypes && c.fieldTypes[0]) || '';
+  const currentSpace = c.sport === 'badminton' ? 'indoor' : (S.spaceType || 'outdoor');
 
   const details = (S.availability.occupiedDetails && S.availability.occupiedDetails[c.id]) || [];
+  let occSlots = [];
   if (Array.isArray(details) && details.length > 0) {
-    const occSlots = details
+    occSlots = details
       .filter((item) => {
-        const matchField = !item.fieldType || !currentFieldType || item.fieldType === currentFieldType;
-        const matchSpace = !item.spaceType || !currentSpaceType || item.spaceType === currentSpaceType;
+        const matchField = !item.fieldType || !currentField || item.fieldType === currentField;
+        const matchSpace = !item.spaceType || !currentSpace || item.spaceType === currentSpace;
         return matchField && matchSpace;
       })
       .map((item) => item.slot);
-    return Array.from(new Set([...occSlots, ...blocked]));
+  } else {
+    occSlots = S.availability.occupied[c.id] || [];
   }
 
-  return [...(S.availability.occupied[c.id] || []), ...blocked];
+  let recSlots = [];
+  if (S.bookingType === 'recurring') {
+    const recOcc = (S.availability.recurringOccupiedDetails && S.availability.recurringOccupiedDetails[c.id]) || [];
+    const recBlk = (S.availability.recurringBlockedDetails && S.availability.recurringBlockedDetails[c.id]) || [];
+    recSlots = [
+      ...recOcc
+        .filter((item) => {
+          const matchField = !item.fieldType || !currentField || item.fieldType === currentField;
+          const matchSpace = !item.spaceType || !currentSpace || item.spaceType === currentSpace;
+          return matchField && matchSpace;
+        })
+        .map((item) => item.slot),
+      ...recBlk.map((item) => item.slot),
+    ];
+  }
+
+  return Array.from(new Set([...occSlots, ...blocked, ...recSlots]));
 };
+
+/** Kiểm tra va chạm theo từng phút chính xác [start, start + duration) cho 60p/90p/120p và toàn bộ chu kỳ cố định */
+function slotConflictInfo(slot) {
+  const c = court();
+  if (!c) return { busy: false, reason: '' };
+  const candStart = timeToMinutes(slot);
+  const candEnd = candStart + S.duration;
+  const closeMin = timeToMinutes(c.closeTime);
+  if (candEnd > closeMin) {
+    return { busy: true, closeExceeded: true, reason: `Không đủ ${S.duration} phút vì sân đóng cửa lúc ${c.closeTime}` };
+  }
+
+  const currentField = S.fieldType || (c.fieldTypes && c.fieldTypes[0]) || '';
+  const currentSpace = c.sport === 'badminton' ? 'indoor' : (S.spaceType || 'outdoor');
+  const candSlots = slotsInRange(slot, S.duration);
+
+  const overlapsEntry = (item, rangeStart = candStart, rangeEnd = candEnd, rangeSlots = candSlots) => {
+    if (typeof item === 'string') {
+      const iStart = timeToMinutes(item);
+      return rangeStart < iStart + 60 && rangeEnd > iStart;
+    }
+    const iStart = typeof item.startMin === 'number' ? item.startMin : timeToMinutes(item.slot);
+    const iEnd = typeof item.endMin === 'number' ? item.endMin : iStart + 60;
+    return (rangeStart < iEnd && rangeEnd > iStart) || rangeSlots.includes(item.slot);
+  };
+
+  const firstHourEnd = candStart + 60;
+  const firstHourSlots = [slot];
+  const isInsufficient = (hitCheckFn) => S.duration > 60 && !hitCheckFn(candStart, firstHourEnd, firstHourSlots);
+
+  const singleDetails = (S.availability.occupiedDetails && S.availability.occupiedDetails[c.id]) || [];
+  if (Array.isArray(singleDetails) && singleDetails.length > 0) {
+    const checkSingle = (rs, re, rsl) => singleDetails.find((item) => {
+      const matchField = !item.fieldType || !currentField || item.fieldType === currentField;
+      const matchSpace = !item.spaceType || !currentSpace || item.spaceType === currentSpace;
+      return matchField && matchSpace && overlapsEntry(item, rs, re, rsl);
+    });
+    const hit = checkSingle(candStart, candEnd, candSlots);
+    if (hit) {
+      const insufficientDuration = isInsufficient(checkSingle);
+      return {
+        busy: true,
+        insufficientDuration,
+        reason: insufficientDuration
+          ? `Khung ${slot} chỉ trống 60 phút, không đủ ${S.duration === 120 ? '2 giờ' : '90 phút'}`
+          : 'Khung giờ đã có người đặt',
+      };
+    }
+  } else {
+    const occ = (S.availability.occupied && S.availability.occupied[c.id]) || [];
+    const checkOcc = (rs, re, rsl) => occ.some((s) => overlapsEntry(s, rs, re, rsl));
+    if (checkOcc(candStart, candEnd, candSlots)) {
+      const insufficientDuration = isInsufficient(checkOcc);
+      return {
+        busy: true,
+        insufficientDuration,
+        reason: insufficientDuration
+          ? `Khung ${slot} chỉ trống 60 phút, không đủ ${S.duration === 120 ? '2 giờ' : '90 phút'}`
+          : 'Khung giờ đã có người đặt',
+      };
+    }
+  }
+
+  const singleBlocked = S.availability.blocked[`${c.id}:${S.date}`] || [];
+  const checkBlk = (rs, re, rsl) => singleBlocked.some((s) => overlapsEntry(s, rs, re, rsl));
+  if (checkBlk(candStart, candEnd, candSlots)) {
+    const insufficientDuration = isInsufficient(checkBlk);
+    return {
+      busy: true,
+      insufficientDuration,
+      reason: insufficientDuration
+        ? `Khung ${slot} chỉ trống 60 phút, không đủ ${S.duration === 120 ? '2 giờ' : '90 phút'}`
+        : 'Khung giờ đang được chủ sân khóa',
+    };
+  }
+
+  if (S.bookingType === 'recurring') {
+    const recOcc = (S.availability.recurringOccupiedDetails && S.availability.recurringOccupiedDetails[c.id]) || [];
+    const checkRecOcc = (rs, re, rsl) => recOcc.find((item) => {
+      const matchField = !item.fieldType || !currentField || item.fieldType === currentField;
+      const matchSpace = !item.spaceType || !currentSpace || item.spaceType === currentSpace;
+      return matchField && matchSpace && overlapsEntry(item, rs, re, rsl);
+    });
+    const recHit = checkRecOcc(candStart, candEnd, candSlots);
+    if (recHit) {
+      const insufficientDuration = isInsufficient(checkRecOcc);
+      return {
+        busy: true,
+        insufficientDuration,
+        reason: insufficientDuration
+          ? `Khung ${slot} chỉ trống 60 phút, không đủ ${S.duration === 120 ? '2 giờ' : '90 phút'}`
+          : recHit.conflictDate
+            ? `Trùng lịch cố định ngày ${safeFormatShortDate(recHit.conflictDate)}`
+            : 'Trùng lịch trong chu kỳ cố định',
+      };
+    }
+
+    const recBlk = (S.availability.recurringBlockedDetails && S.availability.recurringBlockedDetails[c.id]) || [];
+    const checkRecBlk = (rs, re, rsl) => recBlk.find((item) => overlapsEntry(item, rs, re, rsl));
+    const recBlkHit = checkRecBlk(candStart, candEnd, candSlots);
+    if (recBlkHit) {
+      const insufficientDuration = isInsufficient(checkRecBlk);
+      return {
+        busy: true,
+        insufficientDuration,
+        reason: insufficientDuration
+          ? `Khung ${slot} chỉ trống 60 phút, không đủ ${S.duration === 120 ? '2 giờ' : '90 phút'}`
+          : recBlkHit.conflictDate
+            ? `Sân khóa ngày ${safeFormatShortDate(recBlkHit.conflictDate)}`
+            : 'Khung giờ bị khóa trong chu kỳ cố định',
+      };
+    }
+  }
+
+  return { busy: false, reason: '' };
+}
 
 // ======================= LỊCH TRỐNG & ĐỒNG BỘ REALTIME =======================
 let realtimeSub = null;
@@ -393,34 +539,48 @@ function setupBookingRealtime() {
       }
 
       if (S.step === 1) {
-        renderSlots();
-        renderSummary();
-      }
-    },
-    onStatusChange: (status) => {
-      const badge = $('#booking-realtime-badge [data-live-text]');
-      if (badge) {
-        if (status === 'connected') badge.textContent = 'Trực tiếp';
-        else if (status === 'reconnecting') badge.textContent = 'Đang đồng bộ...';
+        if (S.bookingType === 'recurring') {
+          loadAvailability(true);
+        } else {
+          renderSlots();
+          renderSummary();
+        }
       }
     },
   });
 }
 
-async function loadAvailability() {
-  S.availability.loading = true;
-  renderSlots();
+async function loadAvailability(silent = false) {
+  if (!silent) {
+    S.availability.loading = true;
+    renderSlots();
+  }
   setupBookingRealtime();
   try {
-    const data = await api('booking', 'availability', { date: S.date }, 'GET');
+    const params = { date: S.date };
+    if (S.bookingType === 'recurring') {
+      params.bookingType = 'recurring';
+      params.weekdays = (S.recurringWeekdays || []).join(',');
+      params.weeks = S.recurringWeeks || 4;
+    }
+    const data = await api('booking', 'availability', params, 'GET');
     S.availability = {
       occupied: data.occupied || {},
       occupiedDetails: data.occupiedDetails || {},
       blocked: data.blocked || {},
+      recurringOccupiedDetails: data.recurringOccupiedDetails || {},
+      recurringBlockedDetails: data.recurringBlockedDetails || {},
       loading: false,
     };
   } catch {
-    S.availability = { occupied: {}, occupiedDetails: {}, blocked: {}, loading: false };
+    S.availability = {
+      occupied: {},
+      occupiedDetails: {},
+      blocked: {},
+      recurringOccupiedDetails: {},
+      recurringBlockedDetails: {},
+      loading: false,
+    };
   }
   // Khung đã chọn không còn hợp lệ → bỏ chọn
   if (S.startSlot && slotState(S.startSlot) !== 'free') {
@@ -436,9 +596,7 @@ function slotState(slot) {
   const c = court();
   if (isPastSlot(S.date, slot)) return 'past';
   if (!c) return 'free';
-  if (endTimeOf(slot, S.duration) > c.closeTime) return 'booked';
-  const taken = unavailable();
-  return slotsInRange(slot, S.duration).some((s) => taken.includes(s)) ? 'booked' : 'free';
+  return slotConflictInfo(slot).busy ? 'booked' : 'free';
 }
 
 // ======================= KHUNG CHUNG =======================
@@ -464,21 +622,27 @@ function renderSteps() {
 }
 
 function renderError() {
-  $('#step-error').innerHTML =
-    S.error && S.step !== 3
-      ? `<div class="mb-5 flex items-start gap-2.5 rounded-md border border-accent-200 bg-accent-50 px-3.5 py-3"><i class="ri-error-warning-line mt-0.5 text-accent-700" aria-hidden="true"></i><p class="text-sm text-accent-900">${esc(S.error)}</p></div>`
-      : '';
+  const topErr = $('#step-error');
+  if (topErr) topErr.innerHTML = '';
+  const navErr = $('#nav-error');
+  if (navErr) {
+    navErr.innerHTML =
+      S.error && S.step !== 3
+        ? `<div class="mt-4 flex items-start gap-2.5 rounded-md border border-accent-200 bg-accent-50 px-3.5 py-2.5"><i class="ri-error-warning-line mt-0.5 text-accent-700" aria-hidden="true"></i><p class="text-sm font-medium text-accent-900">${esc(S.error)}</p></div>`
+        : '';
+  }
 }
 
 function renderNav() {
   if (S.step === 3) return ($('#step-nav').innerHTML = '');
-  $('#step-nav').innerHTML = `<div class="mt-6 flex flex-col-reverse gap-2.5 border-t border-background-200 pt-5 sm:flex-row sm:items-center sm:justify-between">
+  $('#step-nav').innerHTML = `<div id="nav-error"></div><div class="mt-4 flex flex-col-reverse gap-2.5 border-t border-background-200 pt-5 sm:flex-row sm:items-center sm:justify-between">
     ${S.step > 1
       ? `<button type="button" data-back-step class="inline-flex cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-md border border-background-300 px-4 py-2.5 text-sm font-semibold text-foreground-800 transition-colors hover:border-primary-400 hover:text-primary-700"><i class="ri-arrow-left-line" aria-hidden="true"></i>Quay lại</button>`
       : `<a href="${url('/tim-san')}" class="inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-md border border-background-300 px-4 py-2.5 text-sm font-semibold text-foreground-800 transition-colors hover:border-primary-400 hover:text-primary-700"><i class="ri-arrow-left-line" aria-hidden="true"></i>Xem danh sách sân</a>`
     }
     <button type="button" data-next ${S.busy ? 'disabled' : ''} class="inline-flex cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-md bg-accent-500 px-5 py-3 text-sm font-bold text-background-950 transition-colors hover:bg-accent-600 disabled:cursor-not-allowed disabled:opacity-60">
       ${S.busy ? '<i class="ri-loader-4-line animate-spin text-base" aria-hidden="true"></i>' : ''}${S.step === 2 ? 'Gửi yêu cầu đặt sân' : 'Tiếp tục'}<i class="ri-arrow-right-line" aria-hidden="true"></i></button></div>`;
+  renderError();
 }
 
 function renderSummary() {
@@ -488,11 +652,32 @@ function renderSummary() {
     $('#summary').innerHTML = `<div class="rounded-lg border border-background-200 bg-white p-5"><h2 class="font-heading text-base font-bold text-foreground-950">Tóm tắt đơn</h2><div class="mt-4 rounded-md border border-dashed border-background-300 bg-background-50 px-4 py-8 text-center"><i class="ri-calendar-2-line text-2xl text-foreground-300" aria-hidden="true"></i><p class="mt-2 text-xs text-foreground-500">Chọn sân để xem tóm tắt đơn của bạn.</p></div></div>`;
     return;
   }
-  const band = S.startSlot ? priceBandAt(c, S.startSlot) : null;
+  const bands = S.startSlot ? getPriceBandsInRange(c, S.startSlot, S.duration) : [];
+  const band = bands[0] || null;
+  const bandHtml = bands.length > 1
+    ? `${bands.map((b) => esc(b.shortLabel)).join(' + ')}<span class="block text-[11px] font-normal text-foreground-500">${bands.map((b) => `${esc(b.shortLabel)}: ${formatVnd(b.price)}/giờ`).join(' · ')}</span>`
+    : band
+      ? `${esc(band.shortLabel)}<span class="block text-[11px] font-normal text-foreground-500">${band.start} - ${band.end} · ${formatVnd(band.price)}/giờ</span>`
+      : '';
   const row = (dt, dd, cls = '') => `<div class="flex items-start justify-between gap-3 ${cls}"><dt class="text-foreground-500">${dt}</dt><dd class="text-right font-medium text-foreground-950">${dd}</dd></div>`;
   const tPrice = total();
   const depPrice = calcDeposit(tPrice);
   const remPrice = Math.max(0, tPrice - depPrice);
+  const typesList = (c.fieldTypes && c.fieldTypes.length > 0)
+    ? c.fieldTypes
+    : (c.sport === 'football' ? ['Sân 5 người', 'Sân 7 người'] : ['Sân tiêu chuẩn', 'Sân VIP']);
+  const fType = currentFieldType();
+  const fIdx = typesList.indexOf(fType);
+  const stepPrice = typeof fieldPriceStep === 'function' ? fieldPriceStep(c) : (c.sport === 'football' ? 140000 : 30000);
+  const durFactor = S.duration / 60;
+  const baseRangeFee = S.startSlot ? Math.round(calcRawCourtPriceForRange(c, S.startSlot, S.duration) / 1000) * 1000 : 0;
+  const fieldExtraFee = (S.startSlot && fIdx > 0) ? Math.round((stepPrice * durFactor * fIdx) / 1000) * 1000 : 0;
+  const roofExtraFee = (S.startSlot && S.spaceType === 'indoor' && c.sport === 'football') ? Math.round((30000 * durFactor) / 1000) * 1000 : 0;
+  const singlePreRecFee = S.startSlot ? Math.round(slotRawBasePrice(c, S.startSlot) / 1000) * 1000 : 0;
+  const perSessionFinalFee = S.startSlot ? slotPrice(c, S.startSlot) : 0;
+  const recDiscountFee = (S.startSlot && S.bookingType === 'recurring') ? Math.max(0, (singlePreRecFee - perSessionFinalFee) * recurringSessionCount()) : 0;
+  const exTotal = extrasTotal();
+  const disTotal = discount();
   $('#summary').innerHTML = `<div class="rounded-lg border border-background-200 bg-white p-5">
     <h2 class="font-heading text-base font-bold text-foreground-950">Tóm tắt đơn</h2>
     <div class="mt-4 flex gap-3">
@@ -512,7 +697,7 @@ function renderSummary() {
         ${row('Chu kỳ', `${safeFormatShortDate(S.date)} – ${safeFormatShortDate(calcEndDate(S.date, S.recurringWeeks))}`)}
         ${S.startSlot ? row('Giá mỗi buổi', `${formatVnd(slotPrice(c, S.startSlot))}/buổi`, 'text-primary-700 font-semibold') : ''}
       ` : ''}
-      ${band ? `${row('Khung giá', `${esc(band.shortLabel)}<span class="block text-[11px] font-normal text-foreground-500">${band.start} - ${band.end} · ${formatVnd(band.price)}/giờ</span>`)}` : row('Khung giá', 'Chưa chọn giờ')}
+      ${band ? row('Khung giá', bandHtml) : row('Khung giá', 'Chưa chọn giờ')}
       ${extrasTotal() > 0 ? `
         <div class="space-y-1.5 border-t border-dashed border-background-200 pt-2 text-xs">
           <div class="flex items-center justify-between font-bold text-foreground-800">
@@ -535,8 +720,46 @@ function renderSummary() {
       ${discount() > 0 ? `<div class="flex items-center justify-between gap-3"><dt class="flex items-center gap-1 text-foreground-500"><i class="ri-coupon-3-line text-primary-600" aria-hidden="true"></i>Mã ${esc(S.applied.promotion.code)}</dt><dd class="font-semibold text-accent-700">-${formatVnd(discount())}</dd></div>` : ''}
     </dl>
     <div class="mt-4 rounded-lg border border-background-200 bg-background-50 p-4">
+      ${S.startSlot ? `
+        <div class="mb-3 space-y-1.5 border-b border-dashed border-background-200 pb-3 text-xs">
+          <div class="flex items-center justify-between text-foreground-600">
+            <span>Tiền sân gốc (${S.duration} phút${S.bookingType === 'recurring' ? ` × ${recurringSessionCount()} buổi` : ''}):</span>
+            <span class="font-medium text-foreground-900">${formatVnd(baseRangeFee * recurringSessionCount())}</span>
+          </div>
+          ${fieldExtraFee > 0 ? `
+            <div class="flex items-center justify-between text-foreground-600">
+              <span>Phụ phí ${esc(fType)}:</span>
+              <span class="font-medium text-foreground-900">+${formatVnd(fieldExtraFee * recurringSessionCount())}</span>
+            </div>
+          ` : ''}
+          ${roofExtraFee > 0 ? `
+            <div class="flex items-center justify-between text-foreground-600">
+              <span>Phụ phí có mái che (+30k/h):</span>
+              <span class="font-medium text-foreground-900">+${formatVnd(roofExtraFee * recurringSessionCount())}</span>
+            </div>
+          ` : ''}
+          ${recDiscountFee > 0 ? `
+            <div class="flex items-center justify-between text-primary-700">
+              <span>Ưu đãi lịch cố định (-10%):</span>
+              <span class="font-semibold">-${formatVnd(recDiscountFee)}</span>
+            </div>
+          ` : ''}
+          ${exTotal > 0 ? `
+            <div class="flex items-center justify-between text-foreground-600">
+              <span>Dịch vụ &amp; đồ thuê thêm:</span>
+              <span class="font-medium text-foreground-900">+${formatVnd(exTotal)}</span>
+            </div>
+          ` : ''}
+          ${disTotal > 0 ? `
+            <div class="flex items-center justify-between text-accent-700">
+              <span>Mã giảm giá (${esc(S.applied.promotion.code)}):</span>
+              <span class="font-semibold">-${formatVnd(disTotal)}</span>
+            </div>
+          ` : ''}
+        </div>
+      ` : ''}
       <div class="flex items-center justify-between text-sm">
-        <span class="font-medium text-foreground-600">${S.bookingType === 'recurring' ? `Tổng tiền gói (${recurringSessionCount()} buổi):` : 'Tổng tiền sân:'}</span>
+        <span class="font-medium text-foreground-600">${exTotal > 0 ? 'Tổng cộng thanh toán:' : (S.bookingType === 'recurring' ? `Tổng tiền gói (${recurringSessionCount()} buổi):` : 'Tổng tiền sân:')}</span>
         <span class="font-heading text-base font-bold text-foreground-950">${S.startSlot ? formatVnd(tPrice) : '—'}</span>
       </div>
       <div class="mt-2.5 flex items-center justify-between border-t border-background-200 pt-2.5 text-sm">
@@ -555,7 +778,7 @@ function renderSummary() {
     </div>
     <div class="mt-3 rounded-md bg-primary-50/60 p-2.5 text-[11px] leading-relaxed text-foreground-600 dark:bg-primary-950/30">
       <i class="ri-information-line mr-1 text-primary-600" aria-hidden="true"></i>
-      ${S.startSlot ? `Sau khi gửi yêu cầu, chủ sân sẽ duyệt lịch. Khi chủ sân duyệt, bạn có <b>5 phút</b> để chuyển cọc giữ chỗ. Quá 5 phút chưa cọc, sân sẽ tự động hủy.` : 'Chọn khung giờ để xem chi tiết tiền sân và tiền cọc.'}
+      ${S.startSlot ? `Sau khi gửi yêu cầu, chủ sân sẽ duyệt lịch. Khi chủ sân duyệt, bạn có <b>15 phút</b> để chuyển cọc giữ chỗ. Quá 15 phút chưa cọc, sân sẽ tự động hủy.` : 'Chọn khung giờ để xem chi tiết tiền sân và tiền cọc.'}
     </div>
   </div>`;
 }
@@ -589,7 +812,24 @@ function renderStep1() {
     </div>
     <div id="court-list"></div>
     <div id="court-attributes"></div>
-    <div class="mt-6"><p class="mb-2 text-sm font-semibold text-foreground-900">Ngày chơi</p><div class="grid grid-cols-4 gap-2 sm:grid-cols-5 lg:grid-cols-7" id="dates"></div></div>
+    <div class="mt-6">
+      <div class="mb-3 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <p class="text-sm font-semibold text-foreground-900">Ngày chơi</p>
+          <p class="mt-0.5 text-xs text-foreground-500">Chọn nhanh 14 ngày gần nhất hoặc mở lịch tháng bên cạnh để đặt tháng sau.</p>
+        </div>
+        <div id="date-cal-wrap" class="relative">
+          <button type="button" id="date-cal-btn" aria-haspopup="dialog" aria-expanded="false" class="inline-flex cursor-pointer items-center gap-2 rounded-md border border-background-300 bg-white px-3 py-2 text-xs font-semibold text-foreground-900 transition-colors hover:border-primary-400 focus:border-primary-400 focus:outline-none">
+            <i class="ri-calendar-event-line text-sm text-primary-600" aria-hidden="true"></i>
+            <span id="date-cal-label"></span>
+            <i class="ri-arrow-down-s-line text-sm text-foreground-500" aria-hidden="true"></i>
+          </button>
+          <div id="date-cal-popover" class="hidden absolute right-0 top-full z-50 mt-2 rounded-xl border border-background-300 bg-background-100 p-3.5 shadow-xl" style="width:304px;max-width:calc(100vw - 2rem)"></div>
+        </div>
+      </div>
+      <div class="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-7" id="dates"></div>
+      <div id="date-custom-note"></div>
+    </div>
     <div class="mt-6 flex flex-wrap items-center justify-between gap-3"><p class="text-sm font-semibold text-foreground-900">Thời lượng</p><div class="inline-flex items-center gap-1 rounded-full bg-background-100 p-1" id="durations"></div></div>
     <div class="mt-4 flex flex-wrap items-center justify-between gap-2">
       <div class="flex flex-wrap items-center gap-3 text-[11px] text-foreground-500">
@@ -598,7 +838,6 @@ function renderStep1() {
         <span class="flex items-center gap-1.5"><span class="h-3 w-3 rounded-sm bg-background-300"></span> Đã có người đặt</span>
         <span class="flex items-center gap-1.5"><span class="h-3 w-3 rounded-sm bg-secondary-500"></span> Đã qua</span>
       </div>
-      <div id="booking-realtime-badge"></div>
     </div>
     <div id="today-note"></div>
     <div class="mt-4" id="slots"></div>
@@ -607,10 +846,6 @@ function renderStep1() {
   renderDates();
   renderSlots();
   renderCourtAttributes();
-  const liveBadge = $('#booking-realtime-badge');
-  if (liveBadge && !liveBadge.firstChild) {
-    liveBadge.appendChild(createLivePulseBadge('Trực tiếp'));
-  }
 }
 
 function filteredCourts() {
@@ -681,16 +916,15 @@ function renderCourtAttributes() {
   const totalSessions = recurringSessionCount();
   const testSlot = S.startSlot || '18:00';
   const perSessionPrice = slotPrice(c, testSlot);
-  // Giá buổi lẻ gốc trước khi giảm 10%
-  let singleBase = calcCourtPriceForRange(c, testSlot, S.duration);
-  const fIdx = types.indexOf(curType);
-  if (fIdx > 0) singleBase += (step * (S.duration / 60)) * fIdx;
-  if (S.spaceType === 'indoor' && !isBadminton) singleBase += 30000 * (S.duration / 60);
-  const singleBaseFee = Math.round(singleBase / 1000) * 1000;
+  // Giá buổi lẻ gốc trước khi giảm 10% (đồng bộ 100% với Backend)
+  const singleBaseFee = Math.round(slotRawBasePrice(c, testSlot) / 1000) * 1000;
+  const fieldPairLabel = isBadminton
+    ? (types.length > 1 ? 'Tiêu chuẩn / VIP' : 'Thảm chuẩn BWF')
+    : types.map((t) => t.replace(' người', '')).join(' vs ');
 
   el.innerHTML = `
-    <div class="mt-4 rounded-lg border border-primary-200 bg-primary-50/40 p-4 transition-all">
-      <div class="flex flex-wrap items-center justify-between gap-2 border-b border-primary-200/60 pb-2.5 mb-3">
+    <div class="mt-5 rounded-lg border border-primary-200 bg-primary-50/40 p-4 transition-all">
+      <div class="flex flex-wrap items-center justify-between gap-2 border-b border-primary-200/60 pb-3 mb-4">
         <p class="text-xs font-bold uppercase tracking-wider text-primary-950 flex items-center gap-1.5">
           <i class="ri-equalizer-line text-primary-600 text-sm"></i>Tùy chọn loại sân &amp; Gói đặt
         </p>
@@ -701,18 +935,18 @@ function renderCourtAttributes() {
 
       <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
         <!-- 1. Kích thước / Hạng sân -->
-        <div class="rounded-md bg-white p-3 border border-background-200 shadow-2xs">
-          <div class="flex items-center justify-between gap-1 mb-2">
+        <div class="rounded-md bg-white p-3.5 border border-background-200 shadow-sm">
+          <div class="flex items-center justify-between gap-1 mb-2.5">
             <span class="text-xs font-bold text-foreground-900 flex items-center gap-1">
               <i class="${isBadminton ? 'ri-medal-line' : 'ri-ruler-line'} text-primary-600"></i>${isBadminton ? 'Hạng sân:' : 'Kích thước:'}
             </span>
-            <span class="text-[10px] text-foreground-500">${isBadminton ? (types.length > 1 ? 'Tiêu chuẩn / VIP' : 'Thảm chuẩn BWF') : 'Sân 5 vs Sân 7'}</span>
+            <span class="text-[10px] text-foreground-500">${esc(fieldPairLabel)}</span>
           </div>
-          <div class="flex flex-wrap gap-1.5">
+          <div class="flex flex-wrap gap-2">
             ${types.map((t, idx) => {
               const on = curType === t;
               const extraLabel = idx > 0 ? ` (+${formatVnd(step)}/h)` : '';
-              return `<button type="button" data-opt-field-type="${esc(t)}" class="cursor-pointer rounded-md px-2.5 py-1.5 text-xs font-semibold transition-all ${on ? 'bg-primary-600 text-white shadow-xs' : 'bg-background-100 text-foreground-700 hover:bg-background-200 border border-background-200'}">
+              return `<button type="button" data-opt-field-type="${esc(t)}" class="cursor-pointer rounded-md px-2.5 py-1.5 text-xs font-semibold transition-all ${on ? 'bg-primary-600 text-white shadow-sm' : 'bg-background-100 text-foreground-700 hover:bg-background-200 border border-background-200'}">
                 ${esc(t)}${extraLabel}
               </button>`;
             }).join('')}
@@ -720,23 +954,23 @@ function renderCourtAttributes() {
         </div>
 
         <!-- 2. Không gian sân -->
-        <div class="rounded-md bg-white p-3 border border-background-200 shadow-2xs">
-          <div class="flex items-center justify-between gap-1 mb-2">
+        <div class="rounded-md bg-white p-3.5 border border-background-200 shadow-sm">
+          <div class="flex items-center justify-between gap-1 mb-2.5">
             <span class="text-xs font-bold text-foreground-900 flex items-center gap-1">
               <i class="ri-sun-cloudy-line text-primary-600"></i>Không gian sân:
             </span>
             <span class="text-[10px] text-foreground-500">${isBadminton ? '100% Trong nhà' : 'Tránh mưa dông'}</span>
           </div>
-          <div class="flex flex-wrap gap-1.5 items-center">
+          <div class="flex flex-wrap gap-2 items-center">
             ${isBadminton ? `
               <div class="inline-flex items-center gap-1.5 rounded-md bg-primary-50 px-3 py-1.5 text-xs font-semibold text-primary-800 border border-primary-200">
                 <i class="ri-home-wifi-line text-primary-600"></i>Trong nhà (Có mái che)
               </div>
             ` : `
-              <button type="button" data-opt-space-type="outdoor" class="cursor-pointer rounded-md px-2.5 py-1.5 text-xs font-semibold transition-all ${S.spaceType !== 'indoor' ? 'bg-primary-600 text-white shadow-xs' : 'bg-background-100 text-foreground-700 hover:bg-background-200 border border-background-200'}">
+              <button type="button" data-opt-space-type="outdoor" class="cursor-pointer rounded-md px-2.5 py-1.5 text-xs font-semibold transition-all ${S.spaceType !== 'indoor' ? 'bg-primary-600 text-white shadow-sm' : 'bg-background-100 text-foreground-700 hover:bg-background-200 border border-background-200'}">
                 Ngoài trời (Tiêu chuẩn)
               </button>
-              <button type="button" data-opt-space-type="indoor" class="cursor-pointer rounded-md px-2.5 py-1.5 text-xs font-semibold transition-all ${S.spaceType === 'indoor' ? 'bg-primary-600 text-white shadow-xs' : 'bg-background-100 text-foreground-700 hover:bg-background-200 border border-background-200'}">
+              <button type="button" data-opt-space-type="indoor" class="cursor-pointer rounded-md px-2.5 py-1.5 text-xs font-semibold transition-all ${S.spaceType === 'indoor' ? 'bg-primary-600 text-white shadow-sm' : 'bg-background-100 text-foreground-700 hover:bg-background-200 border border-background-200'}">
                 <i class="ri-home-wifi-line mr-0.5"></i>Có mái che (+30k/h)
               </button>
             `}
@@ -744,18 +978,18 @@ function renderCourtAttributes() {
         </div>
 
         <!-- 3. Hình thức đặt sân -->
-        <div class="rounded-md bg-white p-3 border border-background-200 shadow-2xs">
-          <div class="flex items-center justify-between gap-1 mb-2">
+        <div class="rounded-md bg-white p-3.5 border border-background-200 shadow-sm">
+          <div class="flex items-center justify-between gap-1 mb-2.5">
             <span class="text-xs font-bold text-foreground-900 flex items-center gap-1">
               <i class="ri-calendar-check-line text-primary-600"></i>Hình thức đặt:
             </span>
             <span class="text-[10px] text-foreground-500">Ưu đãi cố định</span>
           </div>
-          <div class="flex flex-wrap gap-1.5">
-            <button type="button" data-opt-booking-type="single" class="cursor-pointer rounded-md px-2.5 py-1.5 text-xs font-semibold transition-all ${S.bookingType !== 'recurring' ? 'bg-primary-600 text-white shadow-xs' : 'bg-background-100 text-foreground-700 hover:bg-background-200 border border-background-200'}">
+          <div class="flex flex-wrap gap-2">
+            <button type="button" data-opt-booking-type="single" class="cursor-pointer rounded-md px-2.5 py-1.5 text-xs font-semibold transition-all ${S.bookingType !== 'recurring' ? 'bg-primary-600 text-white shadow-sm' : 'bg-background-100 text-foreground-700 hover:bg-background-200 border border-background-200'}">
               Theo buổi
             </button>
-            <button type="button" data-opt-booking-type="recurring" class="cursor-pointer rounded-md px-2.5 py-1.5 text-xs font-semibold transition-all ${S.bookingType === 'recurring' ? 'bg-primary-600 text-white shadow-xs' : 'bg-background-100 text-foreground-700 hover:bg-background-200 border border-background-200'}">
+            <button type="button" data-opt-booking-type="recurring" class="cursor-pointer rounded-md px-2.5 py-1.5 text-xs font-semibold transition-all ${S.bookingType === 'recurring' ? 'bg-primary-600 text-white shadow-sm' : 'bg-background-100 text-foreground-700 hover:bg-background-200 border border-background-200'}">
               <i class="ri-repeat-line mr-0.5"></i>Lịch cố định (Giảm 10%)
             </button>
           </div>
@@ -764,8 +998,8 @@ function renderCourtAttributes() {
 
       ${S.bookingType === 'recurring' ? `
         <!-- KHỐI THIẾT LẬP LỊCH CỐ ĐỊNH THỰC TẾ (2-4-6, 3-5-7, CHỌN THỨ, GÓI THÁNG) -->
-        <div class="mt-3.5 rounded-lg border border-primary-200 bg-white p-4 shadow-2xs">
-          <div class="flex flex-wrap items-center justify-between gap-2 border-b border-background-200 pb-2.5 mb-3">
+        <div class="mt-4 rounded-lg border border-primary-200 bg-white p-4 shadow-sm space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-2 border-b border-background-200 pb-3">
             <div class="flex items-center gap-2">
               <span class="flex h-6 w-6 items-center justify-center rounded-full bg-primary-100 text-primary-700 text-xs font-bold">
                 <i class="ri-repeat-2-line"></i>
@@ -780,8 +1014,8 @@ function renderCourtAttributes() {
           </div>
 
           <!-- Mẫu lịch phổ biến -->
-          <div class="mb-3.5">
-            <label class="block text-xs font-bold text-foreground-900 mb-1.5">
+          <div>
+            <label class="block text-xs font-bold text-foreground-900 mb-2">
               1. Chọn nhanh mẫu lịch cố định theo tuần:
             </label>
             <div class="flex flex-wrap gap-2">
@@ -801,14 +1035,14 @@ function renderCourtAttributes() {
           </div>
 
           <!-- Bấm chọn từng ngày -->
-          <div class="mb-3.5">
-            <label class="block text-xs font-bold text-foreground-900 mb-1.5">
+          <div>
+            <label class="block text-xs font-bold text-foreground-900 mb-2">
               2. Hoặc tùy chỉnh các ngày trong tuần:
             </label>
-            <div class="flex flex-wrap gap-1.5">
+            <div class="flex flex-wrap gap-2">
               ${[1, 2, 3, 4, 5, 6, 7].map((d) => {
                 const on = S.recurringWeekdays.includes(d);
-                return `<button type="button" data-rec-toggle-day="${d}" class="cursor-pointer rounded-md px-3 py-1.5 text-xs font-bold transition-all ${on ? 'bg-primary-600 text-white shadow-xs' : 'bg-background-100 text-foreground-700 hover:bg-background-200 border border-background-200'}">
+                return `<button type="button" data-rec-toggle-day="${d}" class="cursor-pointer rounded-md px-3 py-1.5 text-xs font-bold transition-all ${on ? 'bg-primary-600 text-white shadow-sm' : 'bg-background-100 text-foreground-700 hover:bg-background-200 border border-background-200'}">
                   ${on ? '<i class="ri-check-line mr-1"></i>' : ''}${WEEKDAY_NAMES[d]}
                 </button>`;
               }).join('')}
@@ -816,8 +1050,8 @@ function renderCourtAttributes() {
           </div>
 
           <!-- Thời hạn gói cố định -->
-          <div class="mb-3.5">
-            <label class="block text-xs font-bold text-foreground-900 mb-1.5">
+          <div>
+            <label class="block text-xs font-bold text-foreground-900 mb-2">
               3. Thời hạn gói cố định:
             </label>
             <div class="flex flex-wrap gap-2">
@@ -827,7 +1061,7 @@ function renderCourtAttributes() {
                 [12, '3 tháng (12 tuần)'],
               ].map(([w, lbl]) => {
                 const on = S.recurringWeeks === w;
-                return `<button type="button" data-rec-weeks="${w}" class="cursor-pointer rounded-md px-3 py-1.5 text-xs font-semibold transition-all ${on ? 'bg-primary-600 text-white shadow-xs' : 'bg-background-100 text-foreground-700 hover:bg-background-200 border border-background-200'}">
+                return `<button type="button" data-rec-weeks="${w}" class="cursor-pointer rounded-md px-3 py-1.5 text-xs font-semibold transition-all ${on ? 'bg-primary-600 text-white shadow-sm' : 'bg-background-100 text-foreground-700 hover:bg-background-200 border border-background-200'}">
                   ${lbl}
                 </button>`;
               }).join('')}
@@ -835,25 +1069,25 @@ function renderCourtAttributes() {
           </div>
 
           <!-- Bảng tóm tắt gói cố định -->
-          <div class="rounded-lg border border-primary-200 bg-primary-50/60 p-3.5 text-xs">
-            <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-primary-200/60 pb-2.5">
+          <div class="mt-2 rounded-lg border border-primary-200 bg-primary-50/60 p-4 text-xs">
+            <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-primary-200/60 pb-3">
               <div>
                 <span class="font-bold text-foreground-950 text-sm">
                   Lịch cố định: ${S.recurringWeekdays.map((d) => WEEKDAY_NAMES[d]).join(', ')} (${S.recurringWeekdays.length} buổi/tuần)
                 </span>
-                <p class="text-[11px] text-foreground-600 mt-0.5">
-                  Chu kỳ: Từ <b>${safeFormatShortDate(S.date)}</b> đến <b>${safeFormatShortDate(calcEndDate(S.date, S.recurringWeeks))}</b> (${totalSessions} buổi)
+                <p class="text-[11px] text-foreground-600 mt-1">
+                  Chu kỳ (${S.duration} phút/buổi): Từ <b>${safeFormatShortDate(S.date)}</b> đến <b>${safeFormatShortDate(calcEndDate(S.date, S.recurringWeeks))}</b> (${totalSessions} buổi)
                 </p>
               </div>
               <div class="text-left sm:text-right shrink-0">
-                <span class="text-[11px] text-foreground-500">Đơn giá mỗi buổi:</span>
+                <span class="text-[11px] text-foreground-500">Đơn giá mỗi buổi (${S.duration}p):</span>
                 <div>
                   <span class="text-xs text-foreground-400 line-through mr-1">${formatVnd(singleBaseFee)}</span>
                   <span class="font-heading font-bold text-primary-700 text-sm">${formatVnd(perSessionPrice)}/buổi</span>
                 </div>
               </div>
             </div>
-            <div class="flex flex-wrap items-center justify-between gap-2 pt-2.5 text-xs text-foreground-700">
+            <div class="flex flex-wrap items-center justify-between gap-2 pt-3 text-xs text-foreground-700">
               <span>Được giảm 10% trọn gói: <b class="text-primary-700">-${formatVnd((singleBaseFee - perSessionPrice) * totalSessions)}</b></span>
               <span class="font-bold text-foreground-950">Tổng tiền sân: <span class="font-heading text-base font-bold text-primary-600">${formatVnd(perSessionPrice * totalSessions)}</span> (Cọc 30%: ${formatVnd(Math.round((perSessionPrice * totalSessions) * 0.3 / 1000) * 1000)})</span>
             </div>
@@ -864,14 +1098,114 @@ function renderCourtAttributes() {
   `;
 }
 
+let calViewYm = '';
+
+function shiftYm(ym, delta) {
+  const [y, m] = ym.split('-').map(Number);
+  const d = new Date(y, m - 1 + delta, 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function renderCalendarPopover() {
+  const pop = $('#date-cal-popover');
+  if (!pop) return;
+  const minYm = todayIso.slice(0, 7);
+  const maxYm = shiftYm(minYm, 11);
+  if (!calViewYm || calViewYm < minYm || calViewYm > maxYm) {
+    calViewYm = (S.date || todayIso).slice(0, 7);
+    if (calViewYm < minYm) calViewYm = minYm;
+    if (calViewYm > maxYm) calViewYm = maxYm;
+  }
+  const [yr, mo] = calViewYm.split('-').map(Number);
+  const firstDate = new Date(yr, mo - 1, 1);
+  const leadBlanks = (firstDate.getDay() + 6) % 7;
+  const daysInMonth = new Date(yr, mo, 0).getDate();
+  const canPrev = calViewYm > minYm;
+  const canNext = calViewYm < maxYm;
+
+  const cells = [];
+  for (let i = 0; i < leadBlanks; i++) cells.push('<span></span>');
+  for (let d = 1; d <= daysInMonth; d++) {
+    const iso = `${calViewYm}-${String(d).padStart(2, '0')}`;
+    const disabled = iso < todayIso;
+    const isSel = iso === S.date;
+    const isToday = iso === todayIso;
+    const cls = disabled
+      ? 'cursor-not-allowed text-foreground-300 opacity-50'
+      : isSel
+        ? 'cursor-pointer bg-primary-500 text-white font-bold shadow-sm'
+        : isToday
+          ? 'cursor-pointer border border-primary-500 text-primary-700 font-bold hover:bg-primary-50'
+          : 'cursor-pointer text-foreground-900 hover:bg-primary-50 hover:text-primary-700';
+    cells.push(`<button type="button" ${disabled ? 'disabled' : `data-cal-pick="${iso}"`} class="flex h-8 w-full items-center justify-center rounded-md text-xs transition-colors ${cls}">${d}</button>`);
+  }
+
+  const nextMonthYm = shiftYm(minYm, 1);
+  const nextMonthFirst = `${nextMonthYm}-01`;
+
+  pop.innerHTML = `
+    <div class="mb-2.5 flex items-center justify-between gap-2">
+      <button type="button" data-cal-prev ${canPrev ? '' : 'disabled'} class="flex h-7 w-7 items-center justify-center rounded-md border border-background-200 text-foreground-700 transition-colors ${canPrev ? 'cursor-pointer hover:border-primary-400 hover:text-primary-700' : 'cursor-not-allowed opacity-35'}" aria-label="Tháng trước">
+        <i class="ri-arrow-left-s-line text-base" aria-hidden="true"></i>
+      </button>
+      <p class="font-heading text-xs font-bold text-foreground-950">Tháng ${String(mo).padStart(2, '0')} / ${yr}</p>
+      <button type="button" data-cal-next ${canNext ? '' : 'disabled'} class="flex h-7 w-7 items-center justify-center rounded-md border border-background-200 text-foreground-700 transition-colors ${canNext ? 'cursor-pointer hover:border-primary-400 hover:text-primary-700' : 'cursor-not-allowed opacity-35'}" aria-label="Tháng sau">
+        <i class="ri-arrow-right-s-line text-base" aria-hidden="true"></i>
+      </button>
+    </div>
+    <div class="mb-1 text-center text-[11px] font-semibold text-foreground-500" style="display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px">
+      <span>T2</span><span>T3</span><span>T4</span><span>T5</span><span>T6</span><span>T7</span><span class="text-accent-600">CN</span>
+    </div>
+    <div class="text-center" style="display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px">${cells.join('')}</div>
+    <div class="mt-2.5 flex items-center justify-between gap-2 border-t border-background-200 pt-2 text-[11px]">
+      <button type="button" data-cal-pick="${todayIso}" class="cursor-pointer font-semibold text-primary-700 hover:underline">Hôm nay</button>
+    </div>`;
+}
+
 function renderDates() {
-  $('#dates').innerHTML = dateOptions
+  const isBeyondQuick = !quickDates.some((o) => o.iso === S.date);
+  const calBtn = $('#date-cal-btn');
+  const calLabel = $('#date-cal-label');
+  if (calLabel) {
+    calLabel.textContent = formatLongDate(S.date);
+  }
+  if (calBtn) {
+    calBtn.className = `inline-flex cursor-pointer items-center gap-2 rounded-md border px-3 py-2 text-xs font-semibold transition-colors focus:outline-none ${isBeyondQuick ? 'border-primary-500 bg-primary-50 text-primary-800' : 'border-background-300 bg-white text-foreground-900 hover:border-primary-400'}`;
+  }
+  renderCalendarPopover();
+
+  const displayDates = isBeyondQuick
+    ? Array.from({ length: 14 }, (_, i) => {
+        const base = new Date(`${S.date}T00:00:00`);
+        base.setDate(base.getDate() + i);
+        const y = base.getFullYear();
+        const m = String(base.getMonth() + 1).padStart(2, '0');
+        const d = String(base.getDate()).padStart(2, '0');
+        const iso = `${y}-${m}-${d}`;
+        const wd = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'][base.getDay()];
+        return { iso, weekday: wd, day: d, month: m };
+      })
+    : quickDates;
+
+  $('#dates').innerHTML = displayDates
     .map((o) => {
       const on = o.iso === S.date;
       return `<button type="button" data-date="${o.iso}" class="cursor-pointer rounded-md border px-2 py-2.5 text-center transition-colors ${on ? 'border-primary-500 bg-primary-500 text-white' : 'border-background-300 bg-white text-foreground-700 hover:border-primary-300'}">
         <span class="block text-[11px] ${on ? 'text-white/85' : 'text-foreground-500'}">${o.weekday}</span><span class="mt-0.5 block font-heading text-base font-bold">${o.day}</span><span class="block text-[11px] ${on ? 'text-white/85' : 'text-foreground-500'}">Th ${o.month}</span></button>`;
     })
     .join('');
+
+  const customNote = $('#date-custom-note');
+  if (customNote) {
+    const isBeyondQuick = !quickDates.some((o) => o.iso === S.date);
+    customNote.innerHTML = isBeyondQuick
+      ? `<div class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-primary-200 bg-primary-50 px-3.5 py-2.5 text-xs text-primary-900">
+          <span class="flex items-center gap-2 font-medium"><i class="ri-calendar-check-line text-primary-600" aria-hidden="true"></i>Đang xem lịch cho ngày: <b>${esc(formatLongDate(S.date))}</b></span>
+          <button type="button" data-date="${todayIso}" class="cursor-pointer font-bold text-primary-700 underline hover:text-primary-800">Về hôm nay</button>
+        </div>`
+      : '';
+  }
+
   $('#durations').innerHTML = DURATION_OPTIONS.map(
     (o) => `<button type="button" data-duration="${o.value}" class="cursor-pointer whitespace-nowrap rounded-full px-3.5 py-1.5 text-xs font-semibold transition-colors ${S.duration === o.value ? 'bg-accent-500 text-background-950' : 'text-foreground-600 hover:text-foreground-950'}">${o.label}</button>`,
   ).join('');
@@ -887,9 +1221,25 @@ function renderSlots() {
   if (!c) html = `<div class="rounded-md border border-dashed border-background-300 bg-background-50 px-4 py-10 text-center text-sm text-foreground-500">Chọn một sân ở trên để xem khung giờ trống.</div>`;
   else if (S.availability.loading) html = `<div class="rounded-md border border-background-200 bg-white px-4 py-10 text-center text-sm text-foreground-500">Đang tải lịch sân...</div>`;
   else {
-    html = `<div class="mb-2 flex flex-wrap items-center gap-2 rounded-md bg-background-50 px-3 py-1.5 text-[11px] text-foreground-600"><i class="ri-price-tag-3-line text-primary-600" aria-hidden="true"></i>${getPriceBands(c)
-      .map((b) => `<span class="whitespace-nowrap">${esc(b.shortLabel)} (${b.start}-${b.end}): <span class="font-semibold ${b.peak ? 'text-accent-700' : 'text-foreground-900'}">${formatVnd(b.price)}/giờ</span></span>`)
-      .join('')}</div>
+    const types = (c.fieldTypes && c.fieldTypes.length > 0) ? c.fieldTypes : (c.sport === 'football' ? ['Sân 5 người', 'Sân 7 người'] : ['Sân tiêu chuẩn', 'Sân VIP']);
+    const curType = currentFieldType();
+    const fIdx = types.indexOf(curType);
+    const step = typeof fieldPriceStep === 'function' ? fieldPriceStep(c) : (c.sport === 'football' ? 140000 : 30000);
+    const mods = [];
+    if (S.duration !== 60) mods.push(`${S.duration} phút (${S.duration / 60} giờ)`);
+    if (fIdx > 0) mods.push(`${curType} (+${formatVnd(step * fIdx)}/h)`);
+    if (c.sport === 'football' && S.spaceType === 'indoor') mods.push('Có mái che (+30.000đ/h)');
+    if (S.bookingType === 'recurring') mods.push('Lịch cố định (-10%)');
+
+    html = `<div class="mb-3 rounded-md bg-background-50 px-3 py-2 text-[11px] text-foreground-600 space-y-1">
+        <div class="flex flex-wrap items-center gap-2">
+          <i class="ri-price-tag-3-line text-primary-600" aria-hidden="true"></i>
+          ${getPriceBands(c)
+            .map((b) => `<span class="whitespace-nowrap">${esc(b.shortLabel)} (${b.start}-${b.end}): <span class="font-semibold ${b.peak ? 'text-accent-700' : 'text-foreground-900'}">${formatVnd(b.price)}/giờ</span></span>`)
+            .join('')}
+        </div>
+        ${mods.length ? `<div class="flex flex-wrap items-center gap-1.5 text-[11px] text-primary-700 font-medium"><i class="ri-information-line" aria-hidden="true"></i><span>Giá trên từng ô đã tính theo: <b>${mods.map(esc).join(' · ')}</b></span></div>` : ''}
+      </div>
       <div class="grid grid-cols-3 gap-2 sm:grid-cols-4 lg:grid-cols-6">${buildDaySlots(c)
         .map((slot) => {
           const st = slotState(slot);
@@ -897,10 +1247,12 @@ function renderSlots() {
           const isJustFreed = recentFreedSlots.has(slot);
 
           if (st !== 'free') {
+            const info = st === 'past' ? { reason: 'Khung giờ đã qua' } : slotConflictInfo(slot);
             const pulseCls = isJustTaken ? 'ring-2 ring-accent-500 bg-accent-100 text-accent-800 animate-pulse' : 'bg-background-100 text-foreground-400';
-            return `<span title="${st === 'past' ? 'Khung giờ đã qua' : 'Khung giờ đã kín'}" class="cursor-not-allowed rounded-md px-2 py-2.5 text-center text-xs font-medium transition-all ${pulseCls}">
+            const statusText = isJustTaken ? 'Vừa kín!' : st === 'past' ? 'Đã qua' : info.closeExceeded ? `Đóng ${c.closeTime}` : info.insufficientDuration ? (S.duration === 120 ? 'Không đủ 2h' : 'Không đủ 90p') : 'Đã kín';
+            return `<span title="${esc(info.reason || 'Khung giờ đã kín')}" class="cursor-not-allowed rounded-md px-2 py-2.5 text-center text-xs font-medium transition-all ${pulseCls}">
               <span class="block line-through">${slot}</span>
-              <span class="mt-0.5 block text-[10px]">${isJustTaken ? 'Vừa kín!' : st === 'past' ? 'Đã qua' : 'Đã kín'}</span>
+              <span class="mt-0.5 block text-[10px]">${statusText}</span>
             </span>`;
           }
 
@@ -1030,7 +1382,7 @@ function openVariantModal(serviceId) {
 
                 <div class="flex items-center gap-1.5 shrink-0 bg-background-100 p-1 rounded-md border border-background-200">
                   <button type="button" data-m-var="${esc(v.id)}" data-m-delta="-1" class="flex h-7 w-7 items-center justify-center rounded border border-background-300 bg-white text-xs font-bold text-foreground-800 hover:bg-background-50 transition-colors ${qty <= 0 ? 'opacity-30 cursor-not-allowed' : 'cursor-pointer'}" ${qty <= 0 ? 'disabled' : ''}>-</button>
-                  <span class="w-7 text-center font-bold text-sm ${on ? 'text-primary-800' : 'text-foreground-500'}">${qty}</span>
+                  <input type="number" min="0" max="${maxStock}" data-m-input="${esc(v.id)}" value="${qty}" aria-label="Số lượng ${esc(v.name)}" class="w-12 rounded border border-background-300 bg-white px-1 py-1 text-center font-bold text-sm ${on ? 'text-primary-800' : 'text-foreground-700'} focus:border-primary-400 focus:outline-none">
                   <button type="button" data-m-var="${esc(v.id)}" data-m-delta="1" class="flex h-7 w-7 items-center justify-center rounded border border-background-300 bg-white text-xs font-bold text-foreground-800 hover:bg-background-50 transition-colors ${v.stock > 0 && qty >= maxStock ? 'opacity-30 cursor-not-allowed' : 'cursor-pointer'}" ${v.stock > 0 && qty >= maxStock ? 'disabled' : ''}>+</button>
                 </div>
               </div>
@@ -1115,6 +1467,26 @@ function openVariantModal(serviceId) {
       revalidatePromo();
     }
   });
+
+  modalInstance.el.addEventListener('change', (ev) => {
+    const inp = ev.target.closest('[data-m-input]');
+    if (!inp) return;
+    const vid = inp.dataset.mInput;
+    const v = s.variants.find((v0) => v0.id === vid);
+    const maxStock = v && v.stock > 0 ? Number(v.stock) : 999;
+    let val = parseInt(inp.value, 10);
+    if (isNaN(val)) {
+      val = 0;
+    } else if (val < 0) {
+      val = 0;
+      toast('Số lượng không được âm, đã tự động đặt về 0.', 'error');
+    } else if (val > maxStock) {
+      val = maxStock;
+      toast(`Số lượng tối đa còn ${maxStock} ${s.unit || 'món'} trong kho.`, 'info');
+    }
+    tempQty[vid] = val;
+    renderModalContent();
+  });
 }
 
 function renderStep2() {
@@ -1132,7 +1504,7 @@ function renderStep2() {
     <div class="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
       <div class="min-w-0"><label for="b-name" class="mb-1.5 block text-sm font-medium text-foreground-800">Họ và tên <span class="text-accent-600">*</span></label><input id="b-name" data-form="name" type="text" maxlength="50" value="${esc(f.name)}" placeholder="Nguyễn Minh Quân" class="${inputCls('name')}">${fieldError('name')}</div>
       <div class="min-w-0"><label for="b-phone" class="mb-1.5 block text-sm font-medium text-foreground-800">Số điện thoại <span class="text-accent-600">*</span></label><input id="b-phone" data-form="phone" type="tel" inputmode="numeric" maxlength="12" value="${esc(f.phone)}" placeholder="0912345678" class="${inputCls('phone')}">${fieldError('phone') || '<p class="mt-1 text-xs text-foreground-400">10 số, bắt đầu bằng 0. Chủ sân gọi xác nhận theo số này.</p>'}</div>
-      <div class="min-w-0 sm:col-span-2"><label for="b-email" class="mb-1.5 block text-sm font-medium text-foreground-800">Email <span class="font-normal text-foreground-400">(không bắt buộc)</span></label><input id="b-email" data-form="email" type="email" value="${esc(f.email)}" placeholder="minhquan@gmail.com" class="${inputCls('email')}">${fieldError('email')}</div>
+      <div class="min-w-0 sm:col-span-2"><label for="b-email" class="mb-1.5 block text-sm font-medium text-foreground-800">Email nhận thông tin đặt sân <span class="text-accent-600">*</span></label><input id="b-email" data-form="email" type="email" required value="${esc(f.email)}" placeholder="minhquan@gmail.com" class="${inputCls('email')}">${fieldError('email') || '<p class="mt-1 text-xs text-foreground-400">Bắt buộc. Thông tin đơn đặt sân và vé điện tử QR sẽ được gửi về email này.</p>'}</div>
     </div>
     <div class="mt-5">
       <div class="flex items-center justify-between gap-2">
@@ -1205,7 +1577,7 @@ function renderStep2() {
                   ${isSelected ? `
                     <div class="flex items-center gap-1.5">
                       <button type="button" data-extra-simple-qty="${esc(s.id)}" data-delta="-1" class="flex h-6 w-6 items-center justify-center rounded border border-background-300 bg-white font-bold hover:bg-background-100 transition-colors cursor-pointer">-</button>
-                      <span class="w-6 text-center font-bold text-foreground-950">${getSimpleQty(s.id)}</span>
+                      <input type="number" min="1" max="${s.stock > 0 ? s.stock : 999}" data-simple-qty-input="${esc(s.id)}" value="${getSimpleQty(s.id)}" aria-label="Số lượng ${esc(s.name)}" class="w-12 rounded border border-background-300 bg-white px-1 py-0.5 text-center font-bold text-xs text-foreground-950 focus:border-primary-400 focus:outline-none">
                       <button type="button" data-extra-simple-qty="${esc(s.id)}" data-delta="1" class="flex h-6 w-6 items-center justify-center rounded border border-background-300 bg-white font-bold hover:bg-background-100 transition-colors cursor-pointer">+</button>
                     </div>
                   ` : ''}
@@ -1218,7 +1590,10 @@ function renderStep2() {
     </div>
     <div class="mt-5" id="promo-box"></div>
     <div class="mt-5"><label for="b-note" class="mb-1.5 block text-sm font-medium text-foreground-800">Ghi chú cho chủ sân</label><textarea id="b-note" data-form="note" rows="3" maxlength="500" placeholder="Ví dụ: đội mình 7 người, cần thêm 10 áo bib..." class="w-full rounded-md border border-background-300 bg-white px-3 py-2.5 text-sm text-foreground-950 placeholder:text-foreground-400 focus:border-primary-400 focus:outline-none">${esc(f.note)}</textarea><p class="mt-1 text-right text-xs text-foreground-400" data-note-count>${f.note.length}/500</p></div>
-    <label class="mt-2 flex cursor-pointer items-start gap-2.5 rounded-md border border-background-200 bg-background-50 px-3.5 py-3"><input type="checkbox" data-agree ${S.agree ? 'checked' : ''} class="mt-0.5 h-4 w-4 cursor-pointer accent-primary-500"><span class="text-xs leading-relaxed text-foreground-600">Tôi đồng ý với chính sách hủy sân: chỉ hủy và hoàn 100% tiền cọc khi còn cách giờ chơi từ ${CANCEL_CUTOFF_HOURS} giờ trở lên. Trong ${CANCEL_CUTOFF_HOURS} giờ cuối, nút hủy sẽ khóa và tôi liên hệ hotline để chủ sân hỗ trợ. Lỗi từ phía sân hoàn 100%.</span></label>`;
+    <div id="b-agree-wrap" class="mt-2">
+      <label class="flex cursor-pointer items-start gap-2.5 rounded-md border ${S.fieldErrors.agree ? 'border-accent-400 bg-accent-50' : 'border-background-200 bg-background-50'} px-3.5 py-3"><input type="checkbox" data-agree ${S.agree ? 'checked' : ''} class="mt-0.5 h-4 w-4 cursor-pointer accent-primary-500"><span class="text-xs leading-relaxed text-foreground-600">Tôi đồng ý với chính sách hủy sân: chỉ hủy và hoàn 100% tiền cọc khi còn cách giờ chơi từ ${CANCEL_CUTOFF_HOURS} giờ trở lên. Trong ${CANCEL_CUTOFF_HOURS} giờ cuối, nút hủy sẽ khóa và tôi liên hệ hotline để chủ sân hỗ trợ. Lỗi từ phía sân hoàn 100%.</span></label>
+      ${fieldError('agree')}
+    </div>`;
   renderPromo();
 }
 
@@ -1652,6 +2027,7 @@ function startWaitingApprovalPoll() {
         S.booking = latest;
         saveDraft();
         if (latest.status === 'cancelled') {
+          toast('Đơn đặt sân đã bị hủy: ' + (latest.rejectReason || latest.cancelReason || 'Chủ sân đã từ chối yêu cầu.'), 'error');
           renderStep3();
         } else if (latest.paymentStatus === 'unpaid') {
           // Chủ sân đã duyệt, mở cổng nhận cọc và đếm ngược 5 phút
@@ -1675,10 +2051,11 @@ function renderStep3() {
     return showTicket(b);
   }
 
-  // Đơn bị hủy (quá 5 phút chưa cọc hoặc chủ sân từ chối)
+  // Đơn bị hủy (quá 15 phút chưa cọc hoặc chủ sân từ chối)
   if (b.status === 'cancelled') {
     clearInterval(holdTimer);
     clearInterval(waitingApprovalPoll);
+    clearDraft();
     $('#step-body').innerHTML = `
       <div class="rounded-lg border border-accent-200 bg-white p-6 text-center">
         <div class="mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-accent-100 text-accent-700">
@@ -1686,7 +2063,7 @@ function renderStep3() {
         </div>
         <h2 class="mt-4 font-heading text-xl font-extrabold text-foreground-950">${b.approvedAt ? 'Thanh toán thất bại — Đơn đã bị hủy' : 'Đơn đặt sân đã bị hủy'}</h2>
         <p class="mt-2 max-w-md mx-auto text-sm leading-relaxed text-foreground-600">
-          ${esc(b.cancelReason || b.rejectReason || 'Đã hết thời gian 5 phút chuyển cọc hoặc chủ sân đã từ chối yêu cầu.')}
+          ${esc(b.cancelReason || b.rejectReason || 'Đã hết thời gian 15 phút chuyển cọc hoặc chủ sân đã từ chối yêu cầu.')}
         </p>
         <div class="mt-6 flex flex-col gap-2.5 sm:flex-row sm:justify-center">
           <button type="button" data-rebook class="inline-flex cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-md bg-primary-500 px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-primary-600"><i class="ri-refresh-line" aria-hidden="true"></i>Chọn khung giờ khác</button>
@@ -1707,7 +2084,7 @@ function renderStep3() {
         </div>
         <h2 class="mt-4 font-heading text-xl font-extrabold text-foreground-950">Yêu cầu đặt sân đã gửi — Đang chờ chủ sân duyệt</h2>
         <p class="mt-2 max-w-md mx-auto text-sm leading-relaxed text-foreground-600">
-          Chủ sân đang kiểm tra và duyệt lịch đặt sân. Ngay khi chủ sân duyệt, hệ thống sẽ mở mã VietQR để bạn chuyển cọc trong vòng <b>5 phút</b>.
+          Chủ sân đang kiểm tra và duyệt lịch đặt sân. Ngay khi chủ sân duyệt, hệ thống sẽ mở mã VietQR để bạn chuyển cọc trong vòng <b>15 phút</b>.
         </p>
 
         <div class="mt-5 rounded-lg border border-accent-200 bg-accent-50/70 p-3.5 text-xs text-accent-900 max-w-md mx-auto flex items-center justify-center gap-2">
@@ -1749,7 +2126,7 @@ function renderStep3() {
         <h2 class="flex items-center gap-2 font-heading text-lg font-bold text-foreground-950">
           <i class="ri-checkbox-circle-fill text-primary-600 text-xl" aria-hidden="true"></i>Chủ sân đã duyệt — Chuyển khoản cọc
         </h2>
-        <p class="mt-1 text-sm text-foreground-600">Vui lòng chuyển cọc trong vòng <b>5 phút</b> để hoàn tất giữ sân. Quá 5 phút chưa cọc, hệ thống sẽ tự động hủy sân.</p>
+        <p class="mt-1 text-sm text-foreground-600">Vui lòng chuyển cọc trong vòng <b>15 phút</b> để hoàn tất giữ sân. Quá 15 phút chưa cọc, hệ thống sẽ tự động hủy sân.</p>
       </div>
       <span data-countdown class="flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-bold ${expired ? 'bg-accent-100 text-accent-900 border border-accent-300' : 'bg-accent-50 text-accent-900 border border-accent-300 animate-pulse'}">
         <i class="ri-time-line" aria-hidden="true"></i>${expired ? 'Đã hết giờ chuyển cọc' : `Thời gian cọc còn lại: ${formatCountdown(secondsLeft)}`}
@@ -1760,7 +2137,7 @@ function renderStep3() {
       <div class="mt-4 flex items-start gap-2.5 rounded-md border border-accent-300 bg-accent-50 p-4 text-xs leading-relaxed text-accent-950">
         <i class="ri-error-warning-line mt-0.5 text-base text-accent-700" aria-hidden="true"></i>
         <div>
-          <p class="font-bold text-accent-900">Đã hết thời gian 5 phút chuyển cọc</p>
+          <p class="font-bold text-accent-900">Đã hết thời gian 15 phút chuyển cọc</p>
           <p class="mt-0.5 text-accent-800">Đơn đặt sân đã tự động bị hủy để nhả khung giờ cho khách khác. Bạn vui lòng chọn lại khung giờ nhé.</p>
         </div>
       </div>
@@ -1890,6 +2267,15 @@ function startSepayRealtimeCheck(bookingId) {
     }
     try {
       const res = await api('booking', 'check_sepay', { id: bookingId });
+      if (res && res.cancelled) {
+        clearInterval(sepayPollingInterval);
+        clearInterval(holdTimer);
+        S.booking = res.booking;
+        saveDraft();
+        toast('Đơn đặt sân đã bị hủy: ' + (res.booking.rejectReason || res.booking.cancelReason || 'Vui lòng kiểm tra lại.'), 'error');
+        renderStep3();
+        return;
+      }
       if (res && res.confirmed) {
         clearInterval(sepayPollingInterval);
         clearInterval(holdTimer);
@@ -1903,14 +2289,27 @@ function startSepayRealtimeCheck(bookingId) {
 
 function startHoldTimer() {
   clearInterval(holdTimer);
-  holdTimer = setInterval(() => {
-    if (S.step !== 3 || !S.booking) return clearInterval(holdTimer);
+  if (S.step !== 3 || !S.booking || !S.booking.approvedAt || !S.booking.holdExpiresAt) return;
+  holdTimer = setInterval(async () => {
+    if (S.step !== 3 || !S.booking || !S.booking.approvedAt || !S.booking.holdExpiresAt) return clearInterval(holdTimer);
     const left = remainingHoldSeconds(S.booking.holdExpiresAt);
     const badge = $('[data-countdown]');
     if (badge) badge.innerHTML = `<i class="ri-time-line" aria-hidden="true"></i>${left <= 0 ? 'Đã hết giờ chuyển cọc' : `Thời gian cọc còn lại: ${formatCountdown(left)}`}`;
     if (left <= 0) {
       clearInterval(holdTimer);
       clearInterval(sepayPollingInterval);
+      try {
+        const latest = await api('booking', 'get', { code: S.booking.code }, 'GET');
+        if (latest) S.booking = latest;
+      } catch { }
+      if (S.booking && S.booking.approvedAt && S.booking.paymentStatus === 'unpaid' && S.booking.status !== 'cancelled') {
+        S.booking.status = 'cancelled';
+        S.booking.cancelReason = S.booking.cancelReason || 'Hết thời gian giữ chỗ (15 phút) do chưa thanh toán tiền cọc.';
+      }
+      if (S.booking?.status === 'cancelled') {
+        toast('Đơn đặt sân đã tự động hủy do hết thời gian chuyển cọc.', 'error');
+      }
+      saveDraft();
       renderStep3();
     }
   }, 1000);
@@ -2271,14 +2670,19 @@ async function goNext() {
   const errors = {};
   const name = f.name.trim();
   const phone = f.phone.replace(/\s/g, '');
+  const emailVal = f.email.trim();
   if (name.length < 2 || name.length > 50) errors.name = 'Họ tên cần từ 2 đến 50 ký tự.';
   if (!/^0\d{9}$/.test(phone)) errors.phone = 'Số điện thoại phải gồm 10 số và bắt đầu bằng 0.';
-  if (f.email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(f.email.trim())) errors.email = 'Email chưa đúng định dạng. Ví dụ: minhquan@gmail.com.';
+  if (!emailVal) errors.email = 'Vui lòng nhập email để nhận thông tin đặt sân và vé.';
+  else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailVal)) errors.email = 'Email chưa đúng định dạng. Ví dụ: minhquan@gmail.com.';
+  if (!S.agree) errors.agree = 'Vui lòng tích đồng ý chính sách hủy sân để tiếp tục.';
   S.fieldErrors = errors;
-  if (Object.keys(errors).length) return renderStep2();
-  if (!S.agree) {
-    S.error = 'Vui lòng tích đồng ý chính sách hủy sân để tiếp tục.';
-    return renderError();
+  if (Object.keys(errors).length) {
+    renderStep2();
+    if (errors.agree && !errors.name && !errors.phone && !errors.email) {
+      $('#b-agree-wrap')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+    return;
   }
   S.busy = true;
   renderNav();
@@ -2306,7 +2710,9 @@ async function goNext() {
     S.step = 3;
     S.busy = false;
     renderAll();
-    startHoldTimer();
+    if (S.booking?.approvedAt && S.booking?.holdExpiresAt && S.booking?.paymentStatus === 'unpaid') {
+      startHoldTimer();
+    }
     saveDraft();
     window.scrollTo({ top: 0, behavior: 'smooth' });
   } catch (error) {
@@ -2402,6 +2808,7 @@ app.addEventListener('click', async (event) => {
     renderCourtAttributes();
     renderSlots();
     renderSummary();
+    loadAvailability(true);
     return revalidatePromo();
   }
   if (el('[data-rec-preset]')) {
@@ -2414,6 +2821,7 @@ app.addEventListener('click', async (event) => {
     renderCourtAttributes();
     renderSlots();
     renderSummary();
+    loadAvailability(true);
     return revalidatePromo();
   }
   if (el('[data-rec-toggle-day]')) {
@@ -2432,6 +2840,7 @@ app.addEventListener('click', async (event) => {
     renderCourtAttributes();
     renderSlots();
     renderSummary();
+    loadAvailability(true);
     return revalidatePromo();
   }
   if (el('[data-rec-weeks]')) {
@@ -2440,6 +2849,7 @@ app.addEventListener('click', async (event) => {
     renderCourtAttributes();
     renderSlots();
     renderSummary();
+    loadAvailability(true);
     return revalidatePromo();
   }
   if (el('[data-sport]')) {
@@ -2450,10 +2860,60 @@ app.addEventListener('click', async (event) => {
     S.filters = { keyword: '', sport: 'all', area: '', priceId: 'all', sort: 'popular' };
     return renderStep1();
   }
-  if (el('[data-date]')) {
-    S.date = el('[data-date]').dataset.date;
+  if (el('#date-cal-btn')) {
+    event.stopPropagation();
+    const pop = $('#date-cal-popover');
+    const btn = $('#date-cal-btn');
+    if (pop && btn) {
+      const opening = pop.classList.contains('hidden');
+      if (opening) {
+        calViewYm = (S.date || todayIso).slice(0, 7);
+        renderCalendarPopover();
+      }
+      pop.classList.toggle('hidden', !opening);
+      btn.setAttribute('aria-expanded', opening ? 'true' : 'false');
+    }
+    return;
+  }
+  if (el('[data-cal-prev]')) {
+    event.stopPropagation();
+    calViewYm = shiftYm(calViewYm || todayIso.slice(0, 7), -1);
+    return renderCalendarPopover();
+  }
+  if (el('[data-cal-next]')) {
+    event.stopPropagation();
+    calViewYm = shiftYm(calViewYm || todayIso.slice(0, 7), 1);
+    return renderCalendarPopover();
+  }
+  if (el('[data-cal-jump]')) {
+    event.stopPropagation();
+    calViewYm = el('[data-cal-jump]').dataset.calJump;
+    return renderCalendarPopover();
+  }
+  if (el('[data-cal-pick]')) {
+    const val = el('[data-cal-pick]').dataset.calPick;
+    const pop = $('#date-cal-popover');
+    const btn = $('#date-cal-btn');
+    if (pop) pop.classList.add('hidden');
+    if (btn) btn.setAttribute('aria-expanded', 'false');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(val) || val < todayIso) return;
+    S.date = val;
+    calViewYm = val.slice(0, 7);
     S.startSlot = '';
     S.error = '';
+    saveDraft();
+    renderError();
+    renderDates();
+    renderCourtAttributes();
+    renderSummary();
+    return loadAvailability();
+  }
+  if (el('[data-date]')) {
+    S.date = el('[data-date]').dataset.date;
+    calViewYm = S.date.slice(0, 7);
+    S.startSlot = '';
+    S.error = '';
+    saveDraft();
     renderError();
     renderDates();
     renderCourtAttributes();
@@ -2464,17 +2924,22 @@ app.addEventListener('click', async (event) => {
     S.duration = Number(el('[data-duration]').dataset.duration);
     if (S.startSlot && slotState(S.startSlot) !== 'free') {
       S.startSlot = '';
-      S.error = 'Khung giờ vừa chọn không còn trống. Vui lòng chọn khung giờ khác.';
+      S.error = 'Khung giờ vừa chọn không còn trống cho thời lượng mới. Vui lòng chọn khung giờ khác.';
       renderError();
     }
+    saveDraft();
     renderDates();
+    renderCourtAttributes();
     renderSlots();
-    return renderSummary();
+    renderSummary();
+    return revalidatePromo();
   }
   if (el('[data-slot]')) {
     S.startSlot = el('[data-slot]').dataset.slot;
     S.error = '';
+    saveDraft();
     renderError();
+    renderCourtAttributes();
     renderSlots();
     return renderSummary();
   }
@@ -2697,15 +3162,55 @@ app.addEventListener('change', (event) => {
     renderSummary();
     return revalidatePromo();
   }
+  if (t.dataset.simpleQtyInput) {
+    const sid = t.dataset.simpleQtyInput;
+    const s = currentServices().find((x) => x.id === sid);
+    const idx = S.extras.findIndex((x) => (typeof x === 'string' ? x === sid : (x.id === sid && !x.variantId)));
+    if (idx !== -1 && s) {
+      const maxStock = s.stock > 0 ? Number(s.stock) : 999;
+      let next = parseInt(t.value, 10);
+      if (isNaN(next)) {
+        next = 1;
+      } else if (next < 1) {
+        toast('Số lượng không được âm hoặc nhỏ hơn 1, đã đặt về 1.', 'error');
+        next = 1;
+      } else if (next > maxStock) {
+        toast(`Số lượng tối đa còn ${maxStock} ${s.unit || 'món'} trong kho.`, 'info');
+        next = maxStock;
+      }
+      if (typeof S.extras[idx] === 'string') {
+        S.extras[idx] = { id: s.id, variantId: '', label: s.name, variantName: '', price: s.price, quantity: next };
+      } else {
+        S.extras[idx].quantity = next;
+      }
+      saveDraft();
+      renderStep2();
+      renderSummary();
+      return revalidatePromo();
+    }
+    return;
+  }
   if (t.dataset.agree !== undefined) {
     S.agree = t.checked;
     S.error = '';
+    if (S.agree && S.fieldErrors.agree) {
+      delete S.fieldErrors.agree;
+      renderStep2();
+    }
     saveDraft();
     renderError();
   }
 });
 
 document.addEventListener('click', (e) => {
+  if (!e.target.closest('#date-cal-wrap')) {
+    const pop = $('#date-cal-popover');
+    const btn = $('#date-cal-btn');
+    if (pop && !pop.classList.contains('hidden')) {
+      pop.classList.add('hidden');
+      if (btn) btn.setAttribute('aria-expanded', 'false');
+    }
+  }
   if (e.target.closest('[data-login-now]') || e.target.closest('header a[href*="dang-nhap"]')) {
     saveDraft();
   }

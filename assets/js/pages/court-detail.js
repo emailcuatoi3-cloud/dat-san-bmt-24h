@@ -29,10 +29,6 @@ $$('[data-status-badge]').forEach((el) => (el.outerHTML = statusBadge(el.dataset
 // ---- Khung giờ trống hôm nay & Đồng bộ Realtime ----
 const today = toIsoDate(new Date());
 $('[data-today-label]').textContent = `Hôm nay, ${formatLongDate(today)}`;
-const badgeBox = $('#realtime-live-badge');
-if (badgeBox) {
-  badgeBox.appendChild(createLivePulseBadge('Trực tiếp'));
-}
 
 let taken = [];
 let recentTakenSet = new Set();
@@ -93,13 +89,6 @@ const realtimeSub = subscribeSlots({
     }
 
     renderSlots();
-  },
-  onStatusChange: (status) => {
-    const txt = badgeBox ? badgeBox.querySelector('[data-live-text]') : null;
-    if (txt) {
-      if (status === 'connected') txt.textContent = 'Trực tiếp';
-      else if (status === 'reconnecting') txt.textContent = 'Đang đồng bộ...';
-    }
   },
 });
 

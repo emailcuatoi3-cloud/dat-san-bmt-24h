@@ -3,6 +3,7 @@
  */
 import { api, esc, toast, confirmBox, setBusy, formData, on, statusBadge, emptyState, loadingBlock, errorBlock, formatDateTime } from '../core/ui.js?v=20261123_04';
 import { openReportModal } from '../core/reportModal.js';
+import { broadcastNotificationPulse } from '../core/notificationCenter.js?v=20261203_04';
 import { openInvoiceModal, invoiceBadge, filterByDate, exportInvoices, bookingToInvoice, getMockInvoice } from '../core/invoice.js?v=20261123_04';
 import { detectBookingConflicts, collectConflictIds } from '../lib/bookingConflicts.js?v=20261123_04';
 import { parseTicketPayload } from '../lib/checkin.js?v=20261123_04';
@@ -10,7 +11,7 @@ import { TIME_OPTIONS, WEEKDAY_KEYS, WEEKDAY_LABELS, normalizeWeeklyHours, weekd
 import {
   S, PAGE, TODAY, main, actions, loadData, refreshBadges, BTN, BTN_OUT, BTN_DANGER, BTN_SM, BTN_SM_PRI, BTN_SM_DANGER, INPUT, LABEL, CARD,
   chip, statCard, sectionTitle, modal, slotText, dateText, longDate, money, isActive, courtById, addDays, sourceBadge, courtOptions,
-} from './owner-shared.js?v=20261202_02';
+} from './owner-shared.js?v=20261203_04';
 
 const rerender = () => window.__ownerRender && window.__ownerRender();
 
@@ -23,6 +24,7 @@ async function setStatus(b, status, reason = '') {
   const i = S.bookings.findIndex((x) => x.id === b.id);
   if (i >= 0) S.bookings[i] = updated;
   refreshBadges();
+  broadcastNotificationPulse('owner_booking_status');
   return updated;
 }
 
@@ -46,7 +48,7 @@ export async function approveBooking(b) {
   isApproving = true;
   try {
     const updated = await setStatus(b, 'confirmed');
-    toast(updated?.paymentStatus === 'unpaid' ? `Đã duyệt đơn ${b.code}. Khách có 5 phút để chuyển cọc giữ sân.` : `Đã duyệt đơn ${b.code}.`);
+    toast(updated?.paymentStatus === 'unpaid' ? `Đã duyệt đơn ${b.code}. Khách có 15 phút để chuyển cọc giữ sân.` : `Đã duyệt đơn ${b.code}.`);
     rerender();
   } catch (e) {
     toast(e.message, 'error');
@@ -97,8 +99,166 @@ export async function checkIn(b, code = '') {
   }
 }
 
+export function bookingStatusPill(b) {
+  if ((b.status === 'pending' || b.status === 'confirmed') && b.source === 'online' && b.approvedAt && b.paymentStatus === 'unpaid' && b.holdExpiresAt) {
+    return `<span class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold whitespace-nowrap st-hold"><span class="h-1.5 w-1.5 rounded-full st-dot-hold animate-pulse"></span>Đã duyệt · Chờ cọc 15p</span>`;
+  }
+  return statusBadge(b.status);
+}
+
+export function cancelActorText(b) {
+  if (b.status !== 'cancelled') return '';
+  if (b.cancelledBy === 'system') return 'Hệ thống hủy (quá hạn cọc 15p)';
+  if (b.cancelledBy === 'owner' || (!b.cancelledBy && b.rejectReason)) return b.approvedAt ? 'Chủ sân đã hủy' : 'Chủ sân từ chối';
+  if (b.cancelledBy && b.cancelledBy.startsWith('staff:')) return `Nhân viên hủy (${b.cancelledBy.slice(6)})`;
+  if (b.cancelledBy === 'customer' || (!b.cancelledBy && b.cancelReason)) return 'Khách tự hủy';
+  return 'Đã hủy';
+}
+
+function parseBookingAttributes(courtName = '', note = '') {
+  const combined = `${courtName} ${note}`;
+  const types = ['Sân 5 người', 'Sân 7 người', 'Sân 11 người', 'Sân VIP', 'Sân tập luyện', 'Sân tiêu chuẩn'];
+  const fieldType = types.find((t) => combined.includes(t)) || '';
+  const spaceType = (combined.includes('Có mái che') || combined.includes('Trong nhà') || combined.includes('indoor'))
+    ? 'indoor'
+    : (combined.includes('Ngoài trời') || combined.includes('outdoor') ? 'outdoor' : '');
+  return { fieldType, spaceType };
+}
+
+function formatRangeTime(startSlot, durationMinutes = 60) {
+  if (!startSlot) return '—';
+  const start = toMinutes(startSlot);
+  return `${startSlot} - ${minutesToTime(start + Number(durationMinutes || 60))}`;
+}
+
+function calcOwnerCourtPrice(court, startSlot, duration, fieldType = '', spaceType = 'outdoor', bookingType = 'single') {
+  let total = 0;
+  let remain = Number(duration || 60);
+  let cursor = toMinutes(startSlot);
+  const priceAt = (slot) => (court.priceBands || []).find((pb) => slot >= pb.start && slot < pb.end)?.price || court.pricePerHour || 0;
+  while (remain > 0) {
+    const chunk = Math.min(60, remain);
+    total += (priceAt(minutesToTime(cursor)) * chunk) / 60;
+    remain -= chunk;
+    cursor += chunk;
+  }
+  const types = (Array.isArray(court.fieldTypes) && court.fieldTypes.length)
+    ? court.fieldTypes
+    : (court.sport === 'football' ? ['Sân 5 người', 'Sân 7 người'] : ['Sân tiêu chuẩn', 'Sân VIP']);
+  const idx = types.indexOf(fieldType);
+  if (idx > 0) {
+    const step = Number.isFinite(Number(court.fieldPriceStep)) && court.fieldPriceStep !== null
+      ? Number(court.fieldPriceStep)
+      : (court.sport === 'football' ? 140000 : 30000);
+    total += step * (duration / 60) * idx;
+  }
+  if (spaceType === 'indoor' && court.sport === 'football') {
+    total += 30000 * (duration / 60);
+  }
+  if (bookingType === 'recurring') {
+    total = Math.round((total * 0.9) / 1000) * 1000;
+  }
+  return Math.round(total / 1000) * 1000;
+}
+
+function computeStartSlotIssues(court, date, duration, fieldType = '', spaceType = '', excludeId = '') {
+  const h = hoursForDate(court, date);
+  const openMin = toMinutes(h.open || '05:00');
+  const closeMin = toMinutes(h.close || '23:00');
+  const slots = [];
+  if (!h.closed) {
+    for (let t = openMin; t + 60 <= closeMin; t += 60) slots.push(minutesToTime(t));
+  }
+  const dayActive = S.bookings.filter((b) => b.id !== excludeId && b.courtId === court.id && b.date === date && ['pending', 'confirmed'].includes(b.status));
+  const blockedList = S.blocked[`${court.id}:${date}`] || [];
+  const now = new Date();
+  const nowMin = now.getHours() * 60 + now.getMinutes();
+
+  const unavailableMap = {};
+  slots.forEach((s) => {
+    const sMin = toMinutes(s);
+    if (date === TODAY && sMin < nowMin - 30) {
+      unavailableMap[s] = 'Đã qua';
+      return;
+    }
+    const endMin = sMin + duration;
+    if (endMin > closeMin) {
+      unavailableMap[s] = duration === 120 ? 'Không đủ 2h' : duration === 90 ? 'Không đủ 90p' : 'Hết giờ';
+      return;
+    }
+    const blkHit = blockedList.some((bs) => {
+      const bm = toMinutes(bs);
+      return sMin < bm + 60 && endMin > bm;
+    });
+    if (blkHit) {
+      unavailableMap[s] = 'Đang khóa';
+      return;
+    }
+    const bkHit = dayActive.some((b) => {
+      const bAttrs = parseBookingAttributes(b.courtName, b.note);
+      const matchField = !bAttrs.fieldType || !fieldType || bAttrs.fieldType === fieldType;
+      const matchSpace = !bAttrs.spaceType || !spaceType || bAttrs.spaceType === spaceType;
+      if (!matchField || !matchSpace) return false;
+      const bStart = toMinutes(b.startSlot || (b.slots && b.slots[0]) || '00:00');
+      const bDur = Number(b.durationMinutes || ((b.slots && b.slots.length) || 1) * 60);
+      return sMin < bStart + bDur && endMin > bStart;
+    });
+    if (bkHit) unavailableMap[s] = 'Đã kín';
+  });
+
+  return { slots, unavailableMap, closed: h.closed };
+}
+
+function buildBookingTimeline(b) {
+  if (Array.isArray(b.actionLog) && b.actionLog.length) {
+    return b.actionLog;
+  }
+  const items = [];
+  if (b.createdAt) {
+    items.push({
+      at: b.createdAt,
+      actor: b.source === 'owner' ? 'Chủ sân / Quầy' : b.customerName,
+      action: b.source === 'owner' ? 'Tạo đơn tại quầy' : 'Gửi yêu cầu đặt sân',
+      detail: `${dateText(b.date)} · ${slotText(b)}`,
+    });
+  }
+  if (b.approvedAt) {
+    items.push({
+      at: b.approvedAt,
+      actor: 'Chủ sân',
+      action: 'Đã duyệt đơn',
+      detail: b.paymentStatus === 'unpaid' && b.source === 'online' ? 'Mở cổng cọc VietQR (15 phút)' : 'Xác nhận lịch chơi',
+    });
+  }
+  if (['deposit_paid', 'paid', 'refunded'].includes(b.paymentStatus)) {
+    items.push({
+      at: b.approvedAt || b.createdAt,
+      actor: 'Hệ thống / Quầy',
+      action: b.paymentStatus === 'refunded' ? 'Đã hoàn tiền cọc' : b.paymentStatus === 'paid' ? 'Đã thanh toán đủ' : 'Đã nhận tiền cọc',
+      detail: b.payment,
+    });
+  }
+  if (b.checkedInAt) {
+    items.push({
+      at: b.checkedInAt,
+      actor: 'Chủ sân / Quầy',
+      action: 'Check-in nhận sân',
+      detail: 'Khách đã nhận sân',
+    });
+  }
+  if (b.status === 'cancelled') {
+    items.push({
+      at: b.createdAt,
+      actor: cancelActorText(b),
+      action: 'Đơn đã hủy',
+      detail: b.rejectReason || b.cancelReason || 'Không có lý do chi tiết',
+    });
+  }
+  return items;
+}
+
 export function openBookingDetail(b) {
-  const row = (l, v) => `<div class="flex items-start justify-between gap-3 py-1.5 text-sm"><span class="text-foreground-500">${l}</span><span class="text-right font-medium text-foreground-900">${v}</span></div>`;
+  const row = (l, v) => `<div class="flex items-start justify-between gap-3 py-1.5 text-sm"><span class="shrink-0 text-foreground-500">${l}</span><span class="text-right font-medium text-foreground-900">${v}</span></div>`;
   const extras = (b.extras || []).map((x) => {
     const name = esc(x.label || x.name || 'Dịch vụ');
     const vname = x.variantName ? ` - ${esc(x.variantName)}` : '';
@@ -106,13 +266,18 @@ export function openBookingDetail(b) {
     const prc = money(x.total || x.price || 0);
     return `${name}${vname}${qty} (${prc})`;
   }).join(', ');
+  const dur = Number(b.durationMinutes || ((b.slots && b.slots.length) || 1) * 60);
+  const actorCancel = cancelActorText(b);
+  const timeline = buildBookingTimeline(b);
+
   const btns = [];
-  if (b.status === 'pending') {
-    if (!b.approvedAt) {
-      btns.push(`<button type="button" data-act="reject" class="${BTN_OUT}">Từ chối</button><button type="button" data-act="approve" class="${BTN}">Duyệt đơn</button>`);
-    } else {
-      btns.push(`<button type="button" data-act="cancel" class="${BTN_OUT}">Hủy đơn</button><span class="text-xs text-primary-700 font-semibold self-center">Chờ khách cọc (5 phút)</span>`);
-    }
+  if (b.status !== 'cancelled') {
+    btns.push(`<button type="button" data-act="edit" class="${BTN_OUT}"><i class="ri-edit-line"></i>Sửa đơn</button>`);
+  }
+  if (b.status === 'pending' && !b.approvedAt) {
+    btns.push(`<button type="button" data-act="reject" class="${BTN_OUT}">Từ chối</button><button type="button" data-act="approve" class="${BTN}">Duyệt đơn</button>`);
+  } else if (b.status === 'pending' && b.approvedAt) {
+    btns.push(`<button type="button" data-act="cancel" class="${BTN_OUT}">Hủy đơn</button>`);
   }
   if (b.status === 'confirmed') {
     btns.push(`<button type="button" data-act="cancel" class="${BTN_OUT}">Hủy đơn</button>`);
@@ -130,23 +295,42 @@ export function openBookingDetail(b) {
       btns.push(`<button type="button" data-act="refund" class="${BTN_OUT} border-accent-300 text-accent-700 hover:bg-accent-50"><i class="ri-refund-2-line"></i>Hoàn cọc</button>`);
     }
   }
+
   const m = modal(
-    `Đơn ${esc(b.code)}`,
-    `<div class="mb-3 flex flex-wrap items-center gap-2">${statusBadge(b.status)}${sourceBadge(b)}${b.checkedInAt ? `<span class="inline-flex items-center gap-1 rounded-full bg-primary-50 px-2 py-0.5 text-[11px] font-semibold text-primary-700"><i class="ri-checkbox-circle-line"></i>Đã nhận sân ${formatDateTime(b.checkedInAt)}</span>` : ''}</div>
-     ${row('Khách hàng', esc(b.customerName))}
-     ${row('Số điện thoại', b.customerPhone ? `<a class="text-primary-700" href="tel:${esc(b.customerPhone)}">${esc(b.customerPhone)}</a>` : '—')}
-     ${row('Sân', esc(b.courtName))}
-     ${row('Ngày chơi', longDate(b.date))}
-     ${row('Khung giờ', `${slotText(b)} (${b.slots.length} giờ)`)}
-     ${extras ? row('Dịch vụ thêm', extras) : ''}
-     ${b.promoCode ? row('Mã ưu đãi', `${esc(b.promoCode)} (-${money(b.discount)})`) : ''}
-     ${row('Tổng tiền', `<b class="text-primary-700">${money(b.totalPrice)}</b>`)}
-     ${b.depositAmount ? row('Tiền cọc', money(b.depositAmount)) : ''}
-     ${row('Thanh toán', esc(b.payment))}
-     ${b.note ? row('Ghi chú', esc(b.note)) : ''}
-     ${b.rejectReason ? row('Lý do từ chối', esc(b.rejectReason)) : ''}
-     ${b.cancelReason ? row('Lý do khách hủy', esc(b.cancelReason)) : ''}
-     ${row('Tạo lúc', formatDateTime(b.createdAt))}`,
+    `Chi tiết đơn ${esc(b.code)}`,
+    `<div class="mb-3 flex flex-wrap items-center gap-2">
+       ${bookingStatusPill(b)}
+       ${sourceBadge(b)}
+       ${actorCancel ? `<span class="inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold st-cancelled"><i class="ri-user-unfollow-line"></i>${esc(actorCancel)}</span>` : ''}
+       ${b.checkedInAt ? `<span class="inline-flex items-center gap-1 rounded-full bg-primary-50 px-2 py-0.5 text-[11px] font-semibold text-primary-700"><i class="ri-checkbox-circle-line"></i>Đã nhận sân ${formatDateTime(b.checkedInAt)}</span>` : ''}
+     </div>
+     <div class="divide-y divide-background-200/70">
+       ${row('Khách hàng', esc(b.customerName))}
+       ${row('Số điện thoại', b.customerPhone ? `<a class="text-primary-700 hover:underline" href="tel:${esc(b.customerPhone)}">${esc(b.customerPhone)}</a>` : '—')}
+       ${row('Email', b.customerEmail ? `<a class="text-primary-700 hover:underline" href="mailto:${esc(b.customerEmail)}">${esc(b.customerEmail)}</a>` : '—')}
+       ${row('Sân & cấu hình', esc(b.courtName))}
+       ${row('Ngày chơi', longDate(b.date))}
+       ${row('Khung giờ', `${formatRangeTime(b.startSlot || b.slots?.[0], dur)} (${dur} phút)`)}
+       ${extras ? row('Dịch vụ thêm', extras) : ''}
+       ${b.promoCode ? row('Mã ưu đãi', `${esc(b.promoCode)} (-${money(b.discount)})`) : ''}
+       ${row('Tổng tiền', `<b class="text-primary-700">${money(b.totalPrice)}</b>`)}
+       ${b.depositAmount ? row('Tiền cọc', money(b.depositAmount)) : ''}
+       ${row('Thanh toán', esc(b.payment))}
+       ${b.note ? row('Ghi chú', `<span class="whitespace-pre-line">${esc(b.note)}</span>`) : ''}
+       ${b.rejectReason ? row('Lý do từ chối / hủy', `<span class="text-rose-700">${esc(b.rejectReason)}</span>`) : ''}
+       ${b.cancelReason ? row('Lý do hủy đơn', `<span class="text-rose-700">${esc(b.cancelReason)}</span>`) : ''}
+     </div>
+     <div class="mt-4 rounded-lg border border-background-200 bg-background-50 p-3">
+       <p class="mb-2 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-foreground-700"><i class="ri-history-line text-primary-600"></i>Nhật ký thao tác đơn</p>
+       ${timeline.length ? `<div class="space-y-2 border-l-2 border-primary-300 pl-3">${timeline.map((t) => `
+         <div class="text-xs">
+           <div class="flex flex-wrap items-center justify-between gap-2">
+             <span class="font-semibold text-foreground-900">${esc(t.action)}</span>
+             <span class="text-[11px] text-foreground-500">${t.at ? formatDateTime(t.at) : ''}</span>
+           </div>
+           <p class="text-[11px] text-foreground-600">Bởi: <b>${esc(t.actor || 'Hệ thống')}</b>${t.detail ? ` — ${esc(t.detail)}` : ''}</p>
+         </div>`).join('')}</div>` : '<p class="text-xs text-foreground-500">Chưa có nhật ký chi tiết.</p>'}
+     </div>`,
     `<button type="button" data-close class="${BTN_OUT}">Đóng</button>${btns.join('')}`,
     'max-w-2xl',
   );
@@ -157,9 +341,110 @@ export function openBookingDetail(b) {
     if (act === 'reject') rejectBooking(b);
     if (act === 'cancel') rejectBooking(b, true);
     if (act === 'checkin') checkIn(b);
+    if (act === 'edit') openEditBookingModal(b);
     if (act === 'reschedule') openRescheduleModal(b);
     if (act === 'refund') openRefundModal(b);
     if (act === 'invoice') openInvoiceModal(bookingToInvoice(b));
+  });
+}
+
+export function openEditBookingModal(b) {
+  const court = courtById(b.courtId);
+  const canEditSchedule = ['pending', 'confirmed'].includes(b.status) && Boolean(court);
+  const parsed = parseBookingAttributes(b.courtName, b.note);
+  const types = court?.fieldTypes?.length ? court.fieldTypes : (b.sport === 'football' ? ['Sân 5 người', 'Sân 7 người'] : ['Sân tiêu chuẩn', 'Sân VIP']);
+  const curDur = [60, 90, 120].includes(Number(b.durationMinutes)) ? Number(b.durationMinutes) : 60;
+  const curStart = b.startSlot || (b.slots && b.slots[0]) || '18:00';
+  const curField = parsed.fieldType || types[0];
+  const curSpace = parsed.spaceType || (b.sport === 'badminton' ? 'indoor' : 'outdoor');
+
+  const m = modal(
+    `Sửa đơn ${esc(b.code)}`,
+    `<form id="edit-booking-form" class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+      <div><label class="${LABEL}">Tên khách hàng *</label><input name="customerName" value="${esc(b.customerName)}" class="${INPUT}" required></div>
+      <div><label class="${LABEL}">Số điện thoại</label><input name="customerPhone" value="${esc(b.customerPhone || '')}" class="${INPUT}"></div>
+      <div><label class="${LABEL}">Email nhận thông báo / vé</label><input type="email" name="customerEmail" value="${esc(b.customerEmail || '')}" class="${INPUT}" placeholder="khach@example.com"></div>
+      <div><label class="${LABEL}">Trạng thái thanh toán</label>
+        <select name="paymentStatus" class="${INPUT}">
+          <option value="unpaid" ${b.paymentStatus === 'unpaid' ? 'selected' : ''}>Chưa thanh toán / Chờ cọc</option>
+          <option value="deposit_paid" ${b.paymentStatus === 'deposit_paid' ? 'selected' : ''}>Đã nhận cọc</option>
+          <option value="paid" ${b.paymentStatus === 'paid' ? 'selected' : ''}>Đã thu đủ</option>
+          <option value="refunded" ${b.paymentStatus === 'refunded' ? 'selected' : ''}>Đã hoàn cọc</option>
+        </select>
+      </div>
+      ${canEditSchedule ? `
+        <div><label class="${LABEL}">Ngày chơi</label><input type="date" name="date" min="${TODAY}" value="${esc(b.date)}" class="${INPUT}"></div>
+        <div><label class="${LABEL}">Thời lượng</label>
+          <select name="durationMinutes" class="${INPUT}">
+            <option value="60" ${curDur === 60 ? 'selected' : ''}>60 phút (1 giờ)</option>
+            <option value="90" ${curDur === 90 ? 'selected' : ''}>90 phút (1.5 giờ)</option>
+            <option value="120" ${curDur === 120 ? 'selected' : ''}>120 phút (2 giờ)</option>
+          </select>
+        </div>
+        <div><label class="${LABEL}">Hạng sân / Kích thước</label>
+          <select name="fieldType" class="${INPUT}">${types.map((t) => `<option value="${esc(t)}" ${t === curField ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>
+        </div>
+        <div><label class="${LABEL}">Không gian sân</label>
+          <select name="spaceType" class="${INPUT}">
+            ${court.sport === 'badminton'
+              ? `<option value="indoor" selected>Trong nhà</option>`
+              : `<option value="outdoor" ${curSpace === 'outdoor' ? 'selected' : ''}>Ngoài trời</option><option value="indoor" ${curSpace === 'indoor' ? 'selected' : ''}>Có mái che (+30k/h)</option>`}
+          </select>
+        </div>
+        <div class="sm:col-span-2"><label class="${LABEL}">Giờ bắt đầu</label><select name="startSlot" class="${INPUT}"></select></div>
+      ` : ''}
+      <div class="sm:col-span-2"><label class="${LABEL}">Ghi chú đơn</label><textarea name="note" rows="3" class="${INPUT}" placeholder="Ghi chú nội bộ hoặc yêu cầu của khách...">${esc(b.note || '')}</textarea></div>
+      <div data-edit-preview class="sm:col-span-2 rounded-md border border-primary-200 bg-primary-50 px-3 py-2 text-xs text-primary-800"></div>
+    </form>`,
+    `<button type="button" data-close class="${BTN_OUT}">Hủy</button><button type="button" data-ok class="${BTN}"><i class="ri-save-line"></i>Lưu thay đổi</button>`,
+    'max-w-2xl',
+  );
+
+  const form = m.el.querySelector('#edit-booking-form');
+  const slotSel = form.querySelector('select[name="startSlot"]');
+  const preview = m.el.querySelector('[data-edit-preview]');
+
+  const refreshEditPreview = () => {
+    const f = formData(form);
+    if (!canEditSchedule || !slotSel) {
+      preview.innerHTML = `Mã đơn <b>${esc(b.code)}</b> · Tổng tiền hiện tại: <b>${money(b.totalPrice)}</b>`;
+      return;
+    }
+    const dur = Number(f.durationMinutes || 60);
+    const prevChoice = slotSel.value || curStart;
+    const { slots, unavailableMap } = computeStartSlotIssues(court, f.date, dur, f.fieldType, f.spaceType, b.id);
+    const availableSlots = slots.filter((s) => !unavailableMap[s]);
+    slotSel.innerHTML = slots.map((s) => {
+      const reason = unavailableMap[s];
+      return `<option value="${s}" ${reason ? 'disabled' : ''} ${s === prevChoice ? 'selected' : ''}>${s} - ${minutesToTime(toMinutes(s) + dur)}${reason ? ` (${reason})` : ''}</option>`;
+    }).join('');
+    if (!availableSlots.includes(slotSel.value) && availableSlots.length) slotSel.value = availableSlots[0];
+    const pickedStart = slotSel.value || prevChoice;
+    const extrasSum = (b.extras || []).reduce((acc, x) => acc + Number(x.total || x.price || 0), 0);
+    const courtFee = calcOwnerCourtPrice(court, pickedStart, dur, f.fieldType, f.spaceType, 'single');
+    const newTotal = Math.max(0, courtFee + extrasSum - Number(b.discount || 0));
+    preview.innerHTML = `Khung mới: <b>${formatRangeTime(pickedStart, dur)}</b> (${longDate(f.date)}) · Tiền sân <b>${money(courtFee)}</b>${extrasSum ? ` + Dịch vụ <b>${money(extrasSum)}</b>` : ''} → Tổng mới: <b class="text-primary-700">${money(newTotal)}</b>`;
+  };
+
+  form.addEventListener('change', refreshEditPreview);
+  refreshEditPreview();
+
+  m.el.querySelector('[data-ok]').addEventListener('click', async (e) => {
+    const f = formData(form);
+    if ((f.customerName || '').trim().length < 2) return toast('Tên khách hàng cần ít nhất 2 ký tự.', 'error');
+    setBusy(e.currentTarget, true, 'Đang lưu...');
+    try {
+      const updated = await api('owner', 'booking_edit', { id: b.id, ...f });
+      const idx = S.bookings.findIndex((x) => x.id === b.id);
+      if (idx >= 0 && updated) S.bookings[idx] = updated;
+      refreshBadges();
+      m.close();
+      toast(`Đã cập nhật thông tin đơn ${b.code}.`);
+      rerender();
+    } catch (err) {
+      setBusy(e.currentTarget, false);
+      toast(err.message, 'error');
+    }
   });
 }
 
@@ -283,62 +568,220 @@ export function openRefundModal(b) {
   });
 }
 
-/** Tạo đơn tại quầy cho khách gọi điện / đến trực tiếp */
-export function openCounterBooking(preset = {}) {
+/** Tạo đơn tại quầy chi tiết (hỗ trợ thời lượng 60/90/120p, thuộc tính sân, dịch vụ thêm, email gửi vé) */
+export async function openCounterBooking(preset = {}) {
   if (!S.courts.length) return toast('Bạn cần thêm sân trước khi tạo đơn.', 'error');
+  if (!Array.isArray(S.services)) {
+    try { S.services = await api('owner', 'services'); } catch { S.services = []; }
+  }
+  const initCourt = courtById(preset.courtId || S.courts[0]?.id) || S.courts[0];
   const m = modal(
     'Tạo đơn tại quầy',
     `<form id="counter-form" class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-      <div class="sm:col-span-2"><label class="${LABEL}">Sân</label><select name="courtId" class="${INPUT}">${courtOptions(preset.courtId, '')}</select></div>
+      <div><label class="${LABEL}">Sân</label><select name="courtId" class="${INPUT}">${courtOptions(initCourt.id, '')}</select></div>
       <div><label class="${LABEL}">Ngày chơi</label><input type="date" name="date" min="${TODAY}" value="${preset.date || TODAY}" class="${INPUT}"></div>
-      <div><label class="${LABEL}">Tên khách</label><input name="customerName" class="${INPUT}" placeholder="Anh Minh"></div>
+
+      <div><label class="${LABEL}">Tên khách *</label><input name="customerName" class="${INPUT}" placeholder="Anh Minh"></div>
       <div><label class="${LABEL}">Số điện thoại</label><input name="customerPhone" class="${INPUT}" placeholder="0905..."></div>
-      <div><label class="${LABEL}">Thanh toán</label><select name="payment" class="${INPUT}"><option value="later">Thu tại sân sau</option><option value="deposit">Khách đã cọc</option><option value="paid">Đã thu đủ</option></select></div>
-      <div data-dep class="hidden"><label class="${LABEL}">Số tiền cọc</label><input type="number" name="deposit" min="0" step="10000" class="${INPUT}"></div>
-      <div data-meth class="hidden"><label class="${LABEL}">Hình thức</label><select name="method" class="${INPUT}"><option value="cash">Tiền mặt</option><option value="transfer">Chuyển khoản</option><option value="vietqr">VietQR</option></select></div>
-      <div class="sm:col-span-2"><label class="${LABEL}">Khung giờ <span class="font-normal text-foreground-500">(chọn 1 hoặc nhiều giờ liền nhau)</span></label><div data-slots class="grid grid-cols-4 gap-1.5 sm:grid-cols-6"></div></div>
+      <div><label class="${LABEL}">Email nhận vé QR <span class="font-normal text-foreground-500">(tùy chọn)</span></label><input type="email" name="customerEmail" class="${INPUT}" placeholder="khach@example.com"></div>
+      <div><label class="${LABEL}">Thời lượng</label>
+        <div class="grid grid-cols-3 gap-1.5">
+          ${[60, 90, 120].map((d) => `<button type="button" data-dur="${d}" class="rounded-md border px-2 py-2 text-xs font-semibold transition-colors">${d} phút</button>`).join('')}
+        </div>
+        <input type="hidden" name="durationMinutes" value="60">
+      </div>
+
+      <div><label class="${LABEL}">Kích thước / Hạng sân</label><select name="fieldType" class="${INPUT}"></select></div>
+      <div class="grid grid-cols-2 gap-2">
+        <div><label class="${LABEL}">Không gian</label><select name="spaceType" class="${INPUT}"></select></div>
+        <div><label class="${LABEL}">Hình thức</label>
+          <select name="bookingType" class="${INPUT}">
+            <option value="single">Theo buổi</option>
+            <option value="recurring">Cố định (-10%)</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="sm:col-span-2">
+        <div class="mb-1 flex items-center justify-between gap-2">
+          <label class="${LABEL} mb-0">Chọn giờ bắt đầu</label>
+          <span data-slot-range class="text-xs font-semibold text-primary-700"></span>
+        </div>
+        <div data-slots class="grid grid-cols-3 gap-1.5 sm:grid-cols-6"></div>
+      </div>
+
+      <div class="sm:col-span-2">
+        <label class="${LABEL}">Dịch vụ thêm <span class="font-normal text-foreground-500">(chọn và nhập số lượng)</span></label>
+        <div data-services-box class="grid grid-cols-1 gap-2 sm:grid-cols-2 max-h-36 overflow-y-auto pr-1"></div>
+      </div>
+
+      <div><label class="${LABEL}">Thanh toán</label>
+        <select name="payment" class="${INPUT}">
+          <option value="later">Thu tại sân sau</option>
+          <option value="deposit">Khách đã cọc</option>
+          <option value="paid">Đã thu đủ</option>
+        </select>
+      </div>
+      <div data-meth class="hidden"><label class="${LABEL}">Hình thức thu</label>
+        <select name="method" class="${INPUT}">
+          <option value="cash">Tiền mặt</option>
+          <option value="transfer">Chuyển khoản</option>
+          <option value="vietqr">VietQR</option>
+        </select>
+      </div>
+      <div data-dep class="hidden sm:col-span-2"><label class="${LABEL}">Số tiền cọc (đ)</label><input type="number" name="deposit" min="0" step="1000" class="${INPUT}"></div>
+
       <div class="sm:col-span-2"><label class="${LABEL}">Ghi chú</label><input name="note" class="${INPUT}" placeholder="Ví dụ: khách quen, mang bóng riêng"></div>
-      <p data-total class="sm:col-span-2 rounded-md bg-primary-50 px-3 py-2 text-sm font-semibold text-primary-800"></p>
+      <div data-total class="sm:col-span-2 rounded-md border border-primary-300 bg-primary-50 px-3.5 py-2.5 text-xs leading-relaxed text-primary-900"></div>
     </form>`,
     `<button type="button" data-close class="${BTN_OUT}">Hủy</button><button type="button" data-ok class="${BTN}"><i class="ri-add-line"></i>Tạo đơn</button>`,
-    'max-w-2xl',
+    'max-w-3xl',
   );
+
   const form = m.el.querySelector('#counter-form');
-  let picked = new Set(preset.slots || []);
-  const priceAt = (c, s) => (c.priceBands || []).find((b) => s >= b.start && s < b.end)?.price || c.pricePerHour;
-  const drawSlots = () => {
+  let selectedStart = (preset.slots && preset.slots[0]) || '';
+  let lastCourtId = '';
+  const pickedExtras = new Map(); // id -> { qty }
+
+  const renderCourtAttrs = (c) => {
+    const fieldSel = form.querySelector('select[name="fieldType"]');
+    const spaceSel = form.querySelector('select[name="spaceType"]');
+    const types = c.fieldTypes?.length ? c.fieldTypes : (c.sport === 'football' ? ['Sân 5 người', 'Sân 7 người'] : ['Sân tiêu chuẩn', 'Sân VIP']);
+    fieldSel.innerHTML = types.map((t) => `<option value="${esc(t)}">${esc(t)}</option>`).join('');
+    spaceSel.innerHTML = c.sport === 'badminton'
+      ? '<option value="indoor">Trong nhà</option>'
+      : '<option value="outdoor">Ngoài trời</option><option value="indoor">Có mái che (+30k/h)</option>';
+
+    const svcs = (S.services || []).filter((s) => s.active !== false && (s.sport === 'all' || !s.sport || s.sport === c.sport));
+    const box = m.el.querySelector('[data-services-box]');
+    if (!svcs.length) {
+      box.innerHTML = '<p class="col-span-full text-xs text-foreground-500">Chưa có dịch vụ thêm khả dụng.</p>';
+    } else {
+      box.innerHTML = svcs.map((s) => {
+        const checked = pickedExtras.has(s.id);
+        const qty = pickedExtras.get(s.id)?.qty || 1;
+        return `<div class="flex items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-xs ${checked ? 'border-primary-500 bg-primary-50/60' : 'border-background-200 bg-background-50'}">
+          <label class="flex min-w-0 flex-1 cursor-pointer items-center gap-2">
+            <input type="checkbox" data-svc-chk="${esc(s.id)}" ${checked ? 'checked' : ''} class="accent-primary-500">
+            <span class="truncate font-medium text-foreground-900">${esc(s.name)} <span class="text-foreground-500">(${money(s.price)})</span></span>
+          </label>
+          <input type="number" min="1" max="${Math.max(1, Number(s.stock || 99))}" value="${qty}" data-svc-qty="${esc(s.id)}" class="w-14 rounded border border-background-300 bg-background-100 px-1.5 py-0.5 text-center text-xs text-foreground-900" ${checked ? '' : 'disabled'}>
+        </div>`;
+      }).join('');
+    }
+  };
+
+  const drawCounter = (courtChanged = false) => {
     const f = formData(form);
-    const c = courtById(f.courtId);
-    const h = hoursForDate(c, f.date);
-    const busy = new Set([...S.bookings.filter((b) => b.courtId === c.id && b.date === f.date && ['pending', 'confirmed'].includes(b.status)).flatMap((b) => b.slots), ...(S.blocked[`${c.id}:${f.date}`] || [])]);
-    const slots = [];
-    if (!h.closed) for (let t = toMinutes(h.open); t + 60 <= toMinutes(h.close); t += 60) slots.push(minutesToTime(t));
-    const now = new Date();
-    const nowMin = now.getHours() * 60 + now.getMinutes();
-    picked = new Set([...picked].filter((s) => slots.includes(s) && !busy.has(s)));
-    m.el.querySelector('[data-slots]').innerHTML = slots.length
+    const c = courtById(f.courtId) || initCourt;
+    if (courtChanged || c.id !== lastCourtId) {
+      lastCourtId = c.id;
+      pickedExtras.clear();
+      renderCourtAttrs(c);
+    }
+    const f2 = formData(form);
+    const dur = Number(f2.durationMinutes || 60);
+    m.el.querySelectorAll('[data-dur]').forEach((btn) => {
+      const onDur = Number(btn.dataset.dur) === dur;
+      btn.className = `rounded-md border px-2 py-2 text-xs font-semibold cursor-pointer transition-colors ${onDur ? 'border-primary-500 bg-primary-500 text-white' : 'border-background-300 bg-background-100 text-foreground-800 hover:border-primary-400'}`;
+    });
+
+    const { slots, unavailableMap, closed } = computeStartSlotIssues(c, f2.date, dur, f2.fieldType, f2.spaceType);
+    if (selectedStart && unavailableMap[selectedStart]) selectedStart = '';
+
+    m.el.querySelector('[data-slots]').innerHTML = !closed && slots.length
       ? slots.map((s) => {
-          const dis = busy.has(s) || (f.date === TODAY && toMinutes(s) < nowMin - 30);
-          return `<button type="button" data-s="${s}" ${dis ? 'disabled' : ''} class="rounded-md border px-2 py-2 text-xs font-semibold ${dis ? 'cursor-not-allowed border-background-200 bg-background-100 text-foreground-400 line-through' : picked.has(s) ? 'border-primary-500 bg-primary-500 text-white' : 'border-background-300 bg-white text-foreground-800 hover:border-primary-400'}">${s}</button>`;
+          const issue = unavailableMap[s];
+          const p = calcOwnerCourtPrice(c, s, dur, f2.fieldType, f2.spaceType, f2.bookingType);
+          const active = !issue && selectedStart === s;
+          return `<button type="button" data-s="${s}" ${issue ? 'disabled' : ''} class="rounded-md border px-2 py-2 text-xs font-semibold transition-colors ${issue ? 'cursor-not-allowed border-background-200 bg-background-100 text-foreground-400' : active ? 'border-primary-500 bg-primary-500 text-white' : 'border-background-300 bg-background-100 text-foreground-900 hover:border-primary-400'}">
+            <span class="block">${s}</span>
+            <span class="mt-0.5 block text-[10px] font-medium ${issue ? 'text-rose-700' : active ? 'text-white/90' : 'text-primary-700'}">${issue ? esc(issue) : money(p)}</span>
+          </button>`;
         }).join('')
       : '<p class="col-span-full text-sm text-accent-700">Sân nghỉ vào ngày này.</p>';
-    const total = [...picked].reduce((s, x) => s + priceAt(c, x), 0);
-    m.el.querySelector('[data-total]').textContent = picked.size ? `Tạm tính: ${picked.size} giờ · ${money(total)}` : 'Chưa chọn khung giờ';
-    m.el.querySelector('[data-dep]').classList.toggle('hidden', f.payment !== 'deposit');
-    m.el.querySelector('[data-meth]').classList.toggle('hidden', f.payment === 'later');
+
+    m.el.querySelector('[data-slot-range]').textContent = selectedStart ? `${formatRangeTime(selectedStart, dur)} (${dur} phút)` : 'Chưa chọn giờ';
+
+    let extrasSum = 0;
+    const svcsById = new Map((S.services || []).map((s) => [s.id, s]));
+    pickedExtras.forEach((v, id) => {
+      const s = svcsById.get(id);
+      if (s) extrasSum += Number(s.price || 0) * Number(v.qty || 1);
+    });
+
+    const courtFee = selectedStart ? calcOwnerCourtPrice(c, selectedStart, dur, f2.fieldType, f2.spaceType, f2.bookingType) : 0;
+    const total = courtFee + extrasSum;
+
+    m.el.querySelector('[data-dep]').classList.toggle('hidden', f2.payment !== 'deposit');
+    m.el.querySelector('[data-meth]').classList.toggle('hidden', f2.payment === 'later');
+    const depInput = form.querySelector('input[name="deposit"]');
+    if (f2.payment === 'deposit' && (!depInput.value || depInput.dataset.auto === '1') && total > 0) {
+      depInput.value = String(Math.round((total * 0.3) / 1000) * 1000);
+      depInput.dataset.auto = '1';
+    }
+    const collected = f2.payment === 'paid' ? total : f2.payment === 'deposit' ? Math.min(total, Number(depInput.value || 0)) : 0;
+    const remaining = Math.max(0, total - collected);
+
+    m.el.querySelector('[data-total]').innerHTML = selectedStart
+      ? `<div class="flex flex-wrap items-center justify-between gap-2">
+           <span>Tiền sân (${dur}p · ${esc(f2.fieldType)}): <b>${money(courtFee)}</b>${extrasSum ? ` · Dịch vụ: <b>${money(extrasSum)}</b>` : ''}</span>
+           <span class="text-sm font-bold text-primary-700">Tổng: ${money(total)}</span>
+         </div>
+         <div class="mt-1 flex flex-wrap items-center justify-between gap-2 text-[11px] text-foreground-600">
+           <span>Đã thu / Cọc: <b>${money(collected)}</b></span>
+           <span>Còn thu tại sân: <b>${money(remaining)}</b></span>
+         </div>`
+      : 'Vui lòng chọn khung giờ bắt đầu để tính tổng chi phí chi tiết.';
   };
-  form.addEventListener('change', drawSlots);
-  on(form, 'click', '[data-s]', (e, el) => {
-    picked.has(el.dataset.s) ? picked.delete(el.dataset.s) : picked.add(el.dataset.s);
-    drawSlots();
+
+  form.addEventListener('change', (e) => {
+    if (e.target.name === 'deposit') e.target.dataset.auto = '0';
+    if (e.target.matches('[data-svc-chk]')) {
+      const id = e.target.dataset.svcChk;
+      const qtyEl = form.querySelector(`[data-svc-qty="${id}"]`);
+      if (e.target.checked) {
+        pickedExtras.set(id, { qty: Math.max(1, Number(qtyEl?.value || 1)) });
+        if (qtyEl) qtyEl.disabled = false;
+      } else {
+        pickedExtras.delete(id);
+        if (qtyEl) qtyEl.disabled = true;
+      }
+      drawCounter(false);
+      return;
+    }
+    if (e.target.matches('[data-svc-qty]')) {
+      const id = e.target.dataset.svcQty;
+      if (pickedExtras.has(id)) {
+        pickedExtras.set(id, { qty: Math.max(1, Number(e.target.value || 1)) });
+      }
+      drawCounter(false);
+      return;
+    }
+    drawCounter(e.target.name === 'courtId');
   });
-  drawSlots();
+
+  on(form, 'click', '[data-dur]', (e, el) => {
+    form.querySelector('input[name="durationMinutes"]').value = el.dataset.dur;
+    drawCounter(false);
+  });
+  on(form, 'click', '[data-s]', (e, el) => {
+    selectedStart = el.dataset.s;
+    drawCounter(false);
+  });
+
+  drawCounter(true);
+
   m.el.querySelector('[data-ok]').addEventListener('click', async (e) => {
     const f = formData(form);
+    if ((f.customerName || '').trim().length < 2) return toast('Vui lòng nhập tên khách hàng.', 'error');
+    if (!selectedStart) return toast('Vui lòng chọn khung giờ bắt đầu.', 'error');
+    const extras = [...pickedExtras.entries()].map(([id, v]) => ({ id, quantity: v.qty }));
     setBusy(e.currentTarget, true, 'Đang tạo...');
     try {
-      const b = await api('owner', 'counter_create', { ...f, slots: [...picked] });
+      const b = await api('owner', 'counter_create', { ...f, startSlot: selectedStart, slots: [selectedStart], extras });
       S.bookings.unshift(b);
+      refreshBadges();
       m.close();
       toast(`Đã tạo đơn ${b.code} cho ${b.customerName}.`);
       rerender();
@@ -383,6 +826,10 @@ function bindBookingActions(root = main()) {
   on(target, 'click', '[data-checkin]', (e, el) => {
     const b = find(el.dataset.checkin);
     if (b) checkIn(b);
+  });
+  on(target, 'click', '[data-edit]', (e, el) => {
+    const b = find(el.dataset.edit);
+    if (b) openEditBookingModal(b);
   });
 }
 
@@ -653,18 +1100,22 @@ export function renderBookings() {
         <td class="px-4 py-3"><p class="font-semibold text-foreground-950">${esc(b.customerName)}</p><p class="text-xs text-foreground-500">${esc(b.customerPhone || '—')}</p></td>
         <td class="px-4 py-3"><p class="font-medium text-foreground-900">${esc(b.courtName)}</p><p class="text-xs text-foreground-500">${dateText(b.date)} · ${slotText(b)}</p>${conflicts.has(b.id) ? '<p class="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-accent-700"><i class="ri-error-warning-line"></i>Trùng lịch</p>' : ''}</td>
         <td class="px-4 py-3 text-right"><p class="font-semibold text-foreground-950">${money(b.totalPrice)}</p><p class="text-[11px] text-foreground-500">${esc(b.payment)}</p></td>
-        <td class="px-4 py-3">${
-          b.status === 'pending' && b.approvedAt && b.paymentStatus === 'unpaid'
-            ? `<span class="inline-flex items-center gap-1.5 rounded-full border border-primary-200 bg-primary-50 px-2.5 py-1 text-xs font-semibold text-primary-700"><span class="h-1.5 w-1.5 rounded-full bg-primary-500 animate-pulse"></span>Đã duyệt (Chờ cọc 5p)</span>`
-            : statusBadge(b.status)
-        }${b.checkedInAt ? '<p class="mt-1 text-[11px] font-semibold text-primary-700"><i class="ri-checkbox-circle-line"></i> Đã nhận sân</p>' : b.status === 'confirmed' && b.date <= TODAY ? '<p class="mt-1 text-[11px] text-foreground-500">Chưa check-in</p>' : ''}</td>
-        <td class="px-4 py-3"><div class="flex justify-end gap-1.5">${
+        <td class="px-4 py-3">${bookingStatusPill(b)}${
+          b.status === 'cancelled'
+            ? `<p class="mt-1 text-[11px] font-medium text-rose-700">${esc(cancelActorText(b))}</p>`
+            : b.checkedInAt
+              ? '<p class="mt-1 text-[11px] font-semibold text-primary-700"><i class="ri-checkbox-circle-line"></i> Đã nhận sân</p>'
+              : b.status === 'confirmed' && b.date <= TODAY
+                ? '<p class="mt-1 text-[11px] text-foreground-500">Chưa check-in</p>'
+                : ''
+        }</td>
+        <td class="px-4 py-3"><div class="flex flex-wrap justify-end gap-1.5">${
           b.status === 'pending'
             ? !b.approvedAt
-              ? `<button type="button" data-reject="${b.id}" class="${BTN_SM}">Từ chối</button><button type="button" data-approve="${b.id}" class="${BTN_SM_PRI}">Duyệt</button>`
-              : `<button type="button" data-cancel="${b.id}" class="${BTN_SM}">Hủy</button><button type="button" data-detail="${b.id}" class="${BTN_SM}">Chờ cọc</button>`
+              ? `<button type="button" data-detail="${b.id}" class="${BTN_SM}">Chi tiết</button><button type="button" data-edit="${b.id}" class="${BTN_SM}">Sửa</button><button type="button" data-reject="${b.id}" class="${BTN_SM}">Từ chối</button><button type="button" data-approve="${b.id}" class="${BTN_SM_PRI}">Duyệt</button>`
+              : `<button type="button" data-detail="${b.id}" class="${BTN_SM}">Chi tiết</button><button type="button" data-edit="${b.id}" class="${BTN_SM}">Sửa</button><button type="button" data-cancel="${b.id}" class="${BTN_SM}">Hủy</button>`
             : b.status === 'confirmed'
-              ? `${!b.checkedInAt ? `<button type="button" data-checkin="${b.id}" class="${BTN_SM_PRI}">Check-in</button>` : ''}<button type="button" data-cancel="${b.id}" class="${BTN_SM}">Hủy</button>`
+              ? `<button type="button" data-detail="${b.id}" class="${BTN_SM}">Chi tiết</button><button type="button" data-edit="${b.id}" class="${BTN_SM}">Sửa</button>${!b.checkedInAt ? `<button type="button" data-checkin="${b.id}" class="${BTN_SM_PRI}">Check-in</button>` : ''}<button type="button" data-cancel="${b.id}" class="${BTN_SM}">Hủy</button>`
               : `<button type="button" data-detail="${b.id}" class="${BTN_SM}">Chi tiết</button>`
         }</div></td></tr>`).join('')}</tbody></table></div>`
       : `<div class="p-4">${emptyState('ri-calendar-close-line', 'Không có đơn phù hợp', 'Thử đổi bộ lọc hoặc xem tất cả đơn.')}</div>`}

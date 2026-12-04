@@ -8,8 +8,8 @@ import { hoursForDate, toMinutes } from '../lib/openingHours.js';
 import {
   S, TODAY, main, actions, BTN, BTN_OUT, BTN_SM, BTN_SM_PRI, BTN_SM_DANGER, INPUT, LABEL, CARD,
   chip, statCard, sectionTitle, modal, slotText, dateText, money, isActive, addDays, phoneKey, sourceBadge,
-} from './owner-shared.js?v=20261202_02';
-import { openBookingDetail } from './owner-ops.js?v=20261202_02';
+} from './owner-shared.js?v=20261203_04';
+import { openBookingDetail } from './owner-ops.js?v=20261203_04';
 
 const table = (head, rows, min = 640) =>
   `<div class="overflow-x-auto"><table class="w-full text-sm" style="min-width:${min}px"><thead class="bg-background-100 text-left text-xs font-semibold uppercase tracking-wide text-foreground-500"><tr>${head.map((h) => `<th class="px-4 py-3 ${h.startsWith('>') ? 'text-right' : ''}">${h.replace(/^>/, '')}</th>`).join('')}</tr></thead><tbody class="divide-y divide-background-200">${rows}</tbody></table></div>`;
@@ -165,6 +165,12 @@ function serviceForm(item = null) {
         </div>
       </div>
 
+      <div class="col-span-2">
+        <label class="flex items-center gap-2 text-xs font-medium text-foreground-700 cursor-pointer">
+          <input type="checkbox" name="isShared" ${s.isShared ? 'checked' : ''} class="accent-primary-500">
+          Dùng chung thuộc tính này cho toàn bộ sân &amp; quản trị hệ thống
+        </label>
+      </div>
       <div id="sv-single-price"><label class="${LABEL}">Giá bán / thuê chuẩn (đ)</label><input type="number" name="price" min="0" step="1000" value="${s.price}" class="${INPUT}"></div>
       <div id="sv-single-stock"><label class="${LABEL}">Tồn kho ban đầu</label><input type="number" name="stock" min="0" value="${s.stock}" class="${INPUT}"></div>
       <label class="col-span-2 flex items-center gap-2 text-sm"><input type="checkbox" name="active" ${s.active ? 'checked' : ''} class="accent-primary-500">Đang bán</label>
@@ -262,6 +268,7 @@ function serviceForm(item = null) {
         hasVariants: hasVars,
         variants: hasVars ? variants : [],
         active: form.active.checked,
+        isShared: form.isShared ? form.isShared.checked : !!item?.isShared,
       });
       sv.list = null;
       m.close();
@@ -295,8 +302,9 @@ export async function renderServices() {
     return `
       <tr class="${s.active ? '' : 'opacity-60'}">
         <td class="px-4 py-3">
-          <div class="flex items-center gap-2">
+          <div class="flex flex-wrap items-center gap-1.5">
             <span class="font-semibold text-foreground-950">${esc(s.name)}</span>
+            ${s.isShared ? `<span class="inline-flex items-center gap-1 rounded bg-background-100 text-foreground-700 px-1.5 py-0.5 text-[10px] font-semibold border border-background-200">Dùng chung</span>` : ''}
             ${hasVars ? `<span class="inline-flex items-center gap-1 rounded bg-primary-100 text-primary-800 px-2 py-0.5 text-[10px] font-bold"><i class="ri-git-merge-line"></i>${s.variants.length} phân loại</span>` : ''}
           </div>
           <p class="text-xs font-normal text-foreground-500">/${esc(s.unit)}</p>

@@ -3,9 +3,59 @@
  * API KÊNH CHỦ SÂN — mọi thao tác chỉ áp dụng cho sân thuộc chủ sân đang đăng nhập (owner_id = tài khoản).
  */
 require_once __DIR__ . '/../includes/bootstrap.php';
+require_once __DIR__ . '/../includes/bootstrap.php';
 require_once __DIR__ . '/../includes/stats.php';
+require_once __DIR__ . '/../includes/mailer.php';
+ensure_sitemap_schema();
 
 $OWNER = api_require_owner();
+
+function owner_actor_label(): string
+{
+    global $OWNER;
+    if (is_staff()) {
+        $st = current_staff();
+        return trim($st['name'] . ' (' . $st['roleName'] . ')');
+    }
+    return trim((string) ($OWNER['full_name'] ?? '')) ?: 'Chủ sân';
+}
+
+function owner_services_list(int $ownerId): array
+{
+    $services = q_all('SELECT * FROM owner_services WHERE (owner_id = ? OR is_shared = 1) ORDER BY is_shared DESC, sort_order, name', [$ownerId]);
+    $sIds = array_column($services, 'id');
+    $variantsMap = [];
+    if ($sIds) {
+        $vars = q_all('SELECT * FROM service_variants WHERE service_id IN (' . in_list($sIds) . ') ORDER BY sort_order, id', $sIds);
+        foreach ($vars as $v) {
+            $variantsMap[$v['service_id']][] = [
+                'id' => $v['id'],
+                'serviceId' => $v['service_id'],
+                'sku' => $v['sku'],
+                'name' => $v['name'],
+                'attributes' => jd($v['attributes'] ?? '{}'),
+                'price' => (int) $v['price'],
+                'stock' => (int) $v['stock'],
+                'active' => (bool) $v['active'],
+            ];
+        }
+    }
+    return array_map(fn($s) => [
+        'id' => $s['id'],
+        'ownerId' => (int) $s['owner_id'],
+        'isShared' => (bool) ($s['is_shared'] ?? 0),
+        'name' => $s['name'],
+        'category' => $s['category'],
+        'sport' => $s['sport'] ?? 'all',
+        'unit' => $s['unit'],
+        'price' => (int) $s['price'],
+        'stock' => (int) $s['stock'],
+        'hasVariants' => (bool) ($s['has_variants'] ?? 0),
+        'attributesSchema' => jd($s['attributes_schema'] ?? '[]'),
+        'variants' => $variantsMap[$s['id']] ?? [],
+        'active' => (bool) $s['active'],
+    ], $services);
+}
 
 /** Danh sách id sân của chủ sân (kể cả sân trong thùng rác) hoặc sân được phân công cho nhân viên. */
 function my_court_ids(): array
@@ -132,6 +182,7 @@ run_api([
             'blocked' => (object) blocked_slots_map(null, $ids),
             'blockedList' => owner_blocked_list($ids),
             'unreplied' => $unreplied,
+            'services' => owner_services_list((int) $OWNER['id']),
         ];
     },
 
@@ -144,38 +195,98 @@ run_api([
         if (!in_array($status, ['confirmed', 'cancelled', 'completed', 'pending'], true)) fail('Trạng thái không hợp lệ.');
         $reason = $status === 'cancelled' ? (mb_substr(in_str('reason'), 0, 250) ?: null) : null;
         $now = date('Y-m-d H:i:s');
+        $actorName = owner_actor_label();
         if ($status === 'confirmed') {
             $slots = jd($b['slots']);
             $bAttrs = extract_booking_attributes($b['court_name'] ?? '', $b['note'] ?? '');
-            $unavailable = array_intersect($slots, taken_slots($b['court_id'], $b['booking_date'], $b['id'], $bAttrs['fieldType'], $bAttrs['spaceType']));
+            $startSlot = (string) ($b['start_slot'] ?: ($slots[0] ?? '00:00'));
+            $durMin = (int) ($b['duration_minutes'] ?: (max(1, count($slots)) * 60));
+            $unavailable = slots_conflict($b['court_id'], $b['booking_date'], $startSlot, $durMin, $b['id'], $bAttrs['fieldType'], $bAttrs['spaceType']);
             if (!empty($unavailable)) {
                 fail('Không thể xác nhận đơn vì khung giờ ' . implode(', ', $unavailable) . ' ngày ' . $b['booking_date'] . ' đã bị trùng lịch với đơn khác hoặc đang bị khóa.');
             }
+            $holdMins = max(1, (int) (q_val('SELECT hold_minutes FROM owner_settings WHERE owner_id = ?', [$OWNER['id']]) ?: (system_setting('hold_minutes', (string) HOLD_MINUTES) ?: HOLD_MINUTES)));
+            $logAction = 'Duyệt đơn đặt sân';
+            $logDetail = ($b['source'] === 'online' && (int)$b['deposit_amount'] > 0 && $b['payment_status'] === 'unpaid')
+                ? "Mở cổng VietQR chờ khách chuyển cọc trong {$holdMins} phút"
+                : 'Xác nhận giữ sân thành công';
+            $newLog = append_booking_log($b['action_log'] ?? '[]', $actorName, $logAction, $logDetail);
             if ($b['source'] === 'online' && (int)$b['deposit_amount'] > 0 && $b['payment_status'] === 'unpaid') {
-                // Khách đặt online chưa cọc: chủ sân duyệt đơn -> cấp 5 phút để khách chuyển cọc
-                $holdExp = date('Y-m-d H:i:s', time() + HOLD_MINUTES * 60);
-                q('UPDATE bookings SET approved_at = ?, hold_expires_at = ?, status = ? WHERE id = ?', [$now, $holdExp, 'confirmed', $b['id']]);
+                // Khách đặt online chưa cọc: chủ sân duyệt đơn -> cấp 15 phút để khách chuyển cọc
+                $holdExp = date('Y-m-d H:i:s', time() + $holdMins * 60);
+                q('UPDATE bookings SET approved_at = ?, hold_expires_at = ?, status = ?, action_log = ? WHERE id = ?', [$now, $holdExp, 'confirmed', $newLog, $b['id']]);
             } else {
                 // Đã cọc hoặc đơn tại quầy / tiền mặt: xác nhận giữ sân thành công, không giới hạn cọc
-                q('UPDATE bookings SET approved_at = COALESCE(approved_at, ?), hold_expires_at = NULL, status = ? WHERE id = ?', [$now, 'confirmed', $b['id']]);
+                q('UPDATE bookings SET approved_at = COALESCE(approved_at, ?), hold_expires_at = NULL, status = ?, action_log = ? WHERE id = ?', [$now, 'confirmed', $newLog, $b['id']]);
             }
         } else {
-            q('UPDATE bookings SET status = ?, reject_reason = ? WHERE id = ?', [$status, $reason, $b['id']]);
+            if ($status === 'cancelled') {
+                restore_booking_extras_stock($b['id']);
+                q("UPDATE recurring_bookings SET status = 'cancelled' WHERE note LIKE ?", ['%Đơn gốc: ' . $b['code'] . '%']);
+            }
+            $cancelActor = is_staff() ? ('staff:' . current_staff()['name']) : 'owner';
+            $logAction = empty($b['approved_at']) ? 'Chủ sân từ chối đơn' : 'Chủ sân hủy đơn';
+            $newLog = append_booking_log($b['action_log'] ?? '[]', $actorName, $logAction, (string) ($reason ?: ''));
+            q('UPDATE bookings SET status = ?, reject_reason = ?, cancelled_by = ?, action_log = ? WHERE id = ?',
+                [$status, $reason, $status === 'cancelled' ? $cancelActor : null, $newLog, $b['id']]);
         }
 
-        $targetUserId = (int) ($b['customer_id'] ?? 0);
-        if (!$targetUserId && !empty($b['customer_phone'])) {
-            $targetUserId = (int) q_val('SELECT id FROM users WHERE phone = ?', [$b['customer_phone']]);
-        }
+        $targetUserId = resolve_booking_customer_id($b);
         if ($targetUserId > 0) {
-            if ($status === 'confirmed') {
-                push_notification($targetUserId, 'Đơn đặt sân #' . $b['code'] . ' đã được duyệt!', 'Chủ sân đã xác nhận đơn đặt sân tại ' . ($b['court_name'] ?: 'sân thể thao') . ' ngày ' . date('d/m/Y', strtotime($b['booking_date'])) . '. Vui lòng kiểm tra vé và giờ chơi.', 'booking', '/tai-khoan?tab=history');
+            if ($status === 'confirmed' && $b['source'] === 'online' && (int) $b['deposit_amount'] > 0 && $b['payment_status'] === 'unpaid' && !empty($holdExp)) {
+                push_notification(
+                    $targetUserId,
+                    "Còn {$holdMins} phút chuyển cọc đơn #{$b['code']}!",
+                    'Chủ sân đã duyệt đơn tại ' . ($b['court_name'] ?: 'sân thể thao') . '. Vui lòng chuyển ' . money((int) $b['deposit_amount']) . ' trước ' . date('H:i:s', strtotime($holdExp)) . ' để giữ chỗ.',
+                    'payment',
+                    '/don-dat-san/' . $b['code'],
+                    'hold_active:' . $b['code'] . ':' . $holdExp,
+                    'customer',
+                    ['kind' => 'hold_5m', 'bookingId' => $b['id'], 'bookingCode' => $b['code'], 'holdExpiresAt' => iso($holdExp), 'depositAmount' => (int) $b['deposit_amount']]
+                );
+            } elseif ($status === 'confirmed') {
+                push_notification(
+                    $targetUserId,
+                    'Đơn đặt sân #' . $b['code'] . ' đã được duyệt!',
+                    'Chủ sân đã xác nhận đơn đặt sân tại ' . ($b['court_name'] ?: 'sân thể thao') . ' ngày ' . date('d/m/Y', strtotime($b['booking_date'])) . '. Vui lòng kiểm tra vé và giờ chơi.',
+                    'booking',
+                    '/don-dat-san/' . $b['code'] . '?ve=1',
+                    'cust_confirmed:' . $b['code'],
+                    'customer',
+                    ['bookingId' => $b['id'], 'bookingCode' => $b['code']]
+                );
+            } elseif ($status === 'completed') {
+                if (!q_val('SELECT id FROM reviews WHERE booking_id = ?', [$b['id']])) {
+                    push_notification(
+                        $targetUserId,
+                        'Đánh giá sân sau lượt chơi #' . $b['code'],
+                        'Lượt chơi tại ' . ($b['court_name'] ?: 'sân thể thao') . ' đã hoàn thành. Chia sẻ cảm nhận của bạn nhé!',
+                        'review',
+                        '/tai-khoan?tab=history&review=' . $b['code'],
+                        'review_invite:' . $b['code'],
+                        'customer',
+                        ['kind' => 'review_invite', 'action' => 'review', 'bookingId' => $b['id'], 'bookingCode' => $b['code']]
+                    );
+                }
             } else {
-                push_notification($targetUserId, 'Đơn đặt sân #' . $b['code'] . ' đã bị từ chối / hủy', 'Lý do: ' . ($reason ?: 'Chủ sân từ chối đơn') . '.', 'booking', '/tai-khoan?tab=history');
+                push_notification(
+                    $targetUserId,
+                    'Đơn đặt sân #' . $b['code'] . ' đã bị từ chối / hủy',
+                    'Lý do: ' . ($reason ?: 'Chủ sân từ chối đơn') . '.',
+                    'booking',
+                    '/don-dat-san/' . $b['code'],
+                    null,
+                    'customer',
+                    ['bookingId' => $b['id'], 'bookingCode' => $b['code']]
+                );
             }
         }
 
-        return map_booking(q_one(BOOKING_SELECT . ' WHERE b.id = ?', [$b['id']]));
+        $updated = map_booking(q_one(BOOKING_SELECT . ' WHERE b.id = ?', [$b['id']]));
+        if (in_array($status, ['confirmed', 'cancelled'], true)) {
+            @send_booking_status_email($updated, $status, (string) ($reason ?: ''), 'owner');
+        }
+        return $updated;
     },
 
     'booking_reschedule' => function () {
@@ -206,61 +317,223 @@ run_api([
         $oldSlots = jd($b['slots']);
         $oldInfo = $b['booking_date'] . ' (' . implode(', ', $oldSlots) . ')';
         $newInfo = $newDate . ' (' . implode(', ', $slots) . ')';
-        $actorTag = is_staff() ? (' bởi ' . current_staff()['name']) : '';
-        $note = trim(($b['note'] ?: '') . "\n[Đổi lịch từ " . $oldInfo . " sang " . $newInfo . $actorTag . " vào " . date('d/m/Y H:i') . "]");
+        $actorName = owner_actor_label();
+        $note = trim(($b['note'] ?: '') . "\n[Đổi lịch từ " . $oldInfo . " sang " . $newInfo . " bởi " . $actorName . " vào " . date('d/m/Y H:i') . "]");
+        $newLog = append_booking_log($b['action_log'] ?? '[]', $actorName, 'Đổi lịch chơi', "Từ {$oldInfo} sang {$newInfo}");
 
-        q('UPDATE bookings SET booking_date = ?, start_slot = ?, duration_minutes = ?, slots = ?, total_price = ?, note = ? WHERE id = ?',
-            [$newDate, $slots[0], count($slots) * 60, j($slots), $total, $note, $b['id']]);
+        q('UPDATE bookings SET booking_date = ?, start_slot = ?, duration_minutes = ?, slots = ?, total_price = ?, note = ?, action_log = ? WHERE id = ?',
+            [$newDate, $slots[0], count($slots) * 60, j($slots), $total, $note, $newLog, $b['id']]);
+
+        $custUid = resolve_booking_customer_id($b);
+        if ($custUid > 0) {
+            push_notification(
+                $custUid,
+                'Đơn #' . $b['code'] . ' đã được đổi giờ chơi',
+                'Lịch mới: ' . date('d/m/Y', strtotime($newDate)) . ' (' . implode(', ', $slots) . ') tại ' . $court['name'] . '.',
+                'booking',
+                '/don-dat-san/' . $b['code'],
+                null,
+                'customer',
+                ['bookingId' => $b['id'], 'bookingCode' => $b['code']]
+            );
+        }
 
         return map_booking(q_one(BOOKING_SELECT . ' WHERE b.id = ?', [$b['id']]));
     },
 
-    // Tạo đơn tại quầy (khách gọi điện / đến trực tiếp)
+    // Chỉnh sửa thông tin đơn đặt sân (khách hàng, SĐT, email, ghi chú, thanh toán, lịch giờ)
+    'booking_edit' => function () {
+        staff_need('bookings');
+        auto_cancel_expired_holds();
+        $b = my_booking(in_str('id'));
+        $name = in_str('customerName') ?: $b['customer_name'];
+        if (mb_strlen($name) < 2) fail('Tên khách hàng cần ít nhất 2 ký tự.');
+        $phone = preg_replace('/[^\d+]/', '', in_str('customerPhone'));
+        $email = trim(in_str('customerEmail'));
+        if ($email && !filter_var($email, FILTER_VALIDATE_EMAIL)) fail('Email khách hàng không hợp lệ.');
+        $note = mb_substr(in_str('note'), 0, 1000);
+        $actorName = owner_actor_label();
+
+        $date = in_str('date') ?: $b['booking_date'];
+        if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) fail('Ngày chơi không hợp lệ.');
+        $court = map_court(my_court($b['court_id']));
+        $slots = clean_list(input()['slots'] ?? jd($b['slots']));
+        sort($slots);
+        $duration = in_int('durationMinutes') ?: (int) $b['duration_minutes'];
+        $startSlot = in_str('startSlot') ?: ($slots[0] ?? $b['start_slot']);
+
+        $bAttrs = extract_booking_attributes($b['court_name'] ?? '', $b['note'] ?? '');
+        $fieldType = in_str('fieldType') ?: $bAttrs['fieldType'];
+        $spaceType = in_str('spaceType') ?: ($bAttrs['spaceType'] ?: 'outdoor');
+
+        $scheduleChanged = ($date !== $b['booking_date'] || $startSlot !== $b['start_slot'] || $duration !== (int) $b['duration_minutes'] || $fieldType !== $bAttrs['fieldType'] || $spaceType !== $bAttrs['spaceType']);
+        $totalPrice = (int) $b['total_price'];
+        $baseTotal = (int) $b['base_total'];
+
+        if ($scheduleChanged && !in_array($b['status'], ['cancelled', 'completed'], true)) {
+            $clash = slots_conflict($court['id'], $date, $startSlot, $duration, $b['id'], $fieldType, $spaceType);
+            if ($clash) fail('Khung giờ ' . implode(', ', $clash) . ' đã bị trùng lịch hoặc đang khóa.');
+            $slots = [];
+            $sm = slot_to_minutes($startSlot);
+            for ($m = $sm; $m < $sm + $duration; $m += 60) {
+                $slots[] = sprintf('%02d:%02d', intdiv($m, 60) % 24, $m % 60);
+            }
+            $extrasItems = jd($b['extras']) ?: [];
+            $extrasSum = array_sum(array_map(fn($x) => (int) ($x['total'] ?? $x['price'] ?? 0), $extrasItems));
+            $courtFee = court_price_calc($court, $startSlot, $duration, $fieldType, $spaceType);
+            $baseTotal = $courtFee + $extrasSum;
+            $totalPrice = max(0, $baseTotal - (int) $b['discount_amount']);
+        }
+
+        $paymentStatus = $b['payment_status'];
+        $paymentLabel = $b['payment_label'];
+        $reqPay = in_str('paymentStatus');
+        if ($reqPay && in_array($reqPay, ['unpaid', 'deposit_paid', 'paid', 'refunded'], true)) {
+            $paymentStatus = $reqPay;
+            if ($b['source'] === 'owner') {
+                $paymentLabel = $reqPay === 'paid' ? 'Đã thu đủ tại quầy' : ($reqPay === 'deposit_paid' ? 'Đã cọc tại quầy' : 'Thanh toán tại sân');
+            }
+        }
+
+        $spaceLabel = ($court['sport'] === 'badminton') ? 'Trong nhà' : ($spaceType === 'indoor' ? 'Có mái che' : 'Ngoài trời');
+        $courtNameUpdated = $fieldType ? "{$court['name']} ({$fieldType} - {$spaceLabel})" : $court['name'];
+
+        $changes = [];
+        if ($name !== $b['customer_name']) $changes[] = "Tên: {$b['customer_name']} → {$name}";
+        if ($phone !== $b['customer_phone']) $changes[] = "SĐT: {$phone}";
+        if ($email !== (string) $b['customer_email']) $changes[] = "Email: {$email}";
+        if ($scheduleChanged) $changes[] = "Lịch: {$date} {$startSlot} ({$duration}p)";
+        if ($paymentStatus !== $b['payment_status']) $changes[] = "TT: {$paymentStatus}";
+        $newLog = append_booking_log($b['action_log'] ?? '[]', $actorName, 'Cập nhật đơn', implode(' · ', $changes) ?: 'Cập nhật ghi chú/thông tin');
+
+        q('UPDATE bookings SET court_name = ?, customer_name = ?, customer_phone = ?, customer_email = ?, booking_date = ?, start_slot = ?, duration_minutes = ?, slots = ?, base_total = ?, total_price = ?, payment_status = ?, payment_label = ?, note = ?, action_log = ? WHERE id = ?',
+            [$courtNameUpdated, $name, $phone, $email ?: null, $date, $startSlot, $duration, j($slots), $baseTotal, $totalPrice, $paymentStatus, $paymentLabel, $note ?: null, $newLog, $b['id']]);
+
+        if ($scheduleChanged) {
+            $custUid = resolve_booking_customer_id($b);
+            if ($custUid > 0) {
+                push_notification(
+                    $custUid,
+                    'Lịch chơi đơn #' . $b['code'] . ' vừa được cập nhật',
+                    "{$court['name']}: " . date('d/m/Y', strtotime($date)) . " lúc {$startSlot} ({$duration} phút).",
+                    'booking',
+                    '/don-dat-san/' . $b['code'],
+                    null,
+                    'customer',
+                    ['bookingId' => $b['id'], 'bookingCode' => $b['code']]
+                );
+            }
+        }
+
+        return map_booking(q_one(BOOKING_SELECT . ' WHERE b.id = ?', [$b['id']]));
+    },
+
+    // Tạo đơn tại quầy (khách gọi điện / đến trực tiếp — hỗ trợ 60/90/120p, thuộc tính sân, dịch vụ thêm, email vé)
     'counter_create' => function () {
         staff_need('bookings');
         $court = map_court(my_court(in_str('courtId')));
         $date = in_str('date');
         if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) fail('Ngày chơi không hợp lệ.');
+
         $slots = clean_list(input()['slots'] ?? []);
         sort($slots);
-        if (!$slots) fail('Vui lòng chọn ít nhất 1 khung giờ.');
+        $duration = in_int('durationMinutes');
+        $startSlot = in_str('startSlot') ?: ($slots[0] ?? '');
+        if (!$startSlot || !preg_match('/^\d{2}:\d{2}$/', $startSlot)) fail('Vui lòng chọn khung giờ bắt đầu.');
+        if (!in_array($duration, [60, 90, 120], true)) {
+            $duration = max(60, count($slots) * 60);
+        }
+        $slots = [];
+        $sm = slot_to_minutes($startSlot);
+        for ($m = $sm; $m < $sm + $duration; $m += 60) {
+            $slots[] = sprintf('%02d:%02d', intdiv($m, 60) % 24, $m % 60);
+        }
+
         $name = in_str('customerName');
         $phone = preg_replace('/[^\d+]/', '', in_str('customerPhone'));
+        $email = trim(in_str('customerEmail'));
         if (mb_strlen($name) < 2) fail('Vui lòng nhập tên khách.');
-        $fieldType = in_str('fieldType');
-        $spaceType = in_str('spaceType') === 'indoor' ? 'indoor' : (in_str('spaceType') ?: '');
-        $occ = taken_slots($court['id'], $date, '', $fieldType, $spaceType);
-        if ($clash = array_values(array_intersect($slots, $occ))) fail('Khung giờ ' . implode(', ', $clash) . ' đã có người đặt hoặc đang khóa.');
-        $total = 0;
-        foreach ($slots as $s) {
-            [$h, $m] = array_map('intval', explode(':', $s));
-            $price = $court['pricePerHour'];
-            foreach ($court['priceBands'] as $b) {
-                if ($s >= $b['start'] && $s < $b['end']) { $price = (int) $b['price']; break; }
-            }
-            $total += $price;
-        }
+        if ($email && !filter_var($email, FILTER_VALIDATE_EMAIL)) fail('Email khách hàng không hợp lệ.');
+
+        $fieldTypes = !empty($court['fieldTypes']) ? $court['fieldTypes'] : ($court['sport'] === 'football' ? ['Sân 5 người', 'Sân 7 người'] : ['Sân tiêu chuẩn', 'Sân VIP']);
+        $fieldType = in_str('fieldType') ?: ($fieldTypes[0] ?? '');
+        $spaceType = $court['sport'] === 'badminton' ? 'indoor' : (in_str('spaceType') === 'indoor' ? 'indoor' : 'outdoor');
+        $bookingType = in_str('bookingType') === 'recurring' ? 'recurring' : 'single';
+
+        $clash = slots_conflict($court['id'], $date, $startSlot, $duration, '', $fieldType, $spaceType);
+        if ($clash) fail('Khung giờ ' . implode(', ', $clash) . ' đã có người đặt hoặc đang khóa.');
+
+        $parsedExtras = resolve_booking_extras(in_arr('extras'));
+        $extrasTotal = $parsedExtras['total'];
+        $courtFee = court_price_calc($court, $startSlot, $duration, $fieldType, $spaceType, $bookingType, 1);
+        $baseTotal = $courtFee + $extrasTotal;
+        $total = $baseTotal;
+
         $paid = in_str('payment');
         $method = in_array(in_str('method'), ['cash', 'vietqr', 'transfer'], true) ? in_str('method') : 'cash';
-        $deposit = $paid === 'deposit' ? min($total, max(0, in_int('deposit'))) : 0;
+        $deposit = $paid === 'deposit' ? min($total, max(0, in_int('deposit'))) : ($paid === 'paid' ? $total : 0);
         $status = $paid === 'paid' ? 'paid' : ($deposit > 0 ? 'deposit_paid' : 'unpaid');
         $label = $paid === 'paid' ? 'Đã thu đủ · ' . payment_method_label($method) : ($deposit > 0 ? 'Đã cọc ' . number_format($deposit, 0, ',', '.') . 'đ · ' . payment_method_label($method) : 'Thanh toán tại sân');
+
         $code = 'BMT' . date('Ymd') . '-' . random_int(1000, 9999);
         while (q_val('SELECT id FROM bookings WHERE code = ?', [$code])) $code = 'BMT' . date('Ymd') . '-' . random_int(1000, 9999);
         $id = uid('ob-');
+
+        $spaceLabel = $court['sport'] === 'badminton' ? 'Trong nhà' : ($spaceType === 'indoor' ? 'Có mái che' : 'Ngoài trời');
+        $bookingLabel = $bookingType === 'recurring' ? 'Lịch cố định (-10%)' : 'Theo buổi';
+        $courtNameWithAttrs = $fieldType ? "{$court['name']} ({$fieldType} - {$spaceLabel} - {$bookingLabel})" : $court['name'];
+
+        $actorName = owner_actor_label();
         $note = mb_substr(in_str('note'), 0, 500);
-        if (is_staff()) {
-            $st = current_staff();
-            $tag = '[Tạo bởi ' . $st['name'] . ' (' . $st['roleName'] . ') vào ' . date('H:i d/m') . ']';
-            $note = $note ? ($note . "\n" . $tag) : $tag;
-        }
-        q('INSERT INTO bookings (id, code, source, court_id, court_name, sport, area, image, customer_name, customer_phone, booking_date, start_slot, duration_minutes, slots,
-             unit_price, base_total, total_price, deposit_amount, payment_method, payment_status, payment_label, status, note)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)', [
-            $id, $code, 'owner', $court['id'], $court['name'], $court['sport'], $court['area'], $court['image'], $name, $phone, $date, $slots[0], count($slots) * 60, j($slots),
-            $court['pricePerHour'], $total, $total, $deposit, $method, $status, $label, 'confirmed', $note,
+        $tag = "[Tạo tại quầy bởi {$actorName} vào " . date('H:i d/m/Y') . "]";
+        $fullNote = $note ? ($note . "\n" . $tag) : $tag;
+        $initLog = append_booking_log('[]', $actorName, 'Tạo đơn tại quầy', "{$duration} phút · {$fieldType} · {$spaceLabel} · {$label}");
+
+        q('INSERT INTO bookings (id, code, source, court_id, court_name, sport, area, image, customer_name, customer_phone, customer_email, booking_date, start_slot, duration_minutes, slots,
+             unit_price, base_total, total_price, deposit_amount, extras, payment_method, payment_status, payment_label, status, approved_at, note, action_log)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NOW(),?,?)', [
+            $id, $code, 'owner', $court['id'], $courtNameWithAttrs, $court['sport'], $court['area'], $court['image'], $name, $phone, $email ?: null, $date, $startSlot, $duration, j($slots),
+            $court['pricePerHour'], $baseTotal, $total, $deposit, j($parsedExtras['items']), $method, $status, $label, 'confirmed', $fullNote, $initLog,
         ]);
-        return map_booking(q_one(BOOKING_SELECT . ' WHERE b.id = ?', [$id]));
+
+        // Trừ tồn kho dịch vụ thêm đã chọn
+        foreach ($parsedExtras['items'] as $it) {
+            $qty = (int) ($it['quantity'] ?? 1);
+            if (!empty($it['variantId'])) {
+                q('UPDATE service_variants SET stock = GREATEST(0, stock - ?) WHERE id = ?', [$qty, $it['variantId']]);
+                q('UPDATE owner_services SET stock = GREATEST(0, stock - ?) WHERE id = ?', [$qty, $it['id']]);
+            } elseif (!empty($it['id'])) {
+                q('UPDATE owner_services SET stock = GREATEST(0, stock - ?) WHERE id = ?', [$qty, $it['id']]);
+            }
+        }
+
+        $created = q_one(BOOKING_SELECT . ' WHERE b.id = ?', [$id]);
+        if ($created) {
+            if ($email) @send_booking_ticket_email($created);
+            $custUid = resolve_booking_customer_id($created);
+            if ($custUid > 0) {
+                push_notification(
+                    $custUid,
+                    'Chủ sân đã tạo vé tại quầy #' . $code,
+                    "{$court['name']} · " . date('d/m/Y', strtotime($date)) . " ({$startSlot}) · Tổng " . money($total) . '.',
+                    'booking',
+                    '/don-dat-san/' . $code . '?ve=1',
+                    'cust_counter:' . $code,
+                    'customer',
+                    ['bookingId' => $id, 'bookingCode' => $code]
+                );
+            }
+            notify_admins(
+                'Đơn tại quầy mới #' . $code,
+                owner_actor_label() . " vừa tạo đơn cho {$name} tại {$court['name']} (" . money($total) . ').',
+                'booking',
+                '/quan-tri?tab=bookings',
+                'adm_counter:' . $code,
+                ['bookingId' => $id, 'bookingCode' => $code],
+                'bookings'
+            );
+        }
+        return map_booking($created);
     },
 
     'checkin' => function () {
@@ -275,12 +548,13 @@ run_api([
         $b = my_booking($id);
         if (!in_array($b['status'], ['confirmed', 'completed'], true)) fail('Đơn chưa được xác nhận nên chưa thể nhận sân.');
         if ($b['checked_in_at']) fail('Vé này đã được check-in lúc ' . date('H:i d/m/Y', strtotime($b['checked_in_at'])) . '.');
+        $actorName = owner_actor_label();
         $checkinNote = $b['note'] ?: '';
         if (is_staff()) {
-            $st = current_staff();
-            $checkinNote = trim($checkinNote . "\n[Check-in bởi " . $st['name'] . ' (' . $st['roleName'] . ') lúc ' . date('H:i d/m') . ']');
+            $checkinNote = trim($checkinNote . "\n[Check-in bởi {$actorName} lúc " . date('H:i d/m') . ']');
         }
-        q('UPDATE bookings SET checked_in_at = NOW(), note = ? WHERE id = ?', [$checkinNote, $b['id']]);
+        $newLog = append_booking_log($b['action_log'] ?? '[]', $actorName, 'Check-in nhận sân', 'Đã quét mã / nhận sân tại quầy');
+        q('UPDATE bookings SET checked_in_at = NOW(), note = ?, action_log = ? WHERE id = ?', [$checkinNote, $newLog, $b['id']]);
         return map_booking(q_one(BOOKING_SELECT . ' WHERE b.id = ?', [$b['id']]));
     },
 
@@ -361,6 +635,15 @@ run_api([
             $fields += ['id' => $id, 'slug' => $slug, 'owner_id' => $OWNER['id'], 'rating' => 5, 'review_count' => 0];
             $cols = implode(', ', array_map(fn($k) => "`$k`", array_keys($fields)));
             q("INSERT INTO courts ($cols) VALUES (" . in_list($fields) . ')', array_values($fields));
+            notify_admins(
+                'Sân mới vừa được thêm: ' . $name,
+                owner_actor_label() . " vừa đăng ký sân mới tại {$area}.",
+                'system',
+                '/quan-tri?tab=courts',
+                'adm_court_new:' . $id,
+                ['kind' => 'court_new', 'courtId' => $id],
+                'courts'
+            );
         }
         return map_court(q_one('SELECT * FROM courts WHERE id = ?', [$id]));
     },
@@ -491,11 +774,29 @@ run_api([
     'review_reply' => function () {
         staff_need('customers');
         $ids = my_court_ids();
-        $r = $ids ? q_one('SELECT id FROM reviews WHERE id = ? AND court_id IN (' . in_list($ids) . ')', array_merge([in_str('id')], $ids)) : null;
+        $r = $ids ? q_one('SELECT r.id, r.booking_id, c.name AS court_name, c.slug AS court_slug FROM reviews r JOIN courts c ON c.id = r.court_id WHERE r.id = ? AND r.court_id IN (' . in_list($ids) . ')', array_merge([in_str('id')], $ids)) : null;
         if (!$r) fail('Không tìm thấy đánh giá này. Bạn tải lại trang rồi thử lại nhé.');
         $text = mb_substr(in_str('reply'), 0, 500);
         if ($text !== '' && mb_strlen($text) < 5) fail('Phản hồi cần ít nhất 5 ký tự để khách hiểu rõ nội dung.');
         q('UPDATE reviews SET owner_reply = ?, owner_replied_at = ? WHERE id = ?', [$text ?: null, $text ? now_sql() : null, $r['id']]);
+        if ($text !== '' && !empty($r['booking_id'])) {
+            $bRow = q_one('SELECT customer_id, customer_phone FROM bookings WHERE id = ?', [$r['booking_id']]);
+            if ($bRow) {
+                $custUid = resolve_booking_customer_id($bRow);
+                if ($custUid > 0) {
+                    push_notification(
+                        $custUid,
+                        'Chủ sân đã phản hồi đánh giá tại ' . $r['court_name'],
+                        mb_substr($text, 0, 140),
+                        'review',
+                        '/san/' . $r['court_slug'] . '#reviews',
+                        null,
+                        'customer',
+                        ['reviewId' => $r['id']]
+                    );
+                }
+            }
+        }
         return map_review(q_one(REVIEW_SELECT . ' WHERE r.id = ?', [$r['id']]));
     },
 
@@ -534,6 +835,19 @@ run_api([
         $method = in_array(in_str('method'), ['cash', 'vietqr', 'transfer'], true) ? in_str('method') : 'cash';
         $label = 'Đã thu đủ · ' . payment_method_label($method);
         q("UPDATE bookings SET payment_status = 'paid', payment_method = ?, payment_label = IF(source = 'owner', ?, payment_label) WHERE id = ?", [$method, $label, $b['id']]);
+        $custUid = resolve_booking_customer_id($b);
+        if ($custUid > 0) {
+            push_notification(
+                $custUid,
+                'Đã xác nhận thu đủ tiền sân #' . $b['code'],
+                'Chủ sân xác nhận đã thanh toán ' . money((int) $b['total_price']) . ' (' . payment_method_label($method) . ').',
+                'payment',
+                '/don-dat-san/' . $b['code'] . '?ve=1',
+                'paid_cust:' . $b['code'],
+                'customer',
+                ['bookingId' => $b['id'], 'bookingCode' => $b['code']]
+            );
+        }
         return map_booking(q_one(BOOKING_SELECT . ' WHERE b.id = ?', [$b['id']]));
     },
 
@@ -557,12 +871,18 @@ run_api([
                 in_array(in_str('method'), ['cash', 'transfer', 'vietqr'], true) ? in_str('method') : 'cash', mb_substr(in_str('note'), 0, 250)]);
         q("UPDATE bookings SET payment_status = 'refunded' WHERE id = ?", [$b['id']]);
 
-        $targetUserId = (int) ($b['customer_id'] ?? 0);
-        if (!$targetUserId && !empty($b['customer_phone'])) {
-            $targetUserId = (int) q_val('SELECT id FROM users WHERE phone = ?', [$b['customer_phone']]);
-        }
+        $targetUserId = resolve_booking_customer_id($b);
         if ($targetUserId > 0) {
-            push_notification($targetUserId, 'Hoàn tiền cọc đơn #' . $b['code'], 'Chủ sân đã hoàn số tiền ' . number_format($amount, 0, ',', '.') . 'đ cho bạn.', 'payment', '/tai-khoan?tab=history');
+            push_notification(
+                $targetUserId,
+                'Hoàn tiền cọc đơn #' . $b['code'],
+                'Chủ sân đã hoàn số tiền ' . number_format($amount, 0, ',', '.') . 'đ cho bạn.',
+                'payment',
+                '/don-dat-san/' . $b['code'],
+                'refund_cust:' . $b['code'],
+                'customer',
+                ['bookingId' => $b['id'], 'bookingCode' => $b['code'], 'amount' => $amount]
+            );
         }
 
         return map_booking(q_one(BOOKING_SELECT . ' WHERE b.id = ?', [$b['id']]));
@@ -579,37 +899,7 @@ run_api([
     'services' => function () {
         global $OWNER;
         ensure_sitemap_schema();
-        $services = q_all('SELECT * FROM owner_services WHERE owner_id = ? ORDER BY sort_order, name', [$OWNER['id']]);
-        $sIds = array_column($services, 'id');
-        $variantsMap = [];
-        if ($sIds) {
-            $vars = q_all('SELECT * FROM service_variants WHERE service_id IN (' . in_list($sIds) . ') ORDER BY sort_order, id', $sIds);
-            foreach ($vars as $v) {
-                $variantsMap[$v['service_id']][] = [
-                    'id' => $v['id'],
-                    'serviceId' => $v['service_id'],
-                    'sku' => $v['sku'],
-                    'name' => $v['name'],
-                    'attributes' => jd($v['attributes'] ?? '{}'),
-                    'price' => (int) $v['price'],
-                    'stock' => (int) $v['stock'],
-                    'active' => (bool) $v['active'],
-                ];
-            }
-        }
-        return array_map(fn($s) => [
-            'id' => $s['id'],
-            'name' => $s['name'],
-            'category' => $s['category'],
-            'sport' => $s['sport'] ?? 'all',
-            'unit' => $s['unit'],
-            'price' => (int) $s['price'],
-            'stock' => (int) $s['stock'],
-            'hasVariants' => (bool) ($s['has_variants'] ?? 0),
-            'attributesSchema' => jd($s['attributes_schema'] ?? '[]'),
-            'variants' => $variantsMap[$s['id']] ?? [],
-            'active' => (bool) $s['active'],
-        ], $services);
+        return owner_services_list((int) $OWNER['id']);
     },
 
     'service_save' => function () {
@@ -635,15 +925,19 @@ run_api([
         }
 
         $id = in_str('id');
+        $svcOwnerId = (int) $OWNER['id'];
         if ($id) {
-            $exists = q_one('SELECT id FROM owner_services WHERE id = ? AND owner_id = ?', [$id, $OWNER['id']]);
+            $exists = q_one('SELECT id, owner_id, is_shared FROM owner_services WHERE id = ? AND (owner_id = ? OR is_shared = 1)', [$id, $OWNER['id']]);
             if (!$exists) fail('Không tìm thấy dịch vụ để cập nhật.');
-            q('UPDATE owner_services SET name = ?, category = ?, sport = ?, unit = ?, price = ?, stock = ?, has_variants = ?, attributes_schema = ?, active = ? WHERE id = ? AND owner_id = ?',
-                [$name, $cat, $sport, $unit, $price, $stock, $hasVariants, j($attributesSchema), $active, $id, $OWNER['id']]);
+            $svcOwnerId = (int) $exists['owner_id'];
+            $isShared = !empty($exists['is_shared']) ? 1 : (!empty(input()['isShared']) ? 1 : 0);
+            q('UPDATE owner_services SET name = ?, category = ?, sport = ?, unit = ?, price = ?, stock = ?, has_variants = ?, attributes_schema = ?, active = ?, is_shared = ? WHERE id = ?',
+                [$name, $cat, $sport, $unit, $price, $stock, $hasVariants, j($attributesSchema), $active, $isShared, $id]);
         } else {
             $id = uid('sv-');
-            q('INSERT INTO owner_services (id, owner_id, name, category, sport, unit, price, stock, has_variants, attributes_schema, active, sort_order) VALUES (?,?,?,?,?,?,?,?,?,?,?,999)',
-                [$id, $OWNER['id'], $name, $cat, $sport, $unit, $price, $stock, $hasVariants, j($attributesSchema), $active]);
+            $isShared = !empty(input()['isShared']) ? 1 : 0;
+            q('INSERT INTO owner_services (id, owner_id, name, category, sport, unit, price, stock, has_variants, attributes_schema, active, is_shared, sort_order) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,999)',
+                [$id, $OWNER['id'], $name, $cat, $sport, $unit, $price, $stock, $hasVariants, j($attributesSchema), $active, $isShared]);
         }
 
         if ($hasVariants && $rawVariants) {
@@ -662,13 +956,13 @@ run_api([
                 q('INSERT INTO service_variants (id, service_id, owner_id, sku, name, attributes, price, stock, active, sort_order)
                    VALUES (?,?,?,?,?,?,?,?,?,?)
                    ON DUPLICATE KEY UPDATE sku = VALUES(sku), name = VALUES(name), attributes = VALUES(attributes), price = VALUES(price), stock = VALUES(stock), active = VALUES(active), sort_order = VALUES(sort_order)',
-                   [$vid, $id, $OWNER['id'], $vsku, $vname, j($vattrs), $vprice, $vstock, $vactive, $idx + 1]);
+                   [$vid, $id, $svcOwnerId, $vsku, $vname, j($vattrs), $vprice, $vstock, $vactive, $idx + 1]);
             }
             if ($keptVarIds) {
-                q('DELETE FROM service_variants WHERE service_id = ? AND owner_id = ? AND id NOT IN (' . in_list($keptVarIds) . ')', array_merge([$id, $OWNER['id']], $keptVarIds));
+                q('DELETE FROM service_variants WHERE service_id = ? AND id NOT IN (' . in_list($keptVarIds) . ')', array_merge([$id], $keptVarIds));
             }
         } else {
-            q('DELETE FROM service_variants WHERE service_id = ? AND owner_id = ?', [$id, $OWNER['id']]);
+            q('DELETE FROM service_variants WHERE service_id = ?', [$id]);
         }
         return ['id' => $id];
     },
@@ -677,6 +971,10 @@ run_api([
         global $OWNER;
         staff_need('services');
         $id = in_str('id');
+        $exists = q_one('SELECT id, owner_id, is_shared FROM owner_services WHERE id = ?', [$id]);
+        if ($exists && !empty($exists['is_shared']) && (int) $exists['owner_id'] !== (int) $OWNER['id']) {
+            fail('Dịch vụ dùng chung hệ thống do Quản trị viên quản lý, bạn chỉ có thể chỉnh sửa hoặc tạm ngưng.');
+        }
         q('DELETE FROM service_variants WHERE service_id = ? AND owner_id = ?', [$id, $OWNER['id']]);
         q('DELETE FROM owner_services WHERE id = ? AND owner_id = ?', [$id, $OWNER['id']]);
         return true;
@@ -842,14 +1140,14 @@ run_api([
         staff_need('services');
         $svcId = in_str('serviceId');
         $varId = in_str('variantId');
-        $svc = q_one('SELECT * FROM owner_services WHERE id = ? AND owner_id = ?', [$svcId, $OWNER['id']]) ?: fail('Không tìm thấy dịch vụ.');
+        $svc = q_one('SELECT * FROM owner_services WHERE id = ? AND (owner_id = ? OR is_shared = 1)', [$svcId, $OWNER['id']]) ?: fail('Không tìm thấy dịch vụ.');
         $type = in_array(in_str('type'), ['import', 'export', 'adjust'], true) ? in_str('type') : 'import';
         $qty = max(1, in_int('quantity'));
         $cost = max(0, in_int('unitCost'));
 
         $varName = '';
         if ($varId) {
-            $var = q_one('SELECT * FROM service_variants WHERE id = ? AND service_id = ? AND owner_id = ?', [$varId, $svcId, $OWNER['id']]);
+            $var = q_one('SELECT * FROM service_variants WHERE id = ? AND service_id = ?', [$varId, $svcId]);
             if ($var) {
                 $newVarStock = $type === 'import' ? ((int) $var['stock'] + $qty) : ($type === 'export' ? max(0, (int) $var['stock'] - $qty) : $qty);
                 q('UPDATE service_variants SET stock = ? WHERE id = ?', [$newVarStock, $var['id']]);
@@ -912,6 +1210,15 @@ run_api([
         $note = trim(in_str('note'));
         if (mb_strlen($note) < 3) fail('Vui lòng nhập nội dung phản hồi xử lý.');
         q("UPDATE reports SET status = 'reviewing', resolution_note = ? WHERE id = ?", [mb_substr($note, 0, 500), $id]);
+        notify_admins(
+            'Chủ sân phản hồi khiếu nại: ' . $r['target_label'],
+            owner_actor_label() . ': ' . mb_substr($note, 0, 140),
+            'system',
+            '/quan-tri?tab=moderation',
+            null,
+            ['kind' => 'report_reply', 'reportId' => $id],
+            'moderation'
+        );
         return true;
     },
 
@@ -923,7 +1230,7 @@ run_api([
         return [
             'depositRate' => (int) ($row['deposit_rate'] ?? 30),
             'cancelCutoffHours' => (int) ($row['cancel_cutoff_hours'] ?? 4),
-            'holdMinutes' => (int) ($row['hold_minutes'] ?? 5),
+            'holdMinutes' => (int) ($row['hold_minutes'] ?? HOLD_MINUTES),
             'autoApprove' => (bool) ($row['auto_approve'] ?? 0),
             'policyNote' => (string) ($row['policy_note'] ?? ''),
             'notifyNewBooking' => (bool) ($row['notify_new_booking'] ?? 1),
@@ -944,7 +1251,7 @@ run_api([
             $OWNER['id'],
             isset($in['depositRate']) ? max(0, min(100, (int) $in['depositRate'])) : (int) ($cur['deposit_rate'] ?? 30),
             isset($in['cancelCutoffHours']) ? max(1, min(72, (int) $in['cancelCutoffHours'])) : (int) ($cur['cancel_cutoff_hours'] ?? 4),
-            isset($in['holdMinutes']) ? max(1, min(60, (int) $in['holdMinutes'])) : (int) ($cur['hold_minutes'] ?? 5),
+            isset($in['holdMinutes']) ? max(1, min(60, (int) $in['holdMinutes'])) : (int) ($cur['hold_minutes'] ?? HOLD_MINUTES),
             isset($in['autoApprove']) ? ((int) (bool) $in['autoApprove']) : (int) ($cur['auto_approve'] ?? 0),
             isset($in['policyNote']) ? (string) $in['policyNote'] : (string) ($cur['policy_note'] ?? ''),
             isset($in['notifyNewBooking']) ? ((int) (bool) $in['notifyNewBooking']) : (int) ($cur['notify_new_booking'] ?? 1),
