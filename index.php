@@ -1,4 +1,4 @@
-<?php 
+<?php
 /**
  * BỘ ĐỊNH TUYẾN (front controller).
  * Apache dùng .htaccess để chuyển mọi URL về file này.
@@ -60,6 +60,14 @@ if ($path === '/dang-xuat') {
 if ($path === '/thoat-gia-lap') {
     stop_impersonating();
     redirect('/quan-tri?tab=accounts');
+}
+
+// ---- Đăng nhập mạng xã hội (Google / Facebook OAuth 2.0) ----
+if (preg_match('#^/auth/(google|facebook)$#', $path, $m)) {
+    oauth_handle_start($m[1]);
+}
+if (preg_match('#^/auth/(google|facebook)/callback$#', $path, $m)) {
+    oauth_handle_callback($m[1]);
 }
 
 $page = 'not-found';

@@ -1,11 +1,11 @@
 /**
  * Dùng chung cho kênh chủ sân: trạng thái dữ liệu, nút, ô nhập, khung hộp thoại, thẻ thống kê.
  */
-import { APP, PAGE, api, esc, openModal, formatVnd } from '../core/ui.js';
-import { slotEndTime, formatLongDate } from '../lib/format.js';
+import { APP, PAGE, api, esc, openModal, formatVnd } from '../core/ui.js?v=20261123_04';
+import { slotEndTime, formatLongDate } from '../lib/format.js?v=20261123_04';
 
 export const TODAY = APP.today;
-export const S = { courts: [], trash: [], bookings: [], blocked: {}, blockedList: [], unreplied: 0, services: [] };
+export const S = { courts: [], trash: [], bookings: [], blocked: {}, blockedList: [], unreplied: 0 };
 export const main = () => document.getElementById('owner-main');
 export const actions = () => document.getElementById('owner-actions');
 
@@ -22,7 +22,8 @@ export function refreshBadges() {
     el.textContent = n > 99 ? '99+' : n;
     el.classList.toggle('hidden', !n);
   };
-  set(document.getElementById('owner-bell'), pending);
+  if (typeof window.__refreshOwnerBell === 'function') window.__refreshOwnerBell();
+  else set(document.getElementById('owner-bell'), pending);
   set(document.querySelector('[data-badge="bookings"]'), pending);
   set(document.querySelector('[data-badge="reviews"]'), S.unreplied);
 }

@@ -14,6 +14,12 @@ render_page(['title' => 'Đăng nhập - ' . SITE_NAME, 'layout' => 'bare', 'scr
         'Đăng nhập tài khoản',
         'Khách hàng, chủ sân và quản trị viên đều đăng nhập tại đây. Sau khi đăng nhập, hệ thống sẽ tự động đưa bạn trở lại trang bạn đang xem.',
         function () {
+            if (($_GET['reset'] ?? '') === 'success'): ?>
+<div class="mb-4 flex items-start gap-2.5 rounded-md border border-primary-200 bg-primary-50 px-3.5 py-3">
+  <i class="ri-checkbox-circle-line mt-0.5 text-primary-600" aria-hidden="true"></i>
+  <p class="text-xs leading-relaxed text-primary-800">Đặt lại mật khẩu thành công! Vui lòng đăng nhập bằng mật khẩu mới của bạn.</p>
+</div>
+<?php endif;
             social_auth_buttons('login'); ?>
 <form id="login-form" novalidate>
   <?php auth_field('login-email', 'email', 'Email', 'email', 'ban@example.com', 'username'); ?>

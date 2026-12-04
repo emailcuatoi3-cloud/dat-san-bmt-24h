@@ -1,9 +1,10 @@
 /**
  * KÊNH CHỦ SÂN — điểm vào theo 9 nhóm của Sitemap Chủ sân.
  */
-import { api, errorBlock, loadingBlock, toast } from '../core/ui.js';
-import { S, PAGE, main, actions, loadData } from './owner-shared.js?v=20261204_01';
-import { openCounterBooking, resetInvoices } from './owner-ops.js?v=20261204_01';
+import { esc, errorBlock, loadingBlock, toast } from '../core/ui.js';
+import { mountDashboardNotificationBell, playNotifTone, triggerBrowserPush, fetchNotifications, showBellFlyoutPush } from '../core/notificationCenter.js?v=20261203_04';
+import { PAGE, S, main, loadData, dateText, slotText, money } from './owner-shared.js?v=20261203_04';
+import { openCounterBooking, openBookingDetail, approveBooking, resetInvoices } from './owner-ops.js?v=20261203_04';
 import {
   renderSitemapOverview,
   renderSitemapCourts,
@@ -15,7 +16,7 @@ import {
   renderSitemapStaff,
   renderSitemapSettings,
   renderSitemapAccount,
-} from './owner-sitemap.js?v=20261204_01';
+} from './owner-sitemap.js?v=20261203_04';
 
 const RENDER = {
   overview: renderSitemapOverview,
@@ -30,12 +31,14 @@ const RENDER = {
   account: renderSitemapAccount,
 };
 
+let ownerBellCtrl = null;
 const render = () => {
   resetInvoices();
-  if (actions()) actions().innerHTML = '';
   (RENDER[PAGE.tab] || renderSitemapOverview)();
+  ownerBellCtrl?.refresh();
 };
 window.__ownerRender = render;
+window.__refreshOwnerBell = () => ownerBellCtrl?.refresh();
 
 // Menu thanh bên trên điện thoại
 const sidebar = document.getElementById('owner-sidebar');
@@ -47,189 +50,205 @@ const toggleMenu = (open) => {
 document.getElementById('owner-menu-btn')?.addEventListener('click', () => toggleMenu(true));
 overlay?.addEventListener('click', () => toggleMenu(false));
 
-document.querySelectorAll('#counter-btn, [data-open-counter]').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    toggleMenu(false);
-    openCounterBooking();
-  });
-});
+document.getElementById('counter-btn')?.addEventListener('click', () => openCounterBooking());
 
-// =====================================================================
-// REALTIME SYNC ENGINE (đồng bộ trực tiếp mỗi 5 giây + âm báo + không làm gián đoạn form)
-// =====================================================================
-let lastSyncVersion = '';
-let syncing = false;
-let pendingRerender = false;
-let soundEnabled = localStorage.getItem('owner_rt_sound') !== '0';
+// ==================== THÔNG BÁO ĐẨY & HỢP NHẤT VỚI TRUNG TÂM THÔNG BÁO ====================
+const notifPanel = document.getElementById('owner-notif-panel');
+S.liveNotifs = S.liveNotifs || [];
 
-const liveTextEl = () => document.getElementById('owner-live-text');
-const liveDotEl = () => document.getElementById('owner-live-dot');
-const livePingEl = () => document.getElementById('owner-live-ping');
-const soundBtnEl = () => document.getElementById('owner-sound-toggle');
-
-function updateSoundIcon() {
-  const btn = soundBtnEl();
-  if (!btn) return;
-  btn.innerHTML = soundEnabled
-    ? '<i class="ri-volume-up-line text-sm" aria-hidden="true"></i>'
-    : '<i class="ri-volume-mute-line text-sm text-foreground-400" aria-hidden="true"></i>';
-  btn.title = soundEnabled ? 'Đang bật âm báo đơn mới (bấm để tắt)' : 'Đang tắt âm báo (bấm để bật)';
+function addLiveNotif(kind, title, desc, booking) {
+  S.liveNotifs = [{ kind, title, desc, bookingId: booking?.id || '', bookingCode: booking?.code || '', time: new Date(), unread: true }, ...(S.liveNotifs || [])].slice(0, 12);
 }
 
-function playNotificationChime() {
-  if (!soundEnabled) return;
-  try {
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-    const now = ctx.currentTime;
-    [880, 1174.66].forEach((freq, idx) => {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(freq, now + idx * 0.12);
-      gain.gain.setValueAtTime(0.001, now + idx * 0.12);
-      gain.gain.exponentialRampToValueAtTime(0.12, now + idx * 0.12 + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.12 + 0.25);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(now + idx * 0.12);
-      osc.stop(now + idx * 0.12 + 0.26);
+ownerBellCtrl = mountDashboardNotificationBell({
+  wrapId: 'owner-notif-wrap',
+  bellBtnId: 'owner-bell-btn',
+  badgeId: 'owner-bell',
+  panelId: 'owner-notif-panel',
+  pushBtnId: 'owner-push-btn',
+  listId: 'owner-notif-list',
+  subId: 'owner-notif-sub',
+  defaultScope: 'owner',
+  getLiveSection: (dbItems = []) => {
+    const bookings = S.bookings || [];
+    const pending = bookings.filter((b) => b.status === 'pending' && !b.approvedAt);
+    const waitingDeposit = bookings.filter((b) => b.status === 'confirmed' && b.source === 'online' && b.paymentStatus === 'unpaid' && b.holdExpiresAt);
+    const rows = [];
+
+    pending.slice(0, 6).forEach((b) => {
+      rows.push(`
+        <div class="flex items-start justify-between gap-2.5 bg-accent-50/35 px-3.5 py-2.5 hover:bg-background-200/70 transition-colors">
+          <button type="button" data-notif-bk="${esc(b.id)}" class="min-w-0 flex-1 cursor-pointer text-left">
+            <div class="flex items-center gap-1.5">
+              <span class="h-2 w-2 shrink-0 rounded-full st-dot-pending animate-pulse"></span>
+              <p class="truncate text-xs font-bold text-foreground-950">#${esc(b.code)} · ${esc(b.customerName)}</p>
+            </div>
+            <p class="mt-0.5 truncate text-[11px] text-foreground-600">${esc(b.courtName)}</p>
+            <p class="mt-0.5 text-[11px] text-foreground-500">${dateText(b.date)} · ${slotText(b)} · <b class="text-primary-700">${money(b.totalPrice)}</b></p>
+          </button>
+          <button type="button" data-notif-approve="${esc(b.id)}" class="shrink-0 cursor-pointer rounded-md bg-primary-500 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-primary-600">Duyệt</button>
+        </div>`);
     });
-  } catch (_) {}
-}
 
-function setLiveStatus(state, timeStr = '') {
-  const txt = liveTextEl();
-  const dot = liveDotEl();
-  const ping = livePingEl();
-  if (!txt || !dot || !ping) return;
-  if (state === 'syncing') {
-    txt.textContent = 'Đang đồng bộ...';
-    dot.className = 'relative inline-flex h-2 w-2 rounded-full bg-amber-500';
-    ping.className = 'absolute inline-flex h-full w-full animate-ping rounded-full bg-amber-400 opacity-75';
-  } else if (state === 'offline') {
-    txt.textContent = 'Mất kết nối';
-    dot.className = 'relative inline-flex h-2 w-2 rounded-full bg-rose-500';
-    ping.className = 'hidden';
-  } else {
-    txt.textContent = timeStr ? `Live · ${timeStr}` : 'Live';
-    dot.className = 'relative inline-flex h-2 w-2 rounded-full bg-emerald-500';
-    ping.className = 'absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75';
-  }
-}
-
-function isUserBusyEditing() {
-  if (document.querySelector('[data-close]')) return true;
-  const active = document.activeElement;
-  if (active && main()?.contains(active) && ['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName)) {
-    return true;
-  }
-  return false;
-}
-
-function flushDeferredRender() {
-  if (!pendingRerender || isUserBusyEditing()) return;
-  pendingRerender = false;
-  if (['overview', 'courts', 'bookings', 'payments', 'customers'].includes(PAGE.tab)) {
-    render();
-  }
-}
-
-document.addEventListener('click', () => setTimeout(flushDeferredRender, 150));
-document.addEventListener('focusout', () => setTimeout(flushDeferredRender, 200));
-
-soundBtnEl()?.addEventListener('click', () => {
-  soundEnabled = !soundEnabled;
-  localStorage.setItem('owner_rt_sound', soundEnabled ? '1' : '0');
-  updateSoundIcon();
-  if (soundEnabled) playNotificationChime();
-  toast(soundEnabled ? 'Đã bật âm báo realtime.' : 'Đã tắt âm báo realtime.');
-});
-updateSoundIcon();
-
-async function runRealtimeSync(force = false) {
-  if (syncing || (!force && document.hidden)) return;
-  syncing = true;
-  if (force) setLiveStatus('syncing');
-  try {
-    const check = await api('owner', 'sync_check', { since: force ? '' : lastSyncVersion });
-    const changed = check.changed || force;
-    lastSyncVersion = check.version || lastSyncVersion;
-
-    if (changed && S.bookings.length >= 0) {
-      const prevMap = new Map(S.bookings.map((b) => [b.id, b]));
-      await loadData();
-
-      // Phân tích thay đổi để thông báo chính xác cho chủ sân
-      const newlyCreated = S.bookings.filter((b) => !prevMap.has(b.id));
-      const newlyClaimedDeposit = S.bookings.filter((b) => {
-        const prev = prevMap.get(b.id);
-        return prev && prev.paymentStatus !== b.paymentStatus && ['deposit_claimed', 'deposit_paid', 'paid'].includes(b.paymentStatus);
+    if (waitingDeposit.length) {
+      waitingDeposit.slice(0, 3).forEach((b) => {
+        rows.push(`
+          <button type="button" data-notif-bk="${esc(b.id)}" class="flex w-full cursor-pointer items-start gap-2.5 px-3.5 py-2.5 text-left hover:bg-background-200/70 transition-colors">
+            <span class="mt-1.5 h-2 w-2 shrink-0 rounded-full st-dot-hold animate-pulse"></span>
+            <div class="min-w-0 flex-1">
+              <p class="truncate text-xs font-semibold text-foreground-950">#${esc(b.code)} · Chờ khách cọc 15p</p>
+              <p class="mt-0.5 truncate text-[11px] text-foreground-500">${esc(b.customerName)} · ${dateText(b.date)} · ${slotText(b)}</p>
+            </div>
+          </button>`);
       });
-      const newlyCancelled = S.bookings.filter((b) => {
-        const prev = prevMap.get(b.id);
-        return prev && prev.status !== 'cancelled' && b.status === 'cancelled';
-      });
-
-      if (!force && prevMap.size > 0) {
-        if (newlyCreated.length > 0) {
-          playNotificationChime();
-          const first = newlyCreated[0];
-          const msg = newlyCreated.length === 1
-            ? `Đơn mới #${first.code} từ ${first.customerName} (${first.courtName} · ${first.startSlot})!`
-            : `Có ${newlyCreated.length} đơn đặt sân mới vừa được tạo!`;
-          toast(msg, 'info');
-        } else if (newlyClaimedDeposit.length > 0) {
-          playNotificationChime();
-          const first = newlyClaimedDeposit[0];
-          toast(`Khách vừa cập nhật thanh toán cho đơn #${first.code} (${first.customerName}).`, 'info');
-        } else if (newlyCancelled.length > 0) {
-          const first = newlyCancelled[0];
-          toast(`Đơn #${first.code} (${first.customerName}) vừa bị hủy.`, 'info');
-        }
-      }
-
-      if (['overview', 'courts', 'bookings', 'payments', 'customers'].includes(PAGE.tab)) {
-        if (isUserBusyEditing()) {
-          pendingRerender = true;
-        } else {
-          render();
-        }
-      }
-      if (force) toast('Đã đồng bộ dữ liệu mới nhất.');
     }
-    setLiveStatus('online', check.serverTime || new Date().toTimeString().slice(0, 8));
-  } catch (_) {
-    setLiveStatus('offline');
-  } finally {
-    syncing = false;
+
+    const dbCodes = new Set(dbItems.map((x) => x.meta?.bookingCode).filter(Boolean));
+    (S.liveNotifs || []).slice(0, 4).forEach((n) => {
+      if (n.bookingCode && dbCodes.has(n.bookingCode)) return;
+      const icon = n.kind === 'cancel' ? 'ri-close-circle-line text-rose-700' : n.kind === 'paid' ? 'ri-money-dollar-circle-line text-primary-600' : 'ri-notification-3-line text-accent-600';
+      rows.push(`
+        <button type="button" ${n.bookingId ? `data-notif-bk="${esc(n.bookingId)}"` : ''} class="flex w-full cursor-pointer items-start gap-2.5 px-3.5 py-2.5 text-left hover:bg-background-200/70 transition-colors">
+          <i class="${icon} mt-0.5 text-base shrink-0"></i>
+          <div class="min-w-0 flex-1">
+            <p class="truncate text-xs font-semibold text-foreground-950">${esc(n.title)}</p>
+            <p class="mt-0.5 line-clamp-2 text-[11px] text-foreground-500">${esc(n.desc)}</p>
+          </div>
+        </button>`);
+    });
+
+    const subText = pending.length
+      ? `${pending.length} đơn chờ duyệt · ${waitingDeposit.length} đơn chờ cọc`
+      : (waitingDeposit.length ? `${waitingDeposit.length} đơn đang chờ khách chuyển cọc` : '');
+
+    return {
+      count: pending.length,
+      html: rows.join(''),
+      subText,
+      dedupDbCodes: pending.map((b) => b.code),
+    };
+  },
+  onDbItemClick: (item) => {
+    const b = (S.bookings || []).find((x) => x.id === item.meta?.bookingId || x.code === item.meta?.bookingCode);
+    if (b) {
+      openBookingDetail(b);
+      return true;
+    }
+    return false;
+  },
+});
+
+notifPanel?.addEventListener('click', (e) => {
+  const approveEl = e.target.closest('[data-notif-approve]');
+  if (approveEl) {
+    e.stopPropagation();
+    const b = (S.bookings || []).find((x) => x.id === approveEl.dataset.notifApprove);
+    ownerBellCtrl?.close();
+    if (b) approveBooking(b);
+    return;
   }
+  const bkEl = e.target.closest('[data-notif-bk]');
+  if (bkEl) {
+    const b = (S.bookings || []).find((x) => x.id === bkEl.dataset.notifBk);
+    ownerBellCtrl?.close();
+    if (b) openBookingDetail(b);
+  }
+});
+
+// ==================== REAL-TIME ĐỒNG BỘ ĐƠN MỚI & HỦY ĐƠN CHO CHỦ SÂN ====================
+let lastBookingHash = '';
+let isInitialLoaded = false;
+
+function computeBookingsHash(bookings = []) {
+  return bookings.map((b) => `${b.id}:${b.status}:${b.paymentStatus}:${b.approvedAt || ''}:${b.cancelledBy || ''}`).join('|');
 }
 
-document.getElementById('owner-sync-now')?.addEventListener('click', () => runRealtimeSync(true));
+async function syncOwnerRealtime() {
+  if (document.hidden) return;
+  const isModalOpen = Boolean(document.querySelector('.modal-wrapper'));
+  const isTyping = Boolean(document.activeElement && ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName));
+
+  try {
+    const prevMap = new Map((S.bookings || []).map((b) => [b.id, b]));
+    await loadData();
+    const curBookings = S.bookings || [];
+    const curHash = computeBookingsHash(curBookings);
+
+    if (isInitialLoaded) {
+      const ownerBell = document.getElementById('owner-bell-btn');
+      curBookings.forEach((b) => {
+        const prev = prevMap.get(b.id);
+        const openThisBooking = () => {
+          const latest = (S.bookings || []).find((x) => x.id === b.id) || b;
+          openBookingDetail(latest);
+        };
+        if (!prev && b.status === 'pending' && !b.approvedAt) {
+          const msg = `${b.customerName} đặt ${b.courtName} (${slotText(b)} · ${dateText(b.date)})`;
+          showBellFlyoutPush({
+            dedupFlyoutKey: `ow:new:${b.code}`,
+            type: 'booking',
+            title: `Đơn mới chờ duyệt #${b.code}`,
+            body: msg,
+            meta: { bookingCode: b.code },
+          }, { anchorEl: ownerBell, onClick: openThisBooking, durationMs: 2000 });
+          playNotifTone(587.33);
+          triggerBrowserPush(`Đơn mới chờ duyệt #${b.code}`, msg, openThisBooking, b.id);
+          addLiveNotif('new', `Đơn mới #${b.code}`, msg, b);
+        } else if (prev && prev.status !== 'cancelled' && b.status === 'cancelled' && b.cancelledBy !== 'owner') {
+          const who = b.cancelledBy === 'system' ? 'Hệ thống tự hủy (quá hạn cọc 15p)' : 'Khách hàng vừa hủy đơn';
+          const msg = `${who}: ${b.customerName} · ${b.courtName} (${slotText(b)})`;
+          showBellFlyoutPush({
+            dedupFlyoutKey: `ow:cancel:${b.code}`,
+            type: 'booking',
+            title: `${who} #${b.code}`,
+            body: msg,
+            meta: { bookingCode: b.code },
+          }, { anchorEl: ownerBell, onClick: openThisBooking, durationMs: 2000 });
+          playNotifTone(392.0);
+          triggerBrowserPush(`${who} #${b.code}`, msg, openThisBooking, b.id);
+          addLiveNotif('cancel', `${who} #${b.code}`, msg, b);
+        } else if (prev && prev.paymentStatus === 'unpaid' && ['deposit_paid', 'paid'].includes(b.paymentStatus)) {
+          const msg = `${b.customerName} đã chuyển khoản ${money(b.depositAmount || b.totalPrice)} cho #${b.code}`;
+          showBellFlyoutPush({
+            dedupFlyoutKey: `ow:paid:${b.code}`,
+            type: 'payment',
+            title: `Đã nhận thanh toán #${b.code}`,
+            body: msg,
+            meta: { bookingCode: b.code },
+          }, { anchorEl: ownerBell, onClick: openThisBooking, durationMs: 2000 });
+          playNotifTone(659.25);
+          triggerBrowserPush(`Đã nhận thanh toán #${b.code}`, msg, openThisBooking, b.id);
+          addLiveNotif('paid', `Đã nhận cọc #${b.code}`, msg, b);
+        }
+      });
+    }
+
+    if (isInitialLoaded && curHash !== lastBookingHash) {
+      fetchNotifications({ scope: 'owner', limit: 40, force: true, quiet: true });
+      if (!isModalOpen && !isTyping) render();
+    }
+
+    ownerBellCtrl?.refresh();
+    lastBookingHash = curHash;
+    isInitialLoaded = true;
+  } catch (err) { }
+}
 
 (async () => {
   main().innerHTML = loadingBlock('Đang tải dữ liệu kênh chủ sân...');
   try {
     await loadData();
+    lastBookingHash = computeBookingsHash(S.bookings || []);
+    isInitialLoaded = true;
     render();
-    // Khởi tạo mốc version ban đầu ngay sau khi load xong
-    const initCheck = await api('owner', 'sync_check', { since: '' }).catch(() => null);
-    if (initCheck?.version) {
-      lastSyncVersion = initCheck.version;
-      setLiveStatus('online', initCheck.serverTime || new Date().toTimeString().slice(0, 8));
+    const openCode = new URLSearchParams(window.location.search).get('booking');
+    if (openCode) {
+      const target = (S.bookings || []).find((b) => b.code === openCode || b.id === openCode);
+      if (target) openBookingDetail(target);
     }
+    // Tự động kiểm tra đơn mới mỗi 2.5 giây (Realtime)
+    setInterval(syncOwnerRealtime, 2500);
   } catch (e) {
     main().innerHTML = errorBlock(e.message);
   }
 })();
-
-// Đồng bộ realtime mỗi 5 giây khi tab đang mở
-setInterval(() => runRealtimeSync(false), 5000);
-
-// Đồng bộ ngay lập tức khi quay lại tab hoặc cửa sổ
-document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) runRealtimeSync(false);
-});
-window.addEventListener('focus', () => runRealtimeSync(false));

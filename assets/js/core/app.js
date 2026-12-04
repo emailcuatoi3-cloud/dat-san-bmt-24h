@@ -3,6 +3,7 @@
  */
 import { $, $$, APP, api, toast, url } from './ui.js';
 import { applyLanguage, getStoredLanguage, initDomLanguage, persistLanguage, watchDomChanges } from '../i18n/domTranslator.js';
+import { mountSiteNotificationBell } from './notificationCenter.js?v=20261203_04';
 
 // ---------------- Giao diện sáng / tối ----------------
 const THEME_KEY = 'bmt24h-theme';
@@ -248,6 +249,18 @@ document.addEventListener('keydown', (event) => {
 // Menu di động
 const mobileBtn = $('[data-mobile-toggle]');
 if (mobileBtn) {
+  const closeMobileMenuOnDesktop = () => {
+    if (window.innerWidth < 1240) return;
+    const menu = $('#mobile-menu');
+    if (menu && !menu.classList.contains('hidden')) {
+      menu.classList.add('hidden');
+      mobileBtn.setAttribute('aria-expanded', 'false');
+      const icon = mobileBtn.querySelector('i');
+      if (icon) icon.className = 'ri-menu-line text-2xl';
+      if (header && header.dataset.transparent === '1') setHeaderMode(window.scrollY > 24 ? 's' : 't');
+    }
+  };
+  window.addEventListener('resize', closeMobileMenuOnDesktop);
   mobileBtn.addEventListener('click', () => {
     const menu = $('#mobile-menu');
     const open = menu.classList.toggle('hidden') === false;
@@ -263,6 +276,15 @@ document.addEventListener('click', async (event) => {
   if (!btn) return;
   btn.disabled = true;
   btn.lastChild.textContent = 'Đang đăng xuất...';
+  try {
+    // Đóng cửa sổ chat và làm sạch phiên chat của khách vãng lai khi đăng xuất
+    localStorage.removeItem('bmt24h_chatbot_sessions_guest');
+    localStorage.removeItem('bmt24h_chatbot_active_guest');
+    localStorage.removeItem('bmt24h_chatbot_open_guest');
+    Object.keys(localStorage).forEach((k) => {
+      if (k.includes('_open')) localStorage.removeItem(k);
+    });
+  } catch (e) {}
   try {
     await api('auth', 'logout', {});
   } catch {
@@ -333,5 +355,7 @@ if (ghostBanner) {
   syncGhostH();
   window.addEventListener('resize', syncGhostH);
 }
+
+mountSiteNotificationBell();
 
 export { toast };

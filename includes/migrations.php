@@ -24,7 +24,7 @@ function system_settings_all(): array
         'deposit_rate' => (string) ((int) round(DEPOSIT_RATE * 100)),
         'hold_minutes' => (string) HOLD_MINUTES,
         'cancel_cutoff_hours' => (string) CANCEL_CUTOFF_HOURS,
-        'general_policy' => "Khách hàng hủy sân trước giờ chơi từ 4 giờ trở lên được hoàn 100% tiền cọc.\nTrong vòng 4 giờ trước giờ chơi, nút hủy sẽ khóa — vui lòng gọi hotline để chủ sân hỗ trợ.\nSau khi chủ sân duyệt đơn, khách hàng có 5 phút để chuyển khoản tiền cọc giữ chỗ.",
+        'general_policy' => "Khách hàng hủy sân trước giờ chơi từ 4 giờ trở lên được hoàn 100% tiền cọc.\nTrong vòng 4 giờ trước giờ chơi, nút hủy sẽ khóa — vui lòng gọi hotline để chủ sân hỗ trợ.\nSau khi chủ sân duyệt đơn, khách hàng có 15 phút để chuyển khoản tiền cọc giữ chỗ.",
         'ai_enabled' => '1',
         'ai_bot_name' => 'Trợ lý AI BMT 24H',
         'ai_greeting' => 'Chào bạn, mình là trợ lý AI của Đặt Sân BMT 24H. Bạn cần hỏi về giá sân, khung giờ trống, lịch cố định hay ưu đãi hôm nay?',
@@ -53,13 +53,7 @@ function system_settings_save(array $pairs): void
     }
 }
 
-function push_notification(int $userId, string $title, string $body = '', string $type = 'system', string $link = ''): void
-{
-    if ($userId <= 0) return;
-    ensure_sitemap_schema();
-    q('INSERT INTO notifications (id, user_id, title, body, type, link) VALUES (?,?,?,?,?,?)',
-        [uid('nt-'), $userId, mb_substr($title, 0, 200), mb_substr($body, 0, 500), in_array($type, ['booking', 'payment', 'promo', 'system'], true) ? $type : 'system', mb_substr($link, 0, 255)]);
-}
+// push_notification() được cung cấp bởi includes/notifications.php (nạp qua includes/bootstrap.php).
 
 function ensure_sitemap_schema(): void
 {
@@ -68,6 +62,53 @@ function ensure_sitemap_schema(): void
     $done = true;
 
     $pdo = db();
+
+    // Nâng cấp bảng notifications (role_scope, dedup_key, meta, type mở rộng) & users.notify_prefs
+    $hasNotifDedup = false;
+    $hasUserNotifyPrefs = false;
+    try {
+        $hasNotifDedup = (bool) $pdo->query("SHOW COLUMNS FROM notifications LIKE 'dedup_key'")->fetchColumn();
+        if (!$hasNotifDedup) {
+            $pdo->exec("ALTER TABLE notifications
+                MODIFY COLUMN `type` VARCHAR(30) NOT NULL DEFAULT 'system',
+                ADD COLUMN `role_scope` VARCHAR(20) NOT NULL DEFAULT 'all' AFTER `type`,
+                ADD COLUMN `dedup_key` VARCHAR(120) NULL DEFAULT NULL AFTER `is_read`,
+                ADD COLUMN `meta` TEXT NULL AFTER `dedup_key`,
+                ADD INDEX `idx_nt_dedup` (`user_id`, `dedup_key`)");
+            $pdo->exec("UPDATE notifications SET role_scope = CASE
+                WHEN link LIKE '/chu-san%' THEN 'owner'
+                WHEN link LIKE '/quan-tri%' THEN 'admin'
+                ELSE 'customer'
+            END WHERE role_scope = 'all'");
+            $hasNotifDedup = true;
+        }
+        $hasUserNotifyPrefs = (bool) $pdo->query("SHOW COLUMNS FROM users LIKE 'notify_prefs'")->fetchColumn();
+        if (!$hasUserNotifyPrefs) {
+            $pdo->exec("ALTER TABLE users ADD COLUMN `notify_prefs` TEXT NULL AFTER `avatar`");
+            $hasUserNotifyPrefs = true;
+        }
+    } catch (Throwable $e) {}
+
+    // Nâng cấp mặc định thời gian giữ chỗ chờ thanh toán từ 5 phút -> 15 phút (chạy 1 lần)
+    try {
+        $migrated15m = $pdo->query("SELECT svalue FROM system_settings WHERE skey = 'migrated_hold_15m'")->fetchColumn();
+        if (!$migrated15m) {
+            try { $pdo->exec("ALTER TABLE owner_settings MODIFY COLUMN hold_minutes INT NOT NULL DEFAULT 15"); } catch (Throwable $e) {}
+            try { $pdo->exec("UPDATE owner_settings SET hold_minutes = 15 WHERE hold_minutes = 5"); } catch (Throwable $e) {}
+            try { $pdo->exec("UPDATE system_settings SET svalue = '15' WHERE skey = 'hold_minutes' AND svalue = '5'"); } catch (Throwable $e) {}
+            try { $pdo->exec("UPDATE system_settings SET svalue = REPLACE(svalue, '5 phút', '15 phút') WHERE skey = 'general_policy'"); } catch (Throwable $e) {}
+            $pdo->exec("INSERT INTO system_settings (skey, svalue) VALUES ('migrated_hold_15m', '1') ON DUPLICATE KEY UPDATE svalue = '1'");
+        }
+    } catch (Throwable $e) {}
+
+    // Bổ sung cột court_id cho owner_staff (phân quyền nhân viên theo đúng sân cơ sở)
+    try {
+        $hasStaffCourt = $pdo->query("SHOW COLUMNS FROM owner_staff LIKE 'court_id'")->fetchColumn();
+        if (!$hasStaffCourt) {
+            $pdo->exec("ALTER TABLE owner_staff ADD COLUMN court_id VARCHAR(40) NULL DEFAULT NULL AFTER owner_id");
+            $pdo->exec("ALTER TABLE owner_staff ADD KEY idx_staff_court (court_id)");
+        }
+    } catch (Throwable $e) {}
 
     // Bổ sung password_hash cho owner_staff (tài khoản nhân viên cơ sở)
     try {
@@ -80,10 +121,79 @@ function ensure_sitemap_schema(): void
         }
     } catch (Throwable $e) {}
 
-    // Kiểm tra nhanh nếu cột sport trong owner_services đã tồn tại thì bỏ qua DDL nặng
+    // Bổ sung cột images cho owner_requests (lưu danh sách ảnh bao quát sân tải lên)
+    try {
+        $hasReqImages = $pdo->query("SHOW COLUMNS FROM owner_requests LIKE 'images'")->fetchColumn();
+        if (!$hasReqImages) {
+            $pdo->exec("ALTER TABLE owner_requests ADD COLUMN images TEXT NULL AFTER note");
+        }
+    } catch (Throwable $e) {}
+
+    // Bổ sung cột đăng nhập mạng xã hội (Google / Facebook OAuth) cho users
+    try {
+        $hasOauthProvider = $pdo->query("SHOW COLUMNS FROM users LIKE 'oauth_provider'")->fetchColumn();
+        if (!$hasOauthProvider) {
+            $pdo->exec("ALTER TABLE users ADD COLUMN oauth_provider VARCHAR(20) NULL DEFAULT NULL AFTER status, ADD COLUMN oauth_id VARCHAR(120) NULL DEFAULT NULL AFTER oauth_provider, ADD COLUMN avatar VARCHAR(500) NOT NULL DEFAULT '' AFTER oauth_id, ADD INDEX idx_users_oauth (oauth_provider, oauth_id)");
+        }
+    } catch (Throwable $e) {}
+
+    // Bổ sung bảng lưu lịch sử hội thoại chatbot
+    try {
+        $pdo->exec("CREATE TABLE IF NOT EXISTS `chatbot_history` (
+            `id` VARCHAR(50) PRIMARY KEY,
+            `user_id` INT NULL,
+            `session_id` VARCHAR(100) NOT NULL,
+            `user_message` TEXT NOT NULL,
+            `bot_reply` TEXT NOT NULL,
+            `provider` VARCHAR(50) DEFAULT 'gemini',
+            `is_fallback` TINYINT(1) DEFAULT 0,
+            `created_at` DATETIME DEFAULT CURRENT_TIMESTAMP,
+            INDEX `idx_user` (`user_id`),
+            INDEX `idx_session` (`session_id`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
+    } catch (Throwable $e) {}
+
+    // Bổ sung countdown_hours cho promotions (thời gian đếm ngược sau khi khách lưu mã)
+    try {
+        $hasCountdown = $pdo->query("SHOW COLUMNS FROM promotions LIKE 'countdown_hours'")->fetchColumn();
+        if (!$hasCountdown) {
+            $pdo->exec("ALTER TABLE promotions ADD COLUMN countdown_hours INT NOT NULL DEFAULT 24 AFTER usage_limit");
+        }
+    } catch (Throwable $e) {}
+
+    // Cập nhật expires_at trong user_vouchers sang DATETIME để hỗ trợ đếm ngược chính xác đến từng giây
+    try {
+        $pdo->exec("ALTER TABLE user_vouchers MODIFY COLUMN expires_at DATETIME NULL");
+    } catch (Throwable $e) {}
+
+    // Thuộc tính chung cho Chủ sân & Admin trên owner_services
+    try {
+        $hasSharedCol = $pdo->query("SHOW COLUMNS FROM owner_services LIKE 'is_shared'")->fetchColumn();
+        if (!$hasSharedCol) {
+            $pdo->exec("ALTER TABLE owner_services ADD COLUMN is_shared TINYINT(1) NOT NULL DEFAULT 0 AFTER active");
+            $pdo->exec("UPDATE owner_services SET is_shared = 1 WHERE id IN ('sv-water', 'sv-revive', 'sv-sting', 'sv-bib', 'sv-racket', 'sv-shuttle')");
+        }
+    } catch (Throwable $e) {}
+
+    // Bổ sung cancelled_by và action_log cho bookings (theo dõi ai hủy & nhật ký đơn)
+    $hasActionLog = false;
+    try {
+        $hasCancelledBy = $pdo->query("SHOW COLUMNS FROM bookings LIKE 'cancelled_by'")->fetchColumn();
+        if (!$hasCancelledBy) {
+            $pdo->exec("ALTER TABLE bookings ADD COLUMN cancelled_by VARCHAR(60) NULL AFTER cancel_reason");
+        }
+        $hasActionLog = (bool) $pdo->query("SHOW COLUMNS FROM bookings LIKE 'action_log'")->fetchColumn();
+        if (!$hasActionLog) {
+            $pdo->exec("ALTER TABLE bookings ADD COLUMN action_log TEXT NULL AFTER note");
+            $hasActionLog = true;
+        }
+    } catch (Throwable $e) {}
+
+    // Kiểm tra nhanh nếu các cột mở rộng mới nhất đã tồn tại thì bỏ qua DDL nặng
     try {
         $hasSport = $pdo->query("SHOW COLUMNS FROM owner_services LIKE 'sport'")->fetchColumn();
-        if ($hasSport) return;
+        $hasShared = $pdo->query("SHOW COLUMNS FROM owner_services LIKE 'is_shared'")->fetchColumn();
+        if ($hasSport && $hasShared && $hasActionLog && $hasNotifDedup && $hasUserNotifyPrefs) return;
     } catch (Throwable $e) {
         return;
     }
@@ -165,6 +275,7 @@ function ensure_sitemap_schema(): void
         "CREATE TABLE IF NOT EXISTS owner_staff (
             id VARCHAR(40) PRIMARY KEY,
             owner_id INT NOT NULL,
+            court_id VARCHAR(40) NULL DEFAULT NULL,
             full_name VARCHAR(120) NOT NULL,
             phone VARCHAR(30) NOT NULL DEFAULT '',
             email VARCHAR(190) NOT NULL DEFAULT '',
@@ -173,14 +284,15 @@ function ensure_sitemap_schema(): void
             permissions TEXT NULL COMMENT 'JSON',
             status ENUM('active','inactive') NOT NULL DEFAULT 'active',
             created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            KEY idx_staff_owner (owner_id)
+            KEY idx_staff_owner (owner_id),
+            KEY idx_staff_court (court_id)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
 
         "CREATE TABLE IF NOT EXISTS owner_settings (
             owner_id INT PRIMARY KEY,
             deposit_rate INT NOT NULL DEFAULT 30,
             cancel_cutoff_hours INT NOT NULL DEFAULT 4,
-            hold_minutes INT NOT NULL DEFAULT 5,
+            hold_minutes INT NOT NULL DEFAULT 15,
             auto_approve TINYINT(1) NOT NULL DEFAULT 0,
             policy_note TEXT NULL,
             notify_new_booking TINYINT(1) NOT NULL DEFAULT 1,
@@ -270,6 +382,22 @@ function ensure_sitemap_schema(): void
         // Xóa dịch vụ không hợp lý (mì tôm)
         $pdo->exec("DELETE FROM owner_services WHERE id = 'sv-noodle'");
     } catch (Throwable $e) {}
+    try {
+        $hasSharedCol = $pdo->query("SHOW COLUMNS FROM owner_services LIKE 'is_shared'")->fetchColumn();
+        if (!$hasSharedCol) {
+            $pdo->exec("ALTER TABLE owner_services ADD COLUMN is_shared TINYINT(1) NOT NULL DEFAULT 0 AFTER active");
+            $pdo->exec("UPDATE owner_services SET is_shared = 1 WHERE id IN ('sv-water', 'sv-revive', 'sv-sting', 'sv-bib', 'sv-racket', 'sv-shuttle')");
+        }
+    } catch (Throwable $e) {}
+
+    // Bổ sung cột court_id cho owner_staff (phân quyền nhân viên theo đúng sân cơ sở)
+    try {
+        $hasStaffCourt = $pdo->query("SHOW COLUMNS FROM owner_staff LIKE 'court_id'")->fetchColumn();
+        if (!$hasStaffCourt) {
+            $pdo->exec("ALTER TABLE owner_staff ADD COLUMN court_id VARCHAR(40) NULL DEFAULT NULL AFTER owner_id");
+            $pdo->exec("ALTER TABLE owner_staff ADD KEY idx_staff_court (court_id)");
+        }
+    } catch (Throwable $e) {}
 
     // Bổ sung password_hash cho owner_staff (tài khoản nhân viên cơ sở)
     try {
@@ -332,13 +460,13 @@ function seed_sitemap_defaults(): void
     // 5. Cài đặt & Nhân viên chủ sân mẫu (owner_id = 2)
     if ((int) q_val('SELECT COUNT(*) FROM owner_settings') === 0) {
         q("INSERT IGNORE INTO owner_settings (owner_id, deposit_rate, cancel_cutoff_hours, hold_minutes, auto_approve, policy_note, bank_name, bank_account, bank_holder) VALUES
-            (2, 30, 4, 5, 0, 'Khách đến trước 10 phút để nhận sân. Hủy trước 4 giờ hoàn 100% cọc.', 'Vietcombank', '0231000688999', 'TRAN QUOC HUNG')");
+            (2, 30, 4, 15, 0, 'Khách đến trước 10 phút để nhận sân. Hủy trước 4 giờ hoàn 100% cọc.', 'Vietcombank', '0231000688999', 'TRAN QUOC HUNG')");
     }
     if ((int) q_val('SELECT COUNT(*) FROM owner_staff') === 0) {
         $stPwd = password_hash('123456', PASSWORD_DEFAULT);
-        q("INSERT INTO owner_staff (id, owner_id, full_name, phone, email, password_hash, role_name, permissions, status) VALUES
-            ('st-01', 2, 'Nguyễn Văn Tài', '0935 111 222', 'tai.nv@hungsport.vn', ?, 'Quản lý ca tối', '[\"bookings\",\"services\",\"payments\"]', 'active'),
-            ('st-02', 2, 'Lê Thị Ngọc', '0935 333 444', 'ngoc.lt@hungsport.vn', ?, 'Lễ tân & thu ngân', '[\"bookings\",\"services\"]', 'active')", [$stPwd, $stPwd]);
+        q("INSERT INTO owner_staff (id, owner_id, court_id, full_name, phone, email, password_hash, role_name, permissions, status) VALUES
+            ('st-01', 2, 'c01', 'Nguyễn Văn Tài', '0935 111 222', 'tai.nv@hungsport.vn', ?, 'Quản lý', '[\"overview\",\"bookings\",\"courts\",\"services\",\"payments\",\"promotions\",\"customers\"]', 'active'),
+            ('st-02', 2, 'c01', 'Lê Thị Ngọc', '0935 333 444', 'ngoc.lt@hungsport.vn', ?, 'Lễ tân & thu ngân', '[\"bookings\",\"services\"]', 'active')", [$stPwd, $stPwd]);
     }
 
     // 6. Nhật ký nhập kho mẫu

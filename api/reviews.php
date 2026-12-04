@@ -4,12 +4,13 @@
  */
 require_once __DIR__ . '/../includes/bootstrap.php';
 
-/** Cập nhật điểm trung bình + số lượt đánh giá của sân sau khi có đánh giá mới. */ 
+/** Cập nhật điểm trung bình + số lượt đánh giá của sân sau khi có đánh giá mới. */
 function refresh_court_rating(string $courtId): void
 { 
     $row = q_one("SELECT COUNT(*) n, AVG(rating) avg FROM reviews WHERE court_id = ? AND moderation_status <> 'hidden'", [$courtId]);
     if ($row && (int) $row['n'] > 0) {
-        q('UPDATE courts SET rating = ?, review_count = ? WHERE id = ?', [round((float) $row['avg'], 1), (int) $row['n'], $courtId]);
+        // Giữ số lượt đánh giá gốc (dữ liệu cũ) cộng thêm số lượt mới trên hệ thống
+        q('UPDATE courts SET rating = ? WHERE id = ?', [round((float) $row['avg'], 1), $courtId]);
     }
 }
 
@@ -45,13 +46,40 @@ run_api([
             q('INSERT INTO reviews (id, booking_id, booking_code, court_id, customer_name, booking_label, rating, comment, tags) VALUES (?,?,?,?,?,?,?,?,?)',
                 [$id, $b['id'], $b['code'], $b['court_id'], $b['customer_name'] ?: 'Khách chơi', $label, $rating, $comment, j($tags)]);
             refresh_court_rating($b['court_id']);
+            $courtRow = q_one('SELECT id, owner_id, name, slug FROM courts WHERE id = ?', [$b['court_id']]);
+            $reviewerName = $b['customer_name'] ?: 'Khách chơi';
         } else {
             $court = find_court($slug);
             if (!$court) fail('Chưa tìm thấy sân này để gửi đánh giá. Bạn tải lại trang rồi thử lại nhé.');
             q('INSERT INTO reviews (id, booking_id, booking_code, court_id, customer_name, booking_label, rating, comment, tags) VALUES (?,?,?,?,?,?,?,?,?)',
                 [$id, null, 'GUEST', $court['id'], $name ?: 'Khách ghé sân', 'Khách ghé sân', $rating, $comment, j($tags)]);
             refresh_court_rating($court['id']);
+            $courtRow = ['id' => $court['id'], 'owner_id' => $court['ownerId'], 'name' => $court['name'], 'slug' => $court['slug']];
+            $reviewerName = $name ?: 'Khách ghé sân';
         }
+
+        if (!empty($courtRow['owner_id'])) {
+            push_notification(
+                (int) $courtRow['owner_id'],
+                "Đánh giá mới {$rating}★ tại {$courtRow['name']}",
+                "{$reviewerName}: \"" . mb_substr($comment, 0, 120) . '"',
+                'review',
+                '/chu-san?tab=customers&sub=reviews',
+                'ow_rev:' . $id,
+                'owner',
+                ['ownerPref' => 'review', 'reviewId' => $id, 'courtId' => $courtRow['id'], 'rating' => $rating]
+            );
+        }
+        notify_admins(
+            "Đánh giá mới {$rating}★ cần kiểm duyệt",
+            "{$reviewerName} vừa đánh giá {$courtRow['name']}: \"" . mb_substr($comment, 0, 120) . '"',
+            'review',
+            '/quan-tri?tab=moderation',
+            'adm_rev:' . $id,
+            ['reviewId' => $id, 'courtId' => $courtRow['id'], 'rating' => $rating],
+            'moderation'
+        );
+
         return map_review(q_one(REVIEW_SELECT . ' WHERE r.id = ?', [$id]));
     },
 

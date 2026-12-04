@@ -1,16 +1,15 @@
 /**
  * Kênh chủ sân — nhóm KINH DOANH: báo cáo, khách hàng, dịch vụ bán kèm, khuyến mãi, tiền cọc.
  */
-import { api, esc, toast, confirmBox, setBusy, formData, on, statusBadge, emptyState, loadingBlock, errorBlock, formatDateTime, downloadCsv } from '../core/ui.js';
+import { api, esc, toast, confirmBox, setBusy, formData, on, statusBadge, emptyState, loadingBlock, errorBlock, formatDateTime, downloadCsv } from '../core/ui.js?v=20261123_04';
+import { mountStatsDashboard } from '../core/statsDashboard.js?v=20261130_04';
 import { describeDiscount, describeConditions, promotionState, WEEKDAY_SHORT } from '../lib/promotions.js';
 import { hoursForDate, toMinutes } from '../lib/openingHours.js';
 import {
-  S, TODAY, main, actions, loadData, BTN, BTN_OUT, BTN_SM, BTN_SM_PRI, BTN_SM_DANGER, INPUT, LABEL, CARD,
+  S, TODAY, main, actions, BTN, BTN_OUT, BTN_SM, BTN_SM_PRI, BTN_SM_DANGER, INPUT, LABEL, CARD,
   chip, statCard, sectionTitle, modal, slotText, dateText, money, isActive, addDays, phoneKey, sourceBadge,
-} from './owner-shared.js?v=20261204_01';
-import { openBookingDetail } from './owner-ops.js?v=20261204_01';
-
-const rerender = () => window.__ownerRender && window.__ownerRender();
+} from './owner-shared.js?v=20261203_04';
+import { openBookingDetail } from './owner-ops.js?v=20261203_04';
 
 const table = (head, rows, min = 640) =>
   `<div class="overflow-x-auto"><table class="w-full text-sm" style="min-width:${min}px"><thead class="bg-background-100 text-left text-xs font-semibold uppercase tracking-wide text-foreground-500"><tr>${head.map((h) => `<th class="px-4 py-3 ${h.startsWith('>') ? 'text-right' : ''}">${h.replace(/^>/, '')}</th>`).join('')}</tr></thead><tbody class="divide-y divide-background-200">${rows}</tbody></table></div>`;
@@ -19,75 +18,14 @@ const table = (head, rows, min = 640) =>
 // BÁO CÁO DOANH THU
 // =====================================================================
 
-const rp = { days: 30 };
-
 export function renderReports() {
-  const to = TODAY;
-  const from = addDays(TODAY, -(rp.days - 1));
-  const prevFrom = addDays(from, -rp.days);
-  const prevTo = addDays(from, -1);
-  const done = (b) => isActive(b) && b.status !== 'pending';
-  const inRange = S.bookings.filter((b) => done(b) && b.date >= from && b.date <= to);
-  const prev = S.bookings.filter((b) => done(b) && b.date >= prevFrom && b.date <= prevTo);
-  const revenue = inRange.reduce((s, b) => s + b.totalPrice, 0);
-  const prevRev = prev.reduce((s, b) => s + b.totalPrice, 0);
-  const hours = inRange.reduce((s, b) => s + b.slots.length, 0);
-  const openHours = S.courts.reduce((s, c) => {
-    let t = 0;
-    for (let d = from; d <= to; d = addDays(d, 1)) { const h = hoursForDate(c, d); if (!h.closed) t += (toMinutes(h.close) - toMinutes(h.open)) / 60; }
-    return s + t;
-  }, 0);
-  const fill = openHours ? Math.round((hours / openHours) * 100) : 0;
-  const cancelled = S.bookings.filter((b) => b.status === 'cancelled' && b.date >= from && b.date <= to).length;
-  const growth = prevRev ? Math.round(((revenue - prevRev) / prevRev) * 100) : null;
-
-  // Gom theo ngày (≤31 ngày) hoặc theo tuần (90 ngày)
-  const step = rp.days > 31 ? 7 : 1;
-  const buckets = [];
-  for (let d = from; d <= to; d = addDays(d, step)) {
-    const end = step === 1 ? d : (addDays(d, step - 1) > to ? to : addDays(d, step - 1));
-    const v = inRange.filter((b) => b.date >= d && b.date <= end).reduce((s, b) => s + b.totalPrice, 0);
-    buckets.push({ label: step === 1 ? `${d.slice(8)}/${d.slice(5, 7)}` : `${d.slice(8)}/${d.slice(5, 7)}`, v, d, end });
-  }
-  const max = Math.max(1, ...buckets.map((b) => b.v));
-  const perCourt = S.courts.map((c) => {
-    const list = inRange.filter((b) => b.courtId === c.id);
-    let open = 0;
-    for (let d = from; d <= to; d = addDays(d, 1)) { const h = hoursForDate(c, d); if (!h.closed) open += (toMinutes(h.close) - toMinutes(h.open)) / 60; }
-    const hrs = list.reduce((s, b) => s + b.slots.length, 0);
-    return { c, n: list.length, hrs, rev: list.reduce((s, b) => s + b.totalPrice, 0), fill: open ? Math.round((hrs / open) * 100) : 0 };
-  }).sort((a, b) => b.rev - a.rev);
-  const bySport = ['football', 'badminton'].map((sp) => ({ sp, rev: inRange.filter((b) => b.sport === sp).reduce((s, b) => s + b.totalPrice, 0) }));
-  const online = inRange.filter((b) => b.source === 'online').length;
-
-  actions().innerHTML = `<div class="flex rounded-md border border-background-300 bg-white p-0.5">${[7, 30, 90].map((d) => `<button type="button" data-days="${d}" class="rounded px-3 py-1.5 text-xs font-semibold ${rp.days === d ? 'bg-primary-500 text-white' : 'text-foreground-700'}">${d} ngày</button>`).join('')}</div><button type="button" id="rp-csv" class="${BTN_OUT}"><i class="ri-file-excel-2-line"></i>Xuất Excel</button>`;
-  on(actions(), 'click', '[data-days]', (e, el) => { rp.days = Number(el.dataset.days); rerender(); });
-  actions().querySelector('#rp-csv').onclick = () =>
-    downloadCsv([
-      ['Báo cáo doanh thu', `${dateText(from)} - ${dateText(to)}`],
-      [],
-      ['Sân', 'Số đơn', 'Số giờ', 'Tỷ lệ lấp đầy (%)', 'Doanh thu (VND)'],
-      ...perCourt.map((p) => [p.c.name, p.n, p.hrs, p.fill, p.rev]),
-      ['Tổng', inRange.length, hours, fill, revenue],
-      [],
-      ['Ngày', 'Mã đơn', 'Sân', 'Khách', 'Khung giờ', 'Nguồn', 'Doanh thu (VND)'],
-      ...inRange.sort((a, b) => a.date.localeCompare(b.date)).map((b) => [b.date, b.code, b.courtName, b.customerName, slotText(b), b.source === 'online' ? 'Online' : 'Tại quầy', b.totalPrice]),
-    ], `bao-cao-doanh-thu-${from}-${to}.csv`);
-
-  main().innerHTML = `
-  <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
-    ${statCard('ri-money-dollar-circle-line', `Doanh thu ${rp.days} ngày`, money(revenue), growth === null ? 'Chưa có kỳ trước để so sánh' : `${growth >= 0 ? '▲' : '▼'} ${Math.abs(growth)}% so với kỳ trước`)}
-    ${statCard('ri-calendar-check-line', 'Số đơn', inRange.length, `${online} online · ${inRange.length - online} tại quầy · ${cancelled} hủy`, 'secondary')}
-    ${statCard('ri-time-line', 'Tỷ lệ lấp đầy', `${fill}%`, `${hours} / ${Math.round(openHours)} giờ mở cửa`, 'accent')}
-    ${statCard('ri-scales-3-line', 'Trung bình / đơn', money(inRange.length ? Math.round(revenue / inRange.length) : 0), '', 'neutral')}
-  </div>
-  <section class="${CARD} mt-5">${sectionTitle(`Doanh thu theo ${step === 1 ? 'ngày' : 'tuần'}`, `<span class="text-xs text-foreground-500">${dateText(from)} – ${dateText(to)}</span>`)}
-    <div class="p-4"><div class="flex h-56 items-end gap-1">${buckets.map((b) => `<div class="group relative flex h-full flex-1 flex-col justify-end" title="${b.label}: ${money(b.v)}"><div class="w-full rounded-t ${b.d <= TODAY && b.end >= TODAY ? 'bg-accent-500' : 'bg-primary-500'} opacity-90 transition-opacity group-hover:opacity-100" style="height:${Math.max(b.v ? 3 : 0, (b.v / max) * 100)}%"></div></div>`).join('')}</div>
-    <div class="mt-2 flex gap-1 text-[10px] text-foreground-500">${buckets.map((b, i) => `<span class="flex-1 text-center">${buckets.length <= 14 || i % Math.ceil(buckets.length / 10) === 0 ? b.label : ''}</span>`).join('')}</div></div></section>
-  <div class="mt-5 grid grid-cols-1 gap-5 lg:grid-cols-[1.6fr_1fr]">
-    <section class="${CARD} overflow-hidden">${sectionTitle('Hiệu quả từng sân')}${table(['Sân', '>Đơn', '>Giờ', 'Lấp đầy', '>Doanh thu'], perCourt.map((p) => `<tr><td class="px-4 py-3 font-medium">${esc(p.c.name)}</td><td class="px-4 py-3 text-right">${p.n}</td><td class="px-4 py-3 text-right">${p.hrs}</td><td class="px-4 py-3"><div class="flex items-center gap-2"><div class="h-1.5 w-20 rounded-full bg-background-200"><div class="h-1.5 rounded-full bg-primary-500" style="width:${Math.min(100, p.fill)}%"></div></div><span class="text-xs">${p.fill}%</span></div></td><td class="px-4 py-3 text-right font-semibold">${money(p.rev)}</td></tr>`).join(''), 560)}</section>
-    <section class="${CARD}">${sectionTitle('Theo môn thể thao')}<div class="space-y-4 p-4">${bySport.map((x) => { const pct = revenue ? Math.round((x.rev / revenue) * 100) : 0; return `<div><div class="flex justify-between text-sm"><span class="font-medium">${x.sp === 'football' ? '⚽ Bóng đá' : '🏸 Cầu lông'}</span><span class="font-semibold">${money(x.rev)}</span></div><div class="mt-1.5 h-2.5 rounded-full bg-background-200"><div class="h-2.5 rounded-full ${x.sp === 'football' ? 'bg-primary-500' : 'bg-secondary-500'}" style="width:${pct}%"></div></div><p class="mt-1 text-xs text-foreground-500">${pct}% doanh thu</p></div>`; }).join('')}</div></section>
-  </div>`;
+  mountStatsDashboard({
+    hostEl: main(),
+    actionsEl: actions(),
+    apiSource: 'owner',
+    mode: 'owner',
+    bookingsUrl: '?tab=bookings',
+  });
 }
 
 // =====================================================================
@@ -137,15 +75,15 @@ export function renderCustomers() {
   <div class="mt-5 mb-3 flex flex-wrap gap-2">${filters.map(([k, l, f]) => `<button type="button" data-cf="${k}" class="${chip(cf.filter === k)}">${l}<span class="opacity-75">${all.filter(f).length}</span></button>`).join('')}</div>
   <div class="mb-4 grid grid-cols-1 gap-2 sm:grid-cols-[1fr_220px]"><input id="cu-q" value="${esc(cf.q)}" class="${INPUT}" placeholder="Tìm tên hoặc số điện thoại..."><select id="cu-sort" class="${INPUT}">${[['spend', 'Chi tiêu nhiều nhất'], ['visits', 'Chơi nhiều nhất'], ['recent', 'Mới chơi gần đây'], ['name', 'Tên A → Z']].map(([v, l]) => `<option value="${v}" ${cf.sort === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
   <div class="${CARD} overflow-hidden">${list.length ? table(['Khách hàng', '>Lượt chơi', '>Chi tiêu', '>Hủy', 'Gần nhất', '>Liên hệ'], list.map((c) => `<tr data-cu="${esc(c.key)}" class="cursor-pointer hover:bg-background-50">
-    <td class="px-4 py-3"><div class="flex items-center gap-3"><span class="flex h-9 w-9 items-center justify-center rounded-full bg-primary-50 text-xs font-bold text-primary-700">${esc((c.name || 'Khách').trim().split(/\s+/).slice(-1)[0].slice(0, 2).toUpperCase())}</span><div><p class="font-semibold">${esc(c.name)} ${c.visits >= 3 ? '<i class="ri-vip-crown-fill text-accent-500"></i>' : ''}</p><p class="text-xs text-foreground-500">${esc(c.phone || '—')}</p></div></div></td>
+    <td class="px-4 py-3"><div class="flex items-center gap-3"><span class="flex h-9 w-9 items-center justify-center rounded-full bg-primary-50 text-xs font-bold text-primary-700">${esc(c.name.split(' ').slice(-1)[0].slice(0, 2).toUpperCase())}</span><div><p class="font-semibold">${esc(c.name)} ${c.visits >= 3 ? '<i class="ri-vip-crown-fill text-accent-500"></i>' : ''}</p><p class="text-xs text-foreground-500">${esc(c.phone || '—')}</p></div></div></td>
     <td class="px-4 py-3 text-right font-semibold">${c.visits}</td><td class="px-4 py-3 text-right font-semibold text-primary-700">${money(c.spend)}</td><td class="px-4 py-3 text-right ${c.cancelled ? 'text-accent-700' : ''}">${c.cancelled}</td><td class="px-4 py-3">${dateText(c.last)}</td>
     <td class="px-4 py-3"><div class="flex justify-end gap-1.5">${c.phone ? `<a href="tel:${esc(phoneKey(c.phone))}" data-stop class="${BTN_SM}"><i class="ri-phone-line"></i>Gọi</a><a href="https://zalo.me/${esc(phoneKey(c.phone))}" target="_blank" data-stop class="${BTN_SM}">Zalo</a>` : ''}</div></td></tr>`).join(''), 760)
       : `<div class="p-4">${emptyState('ri-group-line', 'Không có khách phù hợp')}</div>`}</div>`;
 
   const root = main();
-  on(root, 'click', '[data-cf]', (e, el) => { cf.filter = el.dataset.cf; rerender(); });
-  root.querySelector('#cu-q').addEventListener('change', (e) => { cf.q = e.target.value; rerender(); });
-  root.querySelector('#cu-sort').addEventListener('change', (e) => { cf.sort = e.target.value; rerender(); });
+  on(root, 'click', '[data-cf]', (e, el) => { cf.filter = el.dataset.cf; renderCustomers(); });
+  root.querySelector('#cu-q').addEventListener('change', (e) => { cf.q = e.target.value; renderCustomers(); });
+  root.querySelector('#cu-sort').addEventListener('change', (e) => { cf.sort = e.target.value; renderCustomers(); });
   on(root, 'click', '[data-cu]', (e, el) => {
     if (e.target.closest('[data-stop]')) return;
     const c = all.find((x) => x.key === el.dataset.cu);
@@ -227,6 +165,12 @@ function serviceForm(item = null) {
         </div>
       </div>
 
+      <div class="col-span-2">
+        <label class="flex items-center gap-2 text-xs font-medium text-foreground-700 cursor-pointer">
+          <input type="checkbox" name="isShared" ${s.isShared ? 'checked' : ''} class="accent-primary-500">
+          Dùng chung thuộc tính này cho toàn bộ sân &amp; quản trị hệ thống
+        </label>
+      </div>
       <div id="sv-single-price"><label class="${LABEL}">Giá bán / thuê chuẩn (đ)</label><input type="number" name="price" min="0" step="1000" value="${s.price}" class="${INPUT}"></div>
       <div id="sv-single-stock"><label class="${LABEL}">Tồn kho ban đầu</label><input type="number" name="stock" min="0" value="${s.stock}" class="${INPUT}"></div>
       <label class="col-span-2 flex items-center gap-2 text-sm"><input type="checkbox" name="active" ${s.active ? 'checked' : ''} class="accent-primary-500">Đang bán</label>
@@ -313,7 +257,8 @@ function serviceForm(item = null) {
       toast('Vui lòng thêm ít nhất một biến thể hoặc tắt đa thuộc tính.', 'error');
       return;
     }
-    setBusy(e.currentTarget, true, 'Đang lưu...');
+    const btn = e.currentTarget;
+    setBusy(btn, true, 'Đang lưu...');
     try {
       await api('owner', 'service_save', {
         ...f,
@@ -323,13 +268,13 @@ function serviceForm(item = null) {
         hasVariants: hasVars,
         variants: hasVars ? variants : [],
         active: form.active.checked,
+        isShared: form.isShared ? form.isShared.checked : !!item?.isShared,
       });
       sv.list = null;
-      await loadData();
       m.close();
       toast('Đã lưu dịch vụ và các biến thể thành công.');
-      rerender();
-    } catch (err) { setBusy(e.currentTarget, false); toast(err.message, 'error'); }
+      renderServices();
+    } catch (err) { setBusy(btn, false); toast(err.message, 'error'); }
   });
 }
 
@@ -357,8 +302,9 @@ export async function renderServices() {
     return `
       <tr class="${s.active ? '' : 'opacity-60'}">
         <td class="px-4 py-3">
-          <div class="flex items-center gap-2">
+          <div class="flex flex-wrap items-center gap-1.5">
             <span class="font-semibold text-foreground-950">${esc(s.name)}</span>
+            ${s.isShared ? `<span class="inline-flex items-center gap-1 rounded bg-background-100 text-foreground-700 px-1.5 py-0.5 text-[10px] font-semibold border border-background-200">Dùng chung</span>` : ''}
             ${hasVars ? `<span class="inline-flex items-center gap-1 rounded bg-primary-100 text-primary-800 px-2 py-0.5 text-[10px] font-bold"><i class="ri-git-merge-line"></i>${s.variants.length} phân loại</span>` : ''}
           </div>
           <p class="text-xs font-normal text-foreground-500">/${esc(s.unit)}</p>
@@ -417,8 +363,8 @@ export async function renderServices() {
 
   const root = main();
   const find = (id) => sv.list.find((x) => x.id === id);
-  const save = async (s) => { try { await api('owner', 'service_save', s); await loadData(); rerender(); } catch (e) { toast(e.message, 'error'); sv.list = null; rerender(); } };
-  on(root, 'click', '[data-cat]', (e, el) => { sv.cat = el.dataset.cat; rerender(); });
+  const save = async (s) => { try { await api('owner', 'service_save', s); renderServices(); } catch (e) { toast(e.message, 'error'); sv.list = null; renderServices(); } };
+  on(root, 'click', '[data-cat]', (e, el) => { sv.cat = el.dataset.cat; renderServices(); });
   on(root, 'click', '[data-edit]', (e, el) => serviceForm(find(el.dataset.edit)));
   on(root, 'click', '[data-drawer]', (e, el) => {
     const subRow = root.querySelector(`#vars-sub-${el.dataset.drawer}`);
@@ -429,13 +375,10 @@ export async function renderServices() {
   on(root, 'click', '[data-del]', async (e, el) => {
     const s = find(el.dataset.del);
     if (!(await confirmBox({ title: 'Xóa dịch vụ?', message: `Xóa "${esc(s.name)}" khỏi danh sách bán kèm.`, confirmText: 'Xóa', danger: true }))) return;
-    try {
-      await api('owner', 'service_delete', { id: s.id });
-      sv.list = sv.list.filter((x) => x.id !== s.id);
-      await loadData();
-      toast('Đã xóa dịch vụ.');
-      rerender();
-    } catch (err) { toast(err.message, 'error'); }
+    await api('owner', 'service_delete', { id: s.id });
+    sv.list = sv.list.filter((x) => x.id !== s.id);
+    toast('Đã xóa dịch vụ.');
+    renderServices();
   });
 }
 
@@ -476,6 +419,7 @@ function promoForm(p = null) {
       <div><label class="${LABEL}">Đến giờ</label><input type="time" name="endTime" value="${x.endTime}" class="${INPUT}"></div>
       <div class="sm:col-span-2"><label class="${LABEL}">Ngày trong tuần (không chọn = mọi ngày)</label><div class="flex flex-wrap gap-1.5">${[1, 2, 3, 4, 5, 6, 7].map((d) => `<label class="cursor-pointer"><input type="checkbox" name="wd" value="${d}" ${x.weekdays.includes(d) ? 'checked' : ''} class="peer sr-only"><span class="block rounded-md border border-background-300 px-3 py-1.5 text-xs font-semibold peer-checked:border-primary-500 peer-checked:bg-primary-500 peer-checked:text-white">${WEEKDAY_SHORT[d]}</span></label>`).join('')}</div></div>
       <div><label class="${LABEL}">Giới hạn lượt dùng (để trống = không giới hạn)</label><input type="number" name="usageLimit" min="0" value="${x.usageLimit || ''}" class="${INPUT}"></div>
+      <div><label class="${LABEL}">Thời hạn đếm ngược sau khi khách lưu mã (giờ) *</label><input type="number" name="countdownHours" min="1" max="720" value="${x.countdownHours || 24}" class="${INPUT}" placeholder="Mặc định: 24 giờ"></div>
       <div><label class="${LABEL}">Trạng thái</label><select name="status" class="${INPUT}"><option value="active">Đang chạy</option><option value="paused" ${x.status === 'paused' ? 'selected' : ''}>Tạm dừng</option></select></div>
     </form>`,
     `<button type="button" data-close class="${BTN_OUT}">Hủy</button><button type="button" data-ok class="${BTN}">${p ? 'Lưu thay đổi' : 'Tạo mã'}</button>`,
@@ -514,6 +458,7 @@ function promoForm(p = null) {
     }
     if (maxBox) {
       maxBox.classList.toggle('hidden', isAmount);
+      maxBox.style.display = isAmount ? 'none' : '';
     }
   };
 
@@ -521,8 +466,18 @@ function promoForm(p = null) {
   syncDiscountType();
 
   m.el.querySelector('[data-ok]').addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
     const form = m.el.querySelector('form');
     const f = formData(form);
+    const code = (f.code || '').trim().toUpperCase();
+    if (!code || code.length < 3 || code.length > 16 || !/^[A-Z0-9]+$/.test(code)) {
+      toast('Mã giảm giá cần 3–16 ký tự chữ hoặc số.', 'error');
+      return;
+    }
+    if (!(f.title || '').trim()) {
+      toast('Vui lòng nhập tên chương trình.', 'error');
+      return;
+    }
     const isAmount = f.discountType === 'amount';
     const discountVal = Number(f.discountValue) || 0;
     if (discountVal <= 0) {
@@ -535,14 +490,14 @@ function promoForm(p = null) {
     }
     const maxDiscount = isAmount ? 0 : (Number(f.maxDiscount) || 0);
     const weekdays = [...form.querySelectorAll('[name=wd]:checked')].map((i) => Number(i.value));
-    setBusy(e.currentTarget, true, 'Đang lưu...');
+    setBusy(btn, true, 'Đang lưu...');
     try {
-      await api('owner', 'promotion_save', { ...f, id: p ? p.id : '', weekdays, discountValue: discountVal, maxDiscount, minOrder: Number(f.minOrder) || 0, usageLimit: Number(f.usageLimit) || 0 });
+      await api('owner', 'promotion_save', { ...f, code, id: p ? p.id : '', weekdays, discountValue: discountVal, maxDiscount, minOrder: Number(f.minOrder) || 0, usageLimit: Number(f.usageLimit) || 0, countdownHours: Number(f.countdownHours) || 24 });
       pm.data = null;
       m.close();
       toast(p ? 'Đã cập nhật mã.' : 'Đã tạo mã khuyến mãi.');
-      rerender();
-    } catch (err) { setBusy(e.currentTarget, false); toast(err.message, 'error'); }
+      renderPromotions();
+    } catch (err) { setBusy(btn, false); toast(err.message, 'error'); }
   });
 }
 
@@ -556,7 +511,11 @@ export async function renderPromotions() {
   const { promotions, redemptions } = pm.data;
   const valid = redemptions.filter((r) => r.status !== 'cancelled');
   const stat = (code) => { const l = valid.filter((r) => r.code === code); return { uses: l.length, discount: l.reduce((s, r) => s + r.discount, 0), revenue: l.reduce((s, r) => s + r.paidTotal, 0) }; };
-  const list = promotions.filter((p) => pm.filter === 'all' || promotionState(p, TODAY) === pm.filter);
+  const list = promotions.filter((p) => {
+    if (pm.filter === 'all') return true;
+    if (pm.filter === 'used') return stat(p.code).uses > 0;
+    return promotionState(p, TODAY) === pm.filter;
+  });
 
   main().innerHTML = `
   <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
@@ -565,41 +524,91 @@ export async function renderPromotions() {
     ${statCard('ri-price-tag-3-line', 'Tổng tiền đã giảm', money(valid.reduce((s, r) => s + r.discount, 0)), '', 'accent')}
     ${statCard('ri-money-dollar-circle-line', 'Doanh thu từ mã', money(valid.reduce((s, r) => s + r.paidTotal, 0)), '', 'neutral')}
   </div>
-  <div class="mt-5 mb-3 flex flex-wrap gap-2">${[['all', 'Tất cả'], ['active', 'Đang chạy'], ['upcoming', 'Sắp diễn ra'], ['paused', 'Tạm dừng'], ['expired', 'Hết hạn']].map(([k, l]) => `<button type="button" data-pf="${k}" class="${chip(pm.filter === k)}">${l}</button>`).join('')}</div>
+  <div class="mt-5 mb-3 flex flex-wrap gap-2">${[['all', 'Tất cả'], ['active', 'Đang chạy'], ['upcoming', 'Sắp diễn ra'], ['paused', 'Tạm dừng'], ['expired', 'Hết hạn'], ['used', 'Đã được sử dụng']].map(([k, l]) => `<button type="button" data-pf="${k}" class="${chip(pm.filter === k)}">${l}</button>`).join('')}</div>
   ${list.length ? `<div class="grid grid-cols-1 gap-4 md:grid-cols-2">${list.map((p) => {
-    const st = promotionState(p, TODAY); const s = stat(p.code); return `
+    const st = promotionState(p, TODAY);
+    const s = stat(p.code);
+    const claimed = p.claimedCount !== undefined && p.claimedCount !== null ? p.claimedCount : ((p.savedCount || 0) + s.uses);
+    const remaining = p.usageLimit ? (p.remainingCount !== undefined && p.remainingCount !== null ? p.remainingCount : Math.max(0, p.usageLimit - claimed)) : null;
+    const isExhausted = remaining !== null && remaining <= 0;
+    return `
     <article class="${CARD} p-4">
-      <div class="flex items-start justify-between gap-3"><div><p class="font-mono text-lg font-extrabold text-primary-700">${esc(p.code)}</p><p class="text-sm font-semibold text-foreground-950">${esc(p.title)}</p></div><span class="rounded-full px-2.5 py-1 text-[11px] font-semibold ${STATE[st][1]}">${STATE[st][0]}</span></div>
+      <div class="flex items-start justify-between gap-3">
+        <div>
+          <p class="font-mono text-lg font-extrabold text-primary-700">${esc(p.code)}</p>
+          <p class="text-sm font-semibold text-foreground-950">${esc(p.title)}</p>
+        </div>
+        <span class="rounded-full px-2.5 py-1 text-[11px] font-semibold ${STATE[st][1]}">${STATE[st][0]}</span>
+      </div>
       <p class="mt-2 text-sm font-semibold text-accent-700">${esc(describeDiscount(p))}${p.minOrder ? ` · đơn từ ${money(p.minOrder)}` : ''}</p>
       <p class="mt-1 text-xs text-foreground-500">${esc(describeConditions(p))}</p>
-      <div class="mt-3 grid grid-cols-3 gap-2 text-center text-xs"><div class="rounded-md bg-background-100 py-2"><p class="font-bold">${s.uses}${p.usageLimit ? `/${p.usageLimit}` : ''}</p>Lượt dùng</div><div class="rounded-md bg-background-100 py-2"><p class="font-bold">${money(s.discount)}</p>Đã giảm</div><div class="rounded-md bg-background-100 py-2"><p class="font-bold">${money(s.revenue)}</p>Doanh thu</div></div>
+      <div class="mt-2.5 rounded-md border ${isExhausted ? 'border-accent-200 bg-accent-50/70' : 'border-background-200 bg-background-50'} p-2.5 text-xs">
+        ${p.usageLimit ? `
+          <div class="mb-2">
+            <div class="flex items-center justify-between text-xs font-semibold">
+              <span class="flex items-center gap-1.5 ${isExhausted ? 'text-accent-700' : 'text-primary-800'}">
+                <i class="ri-numbers-line ${isExhausted ? 'text-accent-600' : 'text-primary-600'}"></i>
+                Đang đếm ngược số lượng:
+                <b class="font-mono text-sm ${isExhausted ? 'text-accent-700' : 'text-primary-700'}">Còn ${remaining}/${p.usageLimit}</b>
+                ${isExhausted ? '<span class="rounded bg-accent-100 px-1.5 py-0.2 text-[10px] font-bold text-accent-800">Đã hết số lượng</span>' : ''}
+              </span>
+              <span class="text-[11px] text-foreground-500">Đã nhận: <b>${claimed}/${p.usageLimit}</b></span>
+            </div>
+            <div class="mt-1.5 h-2 w-full rounded-full bg-background-200 overflow-hidden">
+              <div class="h-full rounded-full ${isExhausted ? 'bg-accent-600' : (remaining <= 5 ? 'bg-gradient-to-r from-amber-500 to-accent-600' : 'bg-gradient-to-r from-primary-500 to-primary-600')} transition-all duration-500" style="width: ${Math.min(100, Math.round((claimed / p.usageLimit) * 100))}%"></div>
+            </div>
+          </div>
+        ` : `
+          <div class="mb-1 text-[11px] text-foreground-500 flex items-center gap-1">
+            <i class="ri-infinity-line text-foreground-400"></i>Không giới hạn số lượng phát hành
+          </div>
+        `}
+        <div class="border-t border-background-200 pt-1.5 flex items-center justify-between text-[11px]">
+          <span class="text-foreground-600 flex items-center gap-1">
+            <i class="ri-user-shared-line text-primary-600"></i>Khách đã lưu ví: <b class="text-foreground-900">${p.savedCount || 0}</b>
+          </span>
+          <span class="text-foreground-600 flex items-center gap-1">
+            <i class="ri-checkbox-circle-line text-emerald-600"></i>Đã được sử dụng: <b class="text-foreground-900">${s.uses} đơn</b>
+          </span>
+        </div>
+      </div>
+      <div class="mt-3 grid grid-cols-2 gap-2 text-center text-xs sm:grid-cols-4">
+        <div class="rounded-md ${isExhausted ? 'bg-accent-50 border border-accent-200 text-accent-900' : 'bg-background-100'} py-2">
+          <p class="font-bold text-sm ${p.usageLimit ? (isExhausted ? 'text-accent-700' : 'text-primary-700') : ''}">
+            ${p.usageLimit ? `${remaining}/${p.usageLimit}` : `${p.savedCount || 0} lượt`}
+          </p>
+          <span class="text-[11px] font-medium text-foreground-600">${p.usageLimit ? 'Số lượng còn lại' : 'Đã phát hành'}</span>
+        </div>
+        <div class="rounded-md bg-background-100 py-2">
+          <p class="font-bold text-sm text-foreground-950">${s.uses} lượt</p>
+          <span class="text-[11px] font-medium text-foreground-600">Đã được sử dụng</span>
+        </div>
+        <div class="rounded-md bg-background-100 py-2"><p class="font-bold text-sm">${money(s.discount)}</p><span class="text-[11px] font-medium text-foreground-600">Đã giảm</span></div>
+        <div class="rounded-md bg-background-100 py-2"><p class="font-bold text-sm">${money(s.revenue)}</p><span class="text-[11px] font-medium text-foreground-600">Doanh thu</span></div>
+      </div>
       <div class="mt-3 flex flex-wrap gap-1.5"><button type="button" data-edit="${p.id}" class="${BTN_SM}"><i class="ri-edit-line"></i>Sửa</button><button type="button" data-pause="${p.id}" class="${BTN_SM}">${p.status === 'paused' ? '<i class="ri-play-line"></i>Chạy lại' : '<i class="ri-pause-line"></i>Tạm dừng'}</button><button type="button" data-del="${p.id}" class="${BTN_SM_DANGER}"><i class="ri-delete-bin-line"></i>Xóa</button></div>
     </article>`;
-  }).join('')}</div>` : emptyState('ri-coupon-3-line', 'Chưa có mã khuyến mãi', 'Tạo mã giảm giá để thu hút khách vào khung giờ vắng.')}
-  <section class="${CARD} mt-6 overflow-hidden">${sectionTitle('Lượt dùng mã gần đây')}${redemptions.length ? table(['Mã', 'Đơn', 'Khách', 'Sân · ngày', '>Đã giảm', '>Khách trả', 'Trạng thái'], redemptions.slice(0, 20).map((r) => `<tr><td class="px-4 py-3 font-mono text-xs font-bold text-primary-700">${esc(r.code)}</td><td class="px-4 py-3 font-mono text-xs">${esc(r.bookingCode)}</td><td class="px-4 py-3">${esc(r.customerName)}</td><td class="px-4 py-3 text-xs">${esc(r.courtName)}<br>${dateText(r.bookingDate)}</td><td class="px-4 py-3 text-right text-accent-700">-${money(r.discount)}</td><td class="px-4 py-3 text-right font-semibold">${money(r.paidTotal)}</td><td class="px-4 py-3">${statusBadge(r.status)}</td></tr>`).join(''), 820) : '<p class="px-4 py-5 text-sm text-foreground-500">Chưa có khách nào dùng mã của bạn.</p>'}</section>`;
+  }).join('')}</div>` : emptyState('ri-coupon-3-line', pm.filter === 'used' ? 'Chưa có mã nào được sử dụng' : 'Chưa có mã khuyến mãi', pm.filter === 'used' ? 'Khi khách hàng đặt sân và áp dụng mã thành công, các mã đã sử dụng sẽ hiển thị tại đây.' : 'Tạo mã giảm giá để thu hút khách vào khung giờ vắng.')}
+  <section class="${CARD} mt-6 overflow-hidden">${sectionTitle('Mục mã đã được sử dụng gần đây')}${redemptions.length ? table(['Mã', 'Đơn', 'Khách', 'Sân · ngày', '>Đã giảm', '>Khách trả', 'Trạng thái'], redemptions.slice(0, 20).map((r) => `<tr><td class="px-4 py-3 font-mono text-xs font-bold text-primary-700">${esc(r.code)}</td><td class="px-4 py-3 font-mono text-xs">${esc(r.bookingCode)}</td><td class="px-4 py-3">${esc(r.customerName)}</td><td class="px-4 py-3 text-xs">${esc(r.courtName)}<br>${dateText(r.bookingDate)}</td><td class="px-4 py-3 text-right text-accent-700">-${money(r.discount)}</td><td class="px-4 py-3 text-right font-semibold">${money(r.paidTotal)}</td><td class="px-4 py-3">${statusBadge(r.status)}</td></tr>`).join(''), 820) : '<p class="px-4 py-5 text-sm text-foreground-500">Chưa có khách nào dùng mã của bạn.</p>'}</section>`;
 
   const root = main();
   const find = (id) => promotions.find((p) => p.id === id);
-  on(root, 'click', '[data-pf]', (e, el) => { pm.filter = el.dataset.pf; rerender(); });
+  on(root, 'click', '[data-pf]', (e, el) => { pm.filter = el.dataset.pf; renderPromotions(); });
   on(root, 'click', '[data-edit]', (e, el) => promoForm(find(el.dataset.edit)));
   on(root, 'click', '[data-pause]', async (e, el) => {
     const p = find(el.dataset.pause);
-    try {
-      await api('owner', 'promotion_status', { id: p.id, status: p.status === 'paused' ? 'active' : 'paused' });
-      pm.data = null;
-      toast(p.status === 'paused' ? 'Mã đã chạy lại.' : 'Đã tạm dừng mã.');
-      rerender();
-    } catch (err) { toast(err.message, 'error'); }
+    await api('owner', 'promotion_status', { id: p.id, status: p.status === 'paused' ? 'active' : 'paused' }).catch((err) => toast(err.message, 'error'));
+    pm.data = null;
+    toast(p.status === 'paused' ? 'Mã đã chạy lại.' : 'Đã tạm dừng mã.');
+    renderPromotions();
   });
   on(root, 'click', '[data-del]', async (e, el) => {
     const p = find(el.dataset.del);
     if (!(await confirmBox({ title: `Xóa mã ${esc(p.code)}?`, message: 'Khách sẽ không thể dùng mã này nữa. Lịch sử đơn đã dùng mã vẫn được giữ.', confirmText: 'Xóa mã', danger: true }))) return;
-    try {
-      await api('owner', 'promotion_delete', { id: p.id });
-      pm.data = null;
-      toast('Đã xóa mã.');
-      rerender();
-    } catch (err) { toast(err.message, 'error'); }
+    await api('owner', 'promotion_delete', { id: p.id });
+    pm.data = null;
+    toast('Đã xóa mã.');
+    renderPromotions();
   });
 }
 
@@ -615,11 +624,11 @@ export async function renderDeposits() {
     try { dp.refunds = await api('owner', 'refunds'); } catch (e) { main().innerHTML = errorBlock(e.message); return; }
   }
   const received = (b) => ['deposit_claimed', 'deposit_paid'].includes(b.paymentStatus);
-  const withDeposit = S.bookings.filter((b) => b.depositAmount > 0);
+  const online = S.bookings.filter((b) => b.source === 'online' && b.depositAmount > 0);
   const refunded = new Set(dp.refunds.map((r) => r.bookingCode));
-  const holding = withDeposit.filter((b) => received(b) && ['pending', 'confirmed'].includes(b.status));
-  const settle = withDeposit.filter((b) => received(b) && b.status === 'completed');
-  const refund = withDeposit.filter((b) => (received(b) || b.paymentStatus === 'paid') && b.status === 'cancelled' && !refunded.has(b.code));
+  const holding = online.filter((b) => received(b) && ['pending', 'confirmed'].includes(b.status));
+  const settle = online.filter((b) => received(b) && b.status === 'completed');
+  const refund = online.filter((b) => (received(b) || b.paymentStatus === 'paid') && b.status === 'cancelled' && !refunded.has(b.code));
   const sum = (l, f) => l.reduce((s, b) => s + f(b), 0);
   const groups = {
     holding: ['Đang giữ cọc', holding, 'Đơn sắp chơi, khách đã chuyển cọc. Phần còn lại thu tại sân.'],
@@ -651,7 +660,7 @@ export async function renderDeposits() {
 
   const root = main();
   const find = (id) => S.bookings.find((b) => b.id === id);
-  on(root, 'click', '[data-dt]', (e, el) => { dp.tab = el.dataset.dt; rerender(); });
+  on(root, 'click', '[data-dt]', (e, el) => { dp.tab = el.dataset.dt; renderDeposits(); });
   on(root, 'click', '[data-detail]', (e, el) => openBookingDetail(find(el.dataset.detail)));
   on(root, 'click', '[data-settle]', async (e, el) => {
     const b = find(el.dataset.settle);
@@ -660,7 +669,7 @@ export async function renderDeposits() {
       const u = await api('owner', 'mark_paid', { id: b.id, method: 'cash' });
       Object.assign(b, u);
       toast('Đã tất toán đơn.');
-      rerender();
+      renderDeposits();
     } catch (err) { toast(err.message, 'error'); }
   });
   on(root, 'click', '[data-refund]', (e, el) => {
@@ -676,21 +685,16 @@ export async function renderDeposits() {
       try {
         await api('owner', 'refund_add', { bookingId: b.id, amount: Number(f.amount), method: f.method, note: f.note });
         dp.refunds = null;
-        await loadData();
         m.close();
         toast('Đã lập phiếu hoàn cọc.');
-        rerender();
+        renderDeposits();
       } catch (err) { setBusy(ev.currentTarget, false); toast(err.message, 'error'); }
     });
   });
   on(root, 'click', '[data-unrefund]', async (e, el) => {
     if (!(await confirmBox({ title: 'Gỡ phiếu hoàn cọc?', message: 'Đơn sẽ quay lại danh sách cần hoàn.', confirmText: 'Gỡ phiếu', danger: true }))) return;
-    try {
-      await api('owner', 'refund_remove', { id: el.dataset.unrefund });
-      dp.refunds = null;
-      await loadData();
-      toast('Đã gỡ phiếu hoàn cọc.');
-      rerender();
-    } catch (err) { toast(err.message, 'error'); }
+    await api('owner', 'refund_remove', { id: el.dataset.unrefund });
+    dp.refunds = null;
+    renderDeposits();
   });
 }
