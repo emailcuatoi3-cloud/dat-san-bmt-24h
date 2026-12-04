@@ -11,34 +11,55 @@
  */
 require_once __DIR__ . '/../includes/bootstrap.php';
 
-/** Điều kiện SQL lấy các đơn "của tôi": theo tài khoản / số điện thoại / mã vé trên thiết bị. */
+/** Điều kiện SQL lấy các đơn "của tôi": tách biệt theo từng tài khoản, không trộn đơn của tài khoản khác trên cùng trình duyệt. */
 function my_scope(array $codes): array
 {
     $codes = array_values(array_unique(array_filter(array_map(fn($c) => strtoupper(trim((string) $c)), $codes))));
+    $u = current_user();
     $where = [];
     $params = [];
-    if ($codes) {
-        $where[] = 'b.code IN (' . in_list($codes) . ')';
-        $params = $codes;
-    }
-    if ($u = current_user()) {
+
+    if ($u) {
         $where[] = 'b.customer_id = ?';
-        $params[] = $u['id'];
-        $phone = preg_replace('/\D/', '', $u['phone']);
+        $params[] = (int) $u['id'];
+
+        $phone = preg_replace('/\D/', '', (string) ($u['phone'] ?? ''));
         if ($phone) {
-            $where[] = "REPLACE(b.customer_phone, ' ', '') = ?";
+            // Chỉ gộp đơn đặt vãng lai (chưa gắn tài khoản) trùng SĐT, không bao giờ lấy đơn của tài khoản khác
+            $where[] = "(b.customer_id IS NULL AND REPLACE(b.customer_phone, ' ', '') = ?)";
             $params[] = $phone;
         }
+        if ($codes) {
+            // Chỉ gộp mã vé vãng lai lưu trên trình duyệt (chưa thuộc tài khoản nào)
+            $where[] = '(b.customer_id IS NULL AND b.code IN (' . in_list($codes) . '))';
+            $params = array_merge($params, $codes);
+        }
+    } elseif ($codes) {
+        // Khách vãng lai: chỉ xem được các đơn vãng lai (chưa gắn tài khoản) theo mã lưu trên thiết bị
+        $where[] = '(b.customer_id IS NULL AND b.code IN (' . in_list($codes) . '))';
+        $params = $codes;
     }
+
     return [$where ? '(' . implode(' OR ', $where) . ')' : '0', $params];
 }
 
 function owns_booking(array $b, array $codes): bool
 {
     $u = current_user();
-    if (in_array($b['code'], array_map('strtoupper', $codes), true)) return true;
+    $upperCodes = array_map('strtoupper', $codes);
+    $bookingOwnerId = !empty($b['customer_id']) ? (int) $b['customer_id'] : 0;
+
+    if ($bookingOwnerId > 0) {
+        // Đơn đã gắn tài khoản cụ thể -> chỉ đúng tài khoản đó mới có quyền thao tác
+        return $u && (int) $u['id'] === $bookingOwnerId;
+    }
+
+    // Đơn vãng lai (customer_id IS NULL)
+    if (in_array(strtoupper((string) ($b['code'] ?? '')), $upperCodes, true)) return true;
     if (!$u) return false;
-    return (int) $b['customer_id'] === (int) $u['id'] || preg_replace('/\D/', '', $b['customer_phone']) === preg_replace('/\D/', '', $u['phone']);
+    $uPhone = preg_replace('/\D/', '', (string) ($u['phone'] ?? ''));
+    $bPhone = preg_replace('/\D/', '', (string) ($b['customer_phone'] ?? ''));
+    return $uPhone !== '' && $bPhone !== '' && $bPhone === $uPhone;
 }
 
 run_api([
@@ -216,7 +237,7 @@ run_api([
         if (!$u) return [];
         $phone = preg_replace('/\D/', '', $u['phone']);
         $rows = $phone
-            ? q_all("SELECT * FROM recurring_bookings WHERE customer_id = ? OR REPLACE(customer_phone, ' ', '') = ? ORDER BY created_at DESC", [$u['id'], $phone])
+            ? q_all("SELECT * FROM recurring_bookings WHERE customer_id = ? OR (customer_id IS NULL AND REPLACE(customer_phone, ' ', '') = ?) ORDER BY created_at DESC", [$u['id'], $phone])
             : q_all('SELECT * FROM recurring_bookings WHERE customer_id = ? ORDER BY created_at DESC', [$u['id']]);
         return array_map(fn($r) => [
             'id' => $r['id'], 'courtId' => $r['court_id'], 'courtName' => $r['court_name'],

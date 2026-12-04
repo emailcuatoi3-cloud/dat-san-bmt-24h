@@ -1,6 +1,11 @@
-const CODES_KEY = "bmt24h_my_booking_codes";
+const CODES_KEY_PREFIX = "bmt24h_my_booking_codes";
 const CANCEL_REASONS_KEY = "bmt24h_my_cancel_reasons";
 const MAX_CODES = 50;
+const scopedCodesKey = () => {
+  if (typeof window === "undefined") return CODES_KEY_PREFIX;
+  const uid = window.__APP__?.user?.id;
+  return uid ? `${CODES_KEY_PREFIX}_u${uid}` : `${CODES_KEY_PREFIX}_guest`;
+};
 const readJson = (key, fallback) => {
   if (typeof window === "undefined") return fallback;
   try {
@@ -19,14 +24,15 @@ const writeJson = (key, value) => {
   }
 };
 const readMyBookingCodes = () => {
-  const stored = readJson(CODES_KEY, []);
+  const stored = readJson(scopedCodesKey(), []);
   return Array.isArray(stored) ? stored.filter((code) => typeof code === "string" && code.trim().length > 0) : [];
 };
 const rememberBookingCode = (code) => {
   const trimmed = code.trim();
   if (!trimmed) return;
+  const key = scopedCodesKey();
   const next = [trimmed, ...readMyBookingCodes().filter((item) => item !== trimmed)].slice(0, MAX_CODES);
-  writeJson(CODES_KEY, next);
+  writeJson(key, next);
 };
 const readCancelReasons = () => {
   const stored = readJson(CANCEL_REASONS_KEY, {});
