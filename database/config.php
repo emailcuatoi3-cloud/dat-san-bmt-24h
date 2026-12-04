@@ -9,7 +9,9 @@
         $line = trim($line);
         if ($line === '' || $line[0] === '#' || !str_contains($line, '=')) continue;
         [$key, $value] = array_map('trim', explode('=', $line, 2));
-        if (getenv($key) === false) putenv("$key=" . trim($value, "\"'"));
+        $clean = trim($value, "\"'");
+        putenv("$key=$clean");
+        $_ENV[$key] = $clean;
     }
 })(__DIR__ . '/../.env');
 
