@@ -125,23 +125,26 @@ function restoreDraft() {
     // Ưu tiên thông tin của tài khoản nếu vừa mới đăng nhập thành công
     S.form = { ...(draft.form || {}), ...(PAGE.contact || {}) };
 
-    // Bước 3: Đang chờ duyệt hoặc chuyển cọc
+    // Bước 3: Chỉ khôi phục nếu đơn vẫn còn hiệu lực (đang chờ duyệt hoặc còn thời gian chuyển cọc)
     if (draft.step === 3 && draft.booking) {
-      if (!draft.booking.approvedAt) {
-        S.booking = draft.booking;
+      const bk = draft.booking;
+      if (bk.status === 'cancelled' || bk.status === 'completed' || ['paid', 'deposit_paid'].includes(bk.paymentStatus)) {
+        clearDraft();
+        return false;
+      }
+      if (!bk.approvedAt) {
+        S.booking = bk;
         S.step = 3;
         return true;
       }
-      const remaining = remainingHoldSeconds(draft.booking.holdExpiresAt);
+      const remaining = remainingHoldSeconds(bk.holdExpiresAt);
       if (remaining > 0) {
-        S.booking = draft.booking;
+        S.booking = bk;
         S.step = 3;
         return true;
-      } else {
-        S.step = 2;
-        S.error = 'Thời gian 15 phút chuyển cọc trước đó đã hết hạn. Vui lòng gửi lại yêu cầu đặt sân nhé.';
-        return true;
       }
+      clearDraft();
+      return false;
     }
 
     if (draft.step === 2 && S.courtSlug && S.startSlot) {
@@ -2048,10 +2051,11 @@ function renderStep3() {
     return showTicket(b);
   }
 
-  // Đơn bị hủy (quá 5 phút chưa cọc hoặc chủ sân từ chối)
+  // Đơn bị hủy (quá 15 phút chưa cọc hoặc chủ sân từ chối)
   if (b.status === 'cancelled') {
     clearInterval(holdTimer);
     clearInterval(waitingApprovalPoll);
+    clearDraft();
     $('#step-body').innerHTML = `
       <div class="rounded-lg border border-accent-200 bg-white p-6 text-center">
         <div class="mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-accent-100 text-accent-700">
@@ -2285,8 +2289,9 @@ function startSepayRealtimeCheck(bookingId) {
 
 function startHoldTimer() {
   clearInterval(holdTimer);
+  if (S.step !== 3 || !S.booking || !S.booking.approvedAt || !S.booking.holdExpiresAt) return;
   holdTimer = setInterval(async () => {
-    if (S.step !== 3 || !S.booking) return clearInterval(holdTimer);
+    if (S.step !== 3 || !S.booking || !S.booking.approvedAt || !S.booking.holdExpiresAt) return clearInterval(holdTimer);
     const left = remainingHoldSeconds(S.booking.holdExpiresAt);
     const badge = $('[data-countdown]');
     if (badge) badge.innerHTML = `<i class="ri-time-line" aria-hidden="true"></i>${left <= 0 ? 'Đã hết giờ chuyển cọc' : `Thời gian cọc còn lại: ${formatCountdown(left)}`}`;
@@ -2297,12 +2302,14 @@ function startHoldTimer() {
         const latest = await api('booking', 'get', { code: S.booking.code }, 'GET');
         if (latest) S.booking = latest;
       } catch { }
-      if (S.booking && S.booking.paymentStatus === 'unpaid' && S.booking.status !== 'cancelled') {
+      if (S.booking && S.booking.approvedAt && S.booking.paymentStatus === 'unpaid' && S.booking.status !== 'cancelled') {
         S.booking.status = 'cancelled';
         S.booking.cancelReason = S.booking.cancelReason || 'Hết thời gian giữ chỗ (15 phút) do chưa thanh toán tiền cọc.';
       }
+      if (S.booking?.status === 'cancelled') {
+        toast('Đơn đặt sân đã tự động hủy do hết thời gian chuyển cọc.', 'error');
+      }
       saveDraft();
-      toast('Đơn đặt sân đã tự động hủy do hết thời gian chuyển cọc.', 'error');
       renderStep3();
     }
   }, 1000);
@@ -2703,7 +2710,9 @@ async function goNext() {
     S.step = 3;
     S.busy = false;
     renderAll();
-    startHoldTimer();
+    if (S.booking?.approvedAt && S.booking?.holdExpiresAt && S.booking?.paymentStatus === 'unpaid') {
+      startHoldTimer();
+    }
     saveDraft();
     window.scrollTo({ top: 0, behavior: 'smooth' });
   } catch (error) {
