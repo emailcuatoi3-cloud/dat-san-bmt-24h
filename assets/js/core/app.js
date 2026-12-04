@@ -323,24 +323,6 @@ window.addEventListener('bmt24h-favorites', (event) => {
   });
 });
 
-// Ghi nhớ trang nội bộ xem dở (để sau khi đăng nhập quay lại đúng trang này)
-try {
-  const curPath = window.location.pathname;
-  const authRoutes = ['/dang-nhap', '/dang-ky', '/dang-ky-chu-san', '/quen-mat-khau', '/dat-lai-mat-khau', '/dang-xuat'];
-  if (!authRoutes.some((r) => curPath.includes(r))) {
-    const base = APP.base || '';
-    let relPath = window.location.pathname;
-    if (base && relPath.startsWith(base)) {
-      relPath = relPath.slice(base.length);
-      if (!relPath.startsWith('/')) relPath = '/' + relPath;
-    }
-    const fullPrev = (relPath || '/') + (window.location.search || '');
-    if (fullPrev && fullPrev !== '/') {
-      sessionStorage.setItem('bmt24h_auth_return_url', fullPrev);
-    }
-  }
-} catch (e) {}
-
 // Đồng bộ chiều cao thanh Ghost Login (khi quản trị viên đang giả lập tài khoản)
 const ghostBanner = document.getElementById('ghost-login-banner');
 if (ghostBanner) {

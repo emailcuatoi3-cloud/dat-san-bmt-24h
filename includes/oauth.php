@@ -299,7 +299,7 @@ function oauth_resolve_post_login_redirect(array $user): string
     $explicit = $_SESSION['auth_redirect'] ?? null;
     $target = get_auth_redirect_target($explicit, $user['role'] ?? 'customer');
     if ($user['role'] === 'customer' && (str_starts_with($target, '/chu-san') || str_starts_with($target, '/quan-tri'))) {
-        $target = '/tai-khoan';
+        $target = '/';
     } elseif ($user['role'] === 'owner' && str_starts_with($target, '/quan-tri')) {
         $target = '/chu-san';
     }
@@ -337,7 +337,11 @@ function oauth_handle_start(string $provider): void
         $clean = get_auth_redirect_target($redirectParam, null);
         if ($clean !== '/') {
             $_SESSION['auth_redirect'] = $clean;
+        } else {
+            unset($_SESSION['auth_redirect']);
         }
+    } else {
+        unset($_SESSION['auth_redirect']);
     }
 
     if (!oauth_is_configured($provider)) {

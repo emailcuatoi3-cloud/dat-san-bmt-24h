@@ -1,7 +1,11 @@
 <?php
 require __DIR__ . '/_auth_layout.php';
+$explicitRedirect = trim((string) ($_GET['redirect'] ?? ''));
+if ($explicitRedirect === '') {
+    unset($_SESSION['auth_redirect']);
+}
 $redirectTarget = get_auth_redirect_target();
-if ($redirectTarget !== '/') {
+if ($explicitRedirect !== '' && $redirectTarget !== '/') {
     $_SESSION['auth_redirect'] = $redirectTarget;
 }
 $u = current_user();

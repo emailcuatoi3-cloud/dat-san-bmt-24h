@@ -231,7 +231,7 @@ function get_auth_redirect_target(?string $explicit = null, ?string $role = null
         }
 
         $pathOnly = parse_url($target, PHP_URL_PATH) ?: '/';
-        if (in_array($pathOnly, $authPages, true)) return null;
+        if (in_array($pathOnly, $authPages, true) || preg_match('#/auth/(google|facebook)(/callback)?$#', $pathOnly)) return null;
         return $target;
     };
 
@@ -248,14 +248,7 @@ function get_auth_redirect_target(?string $explicit = null, ?string $role = null
         if ($valid !== null && $valid !== '/') return $valid;
     }
 
-    // 3. Kiểm tra HTTP_REFERER nếu người dùng điều hướng từ trang nội bộ
-    $referer = $_SERVER['HTTP_REFERER'] ?? '';
-    if ($referer) {
-        $valid = $cleanPath($referer);
-        if ($valid !== null && $valid !== '/') return $valid;
-    }
-
-    // 4. Kiểm tra session
+    // 3. Kiểm tra session
     if (!empty($_SESSION['auth_redirect'])) {
         $valid = $cleanPath($_SESSION['auth_redirect']);
         if ($valid !== null && $valid !== '/') return $valid;

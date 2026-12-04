@@ -7,7 +7,7 @@ require_once __DIR__ . '/../includes/mailer.php';
 
 function home_of_role(string $role): string
 {
-    return $role === 'admin' ? '/quan-tri' : ($role === 'owner' ? '/chu-san' : '/tai-khoan');
+    return $role === 'admin' ? '/quan-tri' : ($role === 'owner' ? '/chu-san' : '/');
 }
 
 if (!function_exists('valid_email')) {
@@ -32,7 +32,7 @@ run_api([
             $redirect = in_str('redirect');
             $target = get_auth_redirect_target($redirect !== '' ? $redirect : null, $u['role']);
             if ($u['role'] === 'customer' && (str_starts_with($target, '/chu-san') || str_starts_with($target, '/quan-tri'))) {
-                $target = '/tai-khoan';
+                $target = '/';
             } elseif ($u['role'] === 'owner' && str_starts_with($target, '/quan-tri')) {
                 $target = '/chu-san';
             }

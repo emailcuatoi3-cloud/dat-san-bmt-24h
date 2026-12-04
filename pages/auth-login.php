@@ -1,8 +1,12 @@
 <?php
 require __DIR__ . '/_auth_layout.php';
 
+$explicitRedirect = trim((string) ($_GET['redirect'] ?? ''));
+if ($explicitRedirect === '') {
+    unset($_SESSION['auth_redirect']);
+}
 $redirectTarget = get_auth_redirect_target();
-if ($redirectTarget !== '/') {
+if ($explicitRedirect !== '' && $redirectTarget !== '/') {
     $_SESSION['auth_redirect'] = $redirectTarget;
 }
 
@@ -12,7 +16,7 @@ if ($u) redirect(get_auth_redirect_target($redirectTarget !== '/' ? $redirectTar
 render_page(['title' => 'Đăng nhập - ' . SITE_NAME, 'layout' => 'bare', 'script' => 'pages/auth.js', 'data' => ['redirect' => $redirectTarget]], function () use ($redirectTarget) {
     auth_layout(
         'Đăng nhập tài khoản',
-        'Khách hàng, chủ sân và quản trị viên đều đăng nhập tại đây. Sau khi đăng nhập, hệ thống sẽ tự động đưa bạn trở lại trang bạn đang xem.',
+        'Khách hàng, chủ sân và quản trị viên đều đăng nhập tại đây. Sau khi đăng nhập, hệ thống sẽ đưa bạn về trang chủ phù hợp với tài khoản.',
         function () {
             if (($_GET['reset'] ?? '') === 'success'): ?>
 <div class="mb-4 flex items-start gap-2.5 rounded-md border border-primary-200 bg-primary-50 px-3.5 py-3">

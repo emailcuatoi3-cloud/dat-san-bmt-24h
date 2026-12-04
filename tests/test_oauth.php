@@ -139,7 +139,7 @@ try {
     // 4f. Kiểm tra điều hướng sau đăng nhập theo role
     $_SESSION['auth_redirect'] = '/quan-tri';
     $customerRedirect = oauth_resolve_post_login_redirect(['role' => 'customer']);
-    assert_oauth('Khách hàng không bị chuyển nhầm sang /quan-tri', $customerRedirect === '/tai-khoan');
+    assert_oauth('Khách hàng không bị chuyển nhầm sang /quan-tri', $customerRedirect === '/');
 } finally {
     q('DELETE FROM users WHERE email = ?', [$testEmail]);
 }

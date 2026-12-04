@@ -47,32 +47,10 @@ document.addEventListener('input', (event) => {
 
 function resolveAuthRedirect() {
   const urlParams = new URLSearchParams(window.location.search);
-  let targetRedirect = urlParams.get('redirect') || (PAGE.redirect && PAGE.redirect !== '/' ? PAGE.redirect : '');
-  if (!targetRedirect) {
-    try {
-      const stored = sessionStorage.getItem('bmt24h_auth_return_url');
-      if (stored && stored !== '/') targetRedirect = stored;
-    } catch (e) { }
-  }
-  if (!targetRedirect && document.referrer) {
-    try {
-      const ref = new URL(document.referrer);
-      if (ref.origin === window.location.origin) {
-        let refPath = ref.pathname;
-        const base = (window.APP && window.APP.base) || '';
-        if (base && refPath.startsWith(base)) {
-          refPath = refPath.slice(base.length);
-          if (!refPath.startsWith('/')) refPath = '/' + refPath;
-        }
-        refPath = (refPath || '/') + (ref.search || '');
-        const authRoutes = ['/dang-nhap', '/dang-ky', '/dang-ky-chu-san', '/quen-mat-khau', '/dat-lai-mat-khau', '/dang-xuat'];
-        if (!authRoutes.some((r) => refPath.includes(r)) && refPath !== '/') {
-          targetRedirect = refPath;
-        }
-      }
-    } catch (e) { }
-  }
-  return targetRedirect || '';
+  const explicit = urlParams.get('redirect');
+  if (explicit && explicit !== '/') return explicit;
+  if (PAGE.redirect && PAGE.redirect !== '/') return PAGE.redirect;
+  return '';
 }
 
 // Nút Google / Facebook OAuth 2.0
@@ -99,6 +77,7 @@ $$('[data-social]').forEach((wrap) => {
       const targetRedirect = resolveAuthRedirect();
       const params = new URLSearchParams({ source: action });
       if (targetRedirect) params.set('redirect', targetRedirect);
+      try { sessionStorage.removeItem('bmt24h_auth_return_url'); } catch (e) { }
       setBusy(btn, true, `Đang chuyển tới ${btn.dataset.provider}...`);
       window.location.href = `${oauthUrl}?${params.toString()}`;
     }),
