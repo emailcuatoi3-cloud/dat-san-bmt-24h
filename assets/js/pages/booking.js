@@ -127,7 +127,7 @@ function restoreDraft() {
     S.form = { ...(draft.form || {}), ...(PAGE.contact || {}) };
 
     // Bước 3: Đang chờ duyệt hoặc chuyển cọc
-    if (draft.step === 3 && draft.booking) {
+    if (draft.step === 3 && draft.booking && draft.booking.status !== 'cancelled') {
       if (!draft.booking.approvedAt) {
         S.booking = draft.booking;
         S.step = 3;
@@ -2288,8 +2288,14 @@ function startSepayRealtimeCheck(bookingId) {
 
 function startHoldTimer() {
   clearInterval(holdTimer);
+  if (S.step !== 3 || !S.booking || !S.booking.approvedAt || !S.booking.holdExpiresAt || S.booking.paymentStatus !== 'unpaid') {
+    return;
+  }
   holdTimer = setInterval(async () => {
-    if (S.step !== 3 || !S.booking) return clearInterval(holdTimer);
+    if (S.step !== 3 || !S.booking || !S.booking.approvedAt || !S.booking.holdExpiresAt || S.booking.paymentStatus !== 'unpaid') {
+      clearInterval(holdTimer);
+      return;
+    }
     const left = remainingHoldSeconds(S.booking.holdExpiresAt);
     const badge = $('[data-countdown]');
     if (badge) badge.innerHTML = `<i class="ri-time-line" aria-hidden="true"></i>${left <= 0 ? 'Đã hết giờ chuyển cọc' : `Thời gian cọc còn lại: ${formatCountdown(left)}`}`;
@@ -2300,7 +2306,11 @@ function startHoldTimer() {
         const latest = await api('booking', 'get', { code: S.booking.code }, 'GET');
         if (latest) S.booking = latest;
       } catch { }
-      if (S.booking && S.booking.paymentStatus === 'unpaid' && S.booking.status !== 'cancelled') {
+      if (S.booking && ['paid', 'deposit_paid'].includes(S.booking.paymentStatus)) {
+        showTicket(S.booking);
+        return;
+      }
+      if (S.booking && S.booking.approvedAt && S.booking.holdExpiresAt && S.booking.paymentStatus === 'unpaid' && S.booking.status !== 'cancelled') {
         S.booking.status = 'cancelled';
         S.booking.cancelReason = S.booking.cancelReason || 'Hết thời gian giữ chỗ (15 phút) do chưa thanh toán tiền cọc.';
       }
@@ -2709,7 +2719,9 @@ async function goNext() {
     S.step = 3;
     S.busy = false;
     renderAll();
-    startHoldTimer();
+    if (S.booking && S.booking.approvedAt && S.booking.holdExpiresAt && S.booking.paymentStatus === 'unpaid') {
+      startHoldTimer();
+    }
     saveDraft();
     window.scrollTo({ top: 0, behavior: 'smooth' });
   } catch (error) {
