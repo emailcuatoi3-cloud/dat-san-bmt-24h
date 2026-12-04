@@ -10,8 +10,8 @@ import { formatLongDate, formatRelativeDay, formatShortDate, slotEndTime } from 
 import { buildBookingShareUrl, buildGoogleCalendarUrl, downloadBookingIcs, formatTimeUntil, getSessionWindow } from '../lib/bookingCalendar.js';
 import { cancelPolicyShort, formatCancelDeadline, isBeforeCancelCutoff } from '../lib/cancelPolicy.js';
 import { copyTicketText, shareTicketNative } from '../lib/ticketShare.js';
-import { HOTLINE, bankAccount, buildVietQrUrl } from '../lib/payment.js';
-import { formatCountdown, remainingHoldSeconds } from '../lib/booking.js';
+import { HOTLINE, HOLD_MINUTES, bankAccount, buildVietQrUrl } from '../lib/payment.js?v=20261203_04';
+import { formatCountdown, remainingHoldSeconds } from '../lib/booking.js?v=20261203_04';
 
 const b = PAGE.booking;
 if (b) {
@@ -65,7 +65,7 @@ if (b) {
             : isCancelled
               ? `${esc(cancelActorText)}: ${esc(cancelReasonText)}`
               : isApprovedWaitingDeposit
-                ? 'Vui lòng chuyển cọc trong vòng <b>15 phút</b> để hoàn tất giữ sân. Quá 15 phút chưa cọc, hệ thống tự động hủy sân.'
+                ? `Vui lòng chuyển cọc trong vòng <b>${HOLD_MINUTES} phút</b> để hoàn tất giữ sân. Quá ${HOLD_MINUTES} phút chưa cọc, hệ thống tự động hủy sân.`
                 : 'Yêu cầu đặt sân đang chờ chủ sân duyệt. Khi chủ sân duyệt, hệ thống sẽ mở mã VietQR để bạn chuyển cọc.'}
         </p>
       </div>
@@ -118,7 +118,7 @@ if (b) {
             : `<div class="mx-auto flex h-[190px] w-[190px] shrink-0 flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed border-accent-300 bg-accent-50/50 p-4 text-center sm:mx-0">
                 <i class="ri-time-line text-3xl text-accent-600 animate-pulse" aria-hidden="true"></i>
                 <p class="text-xs font-bold text-accent-900">Đang chờ chủ sân duyệt</p>
-                <p class="text-[11px] leading-relaxed text-foreground-600">Khi chủ sân duyệt, hệ thống sẽ mở mã VietQR để bạn chuyển cọc trong 15 phút</p>
+                <p class="text-[11px] leading-relaxed text-foreground-600">Khi chủ sân duyệt, hệ thống sẽ mở mã VietQR để bạn chuyển cọc trong ${HOLD_MINUTES} phút</p>
                </div>`
         }
         <div class="min-w-0 flex-1">
@@ -151,8 +151,8 @@ if (b) {
       pending: isWaitingApproval,
     },
     {
-      title: 'Thanh toán cọc giữ sân (15 phút)',
-      note: confirmed ? 'Đã nhận tiền cọc thành công' : isApprovedWaitingDeposit ? (expired ? 'Đã hết thời gian 15 phút chuyển cọc' : 'Vui lòng chuyển cọc trong vòng 15 phút') : 'Mở khi chủ sân duyệt đơn',
+      title: `Thanh toán cọc giữ sân (${HOLD_MINUTES} phút)`,
+      note: confirmed ? 'Đã nhận tiền cọc thành công' : isApprovedWaitingDeposit ? (expired ? `Đã hết thời gian ${HOLD_MINUTES} phút chuyển cọc` : `Vui lòng chuyển cọc trong vòng ${HOLD_MINUTES} phút`) : 'Mở khi chủ sân duyệt đơn',
       done: confirmed,
       pending: isApprovedWaitingDeposit,
       danger: expired && isPending,

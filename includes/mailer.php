@@ -181,6 +181,7 @@ function send_booking_request_email(array $booking): bool
     $depositAmt = (int) ($booking['depositAmount'] ?? $booking['deposit_amount'] ?? 0);
     $totalFmt = number_format($totalPrice, 0, ',', '.') . 'đ';
     $depositFmt = number_format($depositAmt, 0, ',', '.') . 'đ';
+    $holdMins = max(1, (int) (function_exists('system_setting') ? system_setting('hold_minutes', (string) (defined('HOLD_MINUTES') ? HOLD_MINUTES : 15)) : (defined('HOLD_MINUTES') ? HOLD_MINUTES : 15)));
 
     $html = <<<HTML
 <!DOCTYPE html>
@@ -200,7 +201,7 @@ function send_booking_request_email(array $booking): bool
           <td style="padding:24px;">
             <p style="margin:0 0 12px;font-size:15px;">Xin chào <strong>{$name}</strong>,</p>
             <p style="margin:0 0 18px;font-size:14px;line-height:1.6;color:#475569;">
-              Hệ thống đã tiếp nhận yêu cầu đặt sân của bạn và gửi đến chủ sân duyệt. Sau khi chủ sân duyệt, bạn có 15 phút để chuyển cọc giữ chỗ.
+              Hệ thống đã tiếp nhận yêu cầu đặt sân của bạn và gửi đến chủ sân duyệt. Sau khi chủ sân duyệt, bạn có {$holdMins} phút để chuyển cọc giữ chỗ.
             </p>
             <table role="presentation" width="100%" style="border-collapse:collapse;font-size:13px;margin-bottom:20px;">
               <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;width:140px;">Mã đơn:</td><td style="padding:8px 0;font-weight:700;color:#059669;">#{$code}</td></tr>
@@ -275,9 +276,10 @@ function send_booking_status_email(array $booking, string $status, string $reaso
     $actorLabel = $actor === 'customer' ? 'Khách hàng tự hủy' : ($actor === 'system' ? 'Hệ thống tự động hủy (quá hạn giữ chỗ)' : 'Chủ sân từ chối / hủy đơn');
     $headerBg = $isConfirmed ? 'linear-gradient(135deg,#059669 0%,#10b981 100%)' : 'linear-gradient(135deg,#e11d48 0%,#f43f5e 100%)';
     $titleText = $isConfirmed ? "Đơn #{$code} đã được chủ sân duyệt" : "Thông báo hủy đơn đặt sân #{$code}";
+    $holdMins = max(1, (int) (function_exists('system_setting') ? system_setting('hold_minutes', (string) (defined('HOLD_MINUTES') ? HOLD_MINUTES : 15)) : (defined('HOLD_MINUTES') ? HOLD_MINUTES : 15)));
     $leadText = $isConfirmed
         ? ($paymentStatus === 'unpaid' && $depositAmt > 0
-            ? "Chủ sân đã xác nhận lịch chơi của bạn. Vui lòng chuyển khoản tiền cọc <strong>{$depositFmt}</strong> trong vòng <strong>15 phút</strong> để hoàn tất giữ sân và nhận mã QR."
+            ? "Chủ sân đã xác nhận lịch chơi của bạn. Vui lòng chuyển khoản tiền cọc <strong>{$depositFmt}</strong> trong vòng <strong>{$holdMins} phút</strong> để hoàn tất giữ sân và nhận mã QR."
             : 'Đơn đặt sân của bạn đã được xác nhận thành công. Vui lòng có mặt đúng giờ tại sân.')
         : "Đơn đặt sân của bạn đã chuyển sang trạng thái <strong>Đã hủy</strong>.<br><strong>Người thực hiện:</strong> {$actorLabel}<br><strong>Lý do:</strong> {$safeReason}";
     $reasonRow = !$isConfirmed

@@ -96,6 +96,14 @@ run_api([
         return public_profile(current_user());
     },
 
+    'oauth_providers' => function () {
+        return [
+            'providers' => oauth_providers_status(),
+            'googleUrl' => url('/auth/google'),
+            'facebookUrl' => url('/auth/facebook'),
+        ];
+    },
+
     'forgot' => function () {
         $email = mb_strtolower(in_str('email'));
         if (!valid_email($email)) fail('Email chưa đúng định dạng. Ví dụ: minhquan@gmail.com.');

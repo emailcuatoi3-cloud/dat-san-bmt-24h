@@ -7,7 +7,7 @@ function current_user(): ?array
         $loaded = true;
         $id = $_SESSION['user_id'] ?? null;
         if ($id) {
-            $user = q_one('SELECT id, email, full_name, phone, address, role, business_name, status, favorites, created_at FROM users WHERE id = ?', [$id]);
+            $user = q_one('SELECT id, email, full_name, phone, address, role, business_name, status, oauth_provider, avatar, favorites, created_at FROM users WHERE id = ?', [$id]);
             if ($user && $user['role'] === 'customer') {
                 // Tự động đồng bộ quyền chủ sân nếu người dùng đã có yêu cầu đăng ký chủ sân được duyệt
                 $approvedReq = q_one("SELECT business_name FROM owner_requests WHERE user_id = ? AND status = 'approved' ORDER BY reviewed_at DESC, id DESC LIMIT 1", [$id]);
@@ -47,22 +47,40 @@ function login_user(int $id): void
 {
     if (!headers_sent()) session_regenerate_id(true);
     $_SESSION['user_id'] = $id;
-    unset($_SESSION['staff_id'], $_SESSION['staff_owner_id'], $_SESSION['staff_name'], $_SESSION['staff_email'], $_SESSION['staff_phone'], $_SESSION['staff_role_name'], $_SESSION['staff_permissions']);
+    unset($_SESSION['staff_id'], $_SESSION['staff_owner_id'], $_SESSION['staff_court_id'], $_SESSION['staff_name'], $_SESSION['staff_email'], $_SESSION['staff_phone'], $_SESSION['staff_role_name'], $_SESSION['staff_permissions']);
 }
 
 /** Lấy thông tin tài khoản nhân viên cơ sở đang đăng nhập (hoặc null nếu là chủ sân / khách / admin). */
 function current_staff(): ?array
 {
     if (empty($_SESSION['staff_id'])) return null;
-    return [
+    static $cached = null;
+    if ($cached !== null) return $cached;
+    // Tự động đồng bộ quyền, sân phụ trách và chức vụ mới nhất từ CSDL
+    $st = q_one('SELECT * FROM owner_staff WHERE id = ?', [$_SESSION['staff_id']]);
+    if ($st) {
+        $_SESSION['staff_name'] = (string) $st['full_name'];
+        $_SESSION['staff_role_name'] = (string) $st['role_name'];
+        $_SESSION['staff_court_id'] = !empty($st['court_id']) ? (string) $st['court_id'] : null;
+        $_SESSION['staff_permissions'] = is_array($st['permissions']) ? $st['permissions'] : jd($st['permissions'] ?? '[]');
+    }
+    $courtId = $_SESSION['staff_court_id'] ?? null;
+    $courtName = '';
+    if ($courtId) {
+        $courtName = (string) (q_val('SELECT name FROM courts WHERE id = ?', [$courtId]) ?: '');
+    }
+    $cached = [
         'id' => (string) $_SESSION['staff_id'],
         'ownerId' => (int) ($_SESSION['staff_owner_id'] ?? 0),
+        'courtId' => $courtId,
+        'courtName' => $courtName,
         'name' => (string) ($_SESSION['staff_name'] ?? 'Nhân viên'),
         'email' => (string) ($_SESSION['staff_email'] ?? ''),
         'phone' => (string) ($_SESSION['staff_phone'] ?? ''),
         'roleName' => (string) ($_SESSION['staff_role_name'] ?? 'Nhân viên'),
         'permissions' => is_array($_SESSION['staff_permissions'] ?? null) ? $_SESSION['staff_permissions'] : jd($_SESSION['staff_permissions'] ?? '[]'),
     ];
+    return $cached;
 }
 
 /** Kiểm tra người đang thao tác có phải là nhân viên được ủy quyền hay không. */
@@ -100,6 +118,7 @@ function login_staff(array $st): void
     $_SESSION['user_id'] = (int) $st['owner_id'];
     $_SESSION['staff_id'] = (string) $st['id'];
     $_SESSION['staff_owner_id'] = (int) $st['owner_id'];
+    $_SESSION['staff_court_id'] = !empty($st['court_id']) ? (string) $st['court_id'] : null;
     $_SESSION['staff_name'] = (string) $st['full_name'];
     $_SESSION['staff_email'] = (string) $st['email'];
     $_SESSION['staff_phone'] = (string) ($st['phone'] ?? '');
@@ -187,7 +206,7 @@ function activate_sudo(int $seconds = 900): void
  */
 function get_auth_redirect_target(?string $explicit = null, ?string $role = null): string
 {
-    $authPages = ['/dang-nhap', '/dang-ky', '/dang-ky-chu-san', '/quen-mat-khau', '/dat-lai-mat-khau', '/dang-xuat'];
+    $authPages = ['/dang-nhap', '/dang-ky', '/dang-ky-chu-san', '/quen-mat-khau', '/dat-lai-mat-khau', '/dang-xuat', '/auth/google', '/auth/google/callback', '/auth/facebook', '/auth/facebook/callback'];
     $cleanPath = function (?string $target) use ($authPages): ?string {
         if (!$target) return null;
         $target = trim(rawurldecode($target));
@@ -265,6 +284,8 @@ function public_profile(?array $u): ?array
         'role' => $u['role'],
         'businessName' => $u['business_name'],
         'status' => $u['status'],
+        'oauthProvider' => $u['oauth_provider'] ?? null,
+        'avatar' => $u['avatar'] ?? '',
         'favorites' => jd($u['favorites']),
         'createdAt' => iso($u['created_at']),
     ];

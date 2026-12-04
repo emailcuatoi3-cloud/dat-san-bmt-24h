@@ -371,12 +371,32 @@ const BOOKING_SELECT = 'SELECT b.*, c.slug AS court_slug, c.address AS court_add
 /** Đơn đã duyệt và đã hết giờ chơi thì tự chốt Hoàn thành trong CSDL. */
 function auto_complete_bookings(): void
 {
-    $rows = q_all("SELECT id, booking_date, slots FROM bookings WHERE status = 'confirmed' AND booking_date <= CURDATE()");
-    $ids = [];
+    $rows = q_all("SELECT id, code, court_id, court_name, booking_date, slots, customer_id, customer_phone FROM bookings WHERE status = 'confirmed' AND booking_date <= CURDATE() AND NOT (source = 'online' AND payment_status = 'unpaid' AND deposit_amount > 0)");
+    $doneRows = [];
     foreach ($rows as $r) {
-        if (session_ended($r['booking_date'], jd($r['slots']))) $ids[] = $r['id'];
+        if (session_ended($r['booking_date'], jd($r['slots']))) $doneRows[] = $r;
     }
-    if ($ids) q('UPDATE bookings SET status = \'completed\' WHERE id IN (' . in_list($ids) . ')', $ids);
+    if (!$doneRows) return;
+    $ids = array_column($doneRows, 'id');
+    q('UPDATE bookings SET status = \'completed\' WHERE id IN (' . in_list($ids) . ')', $ids);
+    if (function_exists('push_notification') && function_exists('resolve_booking_customer_id')) {
+        foreach ($doneRows as $dr) {
+            if (q_val('SELECT id FROM reviews WHERE booking_id = ?', [$dr['id']])) continue;
+            $cid = resolve_booking_customer_id($dr);
+            if ($cid > 0) {
+                push_notification(
+                    $cid,
+                    'Đánh giá sân sau lượt chơi #' . $dr['code'],
+                    'Lượt chơi tại ' . ($dr['court_name'] ?: 'sân thể thao') . ' đã kết thúc. Hãy để lại đánh giá sao giúp cộng đồng nhé!',
+                    'review',
+                    '/tai-khoan?tab=history&review=' . $dr['code'],
+                    'review_invite:' . $dr['code'],
+                    'customer',
+                    ['kind' => 'review_invite', 'action' => 'review', 'bookingId' => $dr['id'], 'bookingCode' => $dr['code'], 'courtId' => $dr['court_id'], 'courtName' => $dr['court_name']]
+                );
+            }
+        }
+    }
 }
 
 function auto_cancel_expired_holds(): void
@@ -385,9 +405,11 @@ function auto_cancel_expired_holds(): void
         ensure_sitemap_schema();
     }
     $expiredRows = q_all(
-        "SELECT id, extras, action_log FROM bookings
-         WHERE source = 'online' AND status IN ('pending', 'confirmed') AND payment_status = 'unpaid'
-           AND hold_expires_at IS NOT NULL AND hold_expires_at <= NOW()"
+        "SELECT b.id, b.code, b.court_id, b.court_name, b.customer_id, b.customer_name, b.customer_phone, b.booking_date, b.start_slot, b.extras, b.action_log, c.owner_id
+         FROM bookings b
+         LEFT JOIN courts c ON c.id = b.court_id
+         WHERE b.source = 'online' AND b.status IN ('pending', 'confirmed') AND b.payment_status = 'unpaid'
+           AND b.hold_expires_at IS NOT NULL AND b.hold_expires_at <= NOW()"
     );
     if (!$expiredRows) return;
     foreach ($expiredRows as $er) {
@@ -397,6 +419,45 @@ function auto_cancel_expired_holds(): void
             q("UPDATE bookings SET status = 'cancelled', cancel_reason = 'Hết thời gian giữ chỗ (15 phút) do chưa thanh toán tiền cọc.', cancelled_by = 'system', action_log = ? WHERE id = ?", [$newLog, $er['id']]);
         } catch (Throwable $e) {
             q("UPDATE bookings SET status = 'cancelled', cancel_reason = 'Hết thời gian giữ chỗ (15 phút) do chưa thanh toán tiền cọc.' WHERE id = ?", [$er['id']]);
+        }
+        if (function_exists('push_notification')) {
+            $cid = function_exists('resolve_booking_customer_id') ? resolve_booking_customer_id($er) : (int) ($er['customer_id'] ?? 0);
+            if ($cid > 0) {
+                push_notification(
+                    $cid,
+                    'Đơn #' . $er['code'] . ' đã hủy do hết hạn giữ chỗ 15 phút',
+                    'Lịch tại ' . ($er['court_name'] ?: 'sân thể thao') . ' đã mở lại cho người chơi khác vì chưa chuyển cọc đúng hạn.',
+                    'booking',
+                    '/dat-san',
+                    'hold_expired_cust:' . $er['code'],
+                    'customer',
+                    ['kind' => 'hold_expired', 'bookingId' => $er['id'], 'bookingCode' => $er['code']]
+                );
+            }
+            $ownerId = (int) ($er['owner_id'] ?? 0);
+            if ($ownerId > 0) {
+                push_notification(
+                    $ownerId,
+                    'Hết hạn giữ chỗ 15p · Đơn #' . $er['code'],
+                    ($er['customer_name'] ?: 'Khách') . ' chưa chuyển cọc kịp thời. Khung giờ ' . ($er['start_slot'] ?: '') . ' ngày ' . date('d/m/Y', strtotime($er['booking_date'])) . ' đã được mở lại.',
+                    'booking',
+                    '/chu-san?tab=bookings',
+                    'hold_expired_owner:' . $er['code'],
+                    'owner',
+                    ['ownerPref' => 'cancel', 'kind' => 'hold_expired', 'bookingId' => $er['id'], 'bookingCode' => $er['code']]
+                );
+            }
+            if (function_exists('notify_admins')) {
+                notify_admins(
+                    'Hết hạn giữ chỗ 15p · Đơn #' . $er['code'],
+                    ($er['customer_name'] ?: 'Khách') . ' quá hạn thanh toán cọc tại ' . ($er['court_name'] ?: 'sân') . '.',
+                    'booking',
+                    '/quan-tri?tab=bookings',
+                    'adm_hold_exp:' . $er['code'],
+                    ['kind' => 'hold_expired', 'bookingId' => $er['id'], 'bookingCode' => $er['code']],
+                    'bookings'
+                );
+            }
         }
     }
 
@@ -804,7 +865,7 @@ function map_invoice(array $b): array
     ];
 }
 
-/** Hóa đơn từ các lượt chơi đã hoàn thành. $where/$params lọc thêm trên bảng b. */
+/** Hóa đơn từ các lượt chơi đã xác nhận hoặc đã hoàn thành. $where/$params lọc thêm trên bảng b. */
 function invoices_where(string $where = '1=1', array $params = []): array
 {
     auto_complete_bookings();
@@ -812,7 +873,9 @@ function invoices_where(string $where = '1=1', array $params = []): array
     $list = [];
     foreach ($rows as $r) {
         $b = map_booking($r);
-        if ($b['status'] === 'completed') $list[] = map_invoice($b);
+        if (in_array($b['status'], ['completed', 'confirmed'], true)) {
+            $list[] = map_invoice($b);
+        }
     }
     return $list;
 }
@@ -942,13 +1005,19 @@ function approve_deposit(array $b, string $status): void
     $full = $b['payment_method'] === 'vietqr-full' || (int) $b['deposit_amount'] >= (int) $b['total_price'];
     q('UPDATE bookings SET payment_status = ? WHERE id = ?', [$full ? 'paid' : 'deposit_paid', $b['id']]);
 
-    $targetUserId = (int) ($b['customer_id'] ?? 0);
-    if (!$targetUserId && !empty($b['customer_phone'])) {
-        $targetUserId = (int) q_val('SELECT id FROM users WHERE phone = ?', [$b['customer_phone']]);
-    }
+    $targetUserId = function_exists('resolve_booking_customer_id') ? resolve_booking_customer_id($b) : (int) ($b['customer_id'] ?? 0);
     if ($targetUserId > 0) {
         $payText = $full ? 'toàn bộ tiền sân' : 'tiền cọc ' . number_format((int) $b['deposit_amount'], 0, ',', '.') . 'đ';
-        push_notification($targetUserId, 'Xác nhận thanh toán đơn #' . $b['code'] . ' thành công!', 'Hệ thống đã nhận ' . $payText . ' cho đơn đặt sân tại ' . ($b['court_name'] ?: 'sân thể thao') . '. Lịch đặt của bạn đã chính thức được giữ chỗ!', 'payment', '/tai-khoan?tab=history');
+        push_notification(
+            $targetUserId,
+            'Xác nhận thanh toán đơn #' . $b['code'] . ' thành công!',
+            'Hệ thống đã nhận ' . $payText . ' cho đơn đặt sân tại ' . ($b['court_name'] ?: 'sân thể thao') . '. Vé QR đặt sân của bạn đã sẵn sàng!',
+            'payment',
+            '/don-dat-san/' . $b['code'] . '?ve=1',
+            'paid_cust:' . $b['code'],
+            'customer',
+            ['kind' => 'deposit_paid', 'bookingId' => $b['id'], 'bookingCode' => $b['code']]
+        );
     }
 }
 
@@ -1063,6 +1132,17 @@ function create_owner_request(array $user, array $d): array
         $phone, $user['email'], mb_substr($address, 0, 255), $sports, $count, mb_substr(trim((string) ($d['note'] ?? '')), 0, 1000),
         !empty($savedImages) ? j($savedImages) : null,
     ]);
+    if (function_exists('notify_admins')) {
+        notify_admins(
+            'Hồ sơ đăng ký chủ sân mới: ' . $business,
+            ($d['contactName'] ?? $user['full_name'] ?: $user['email']) . " đăng ký cơ sở ({$count} sân) tại {$address}.",
+            'system',
+            '/quan-tri?tab=accounts&sub=owners',
+            'adm_or:' . $id,
+            ['kind' => 'owner_request', 'requestId' => $id],
+            'accounts'
+        );
+    }
     return map_owner_request(q_one('SELECT * FROM owner_requests WHERE id = ?', [$id]));
 }
 

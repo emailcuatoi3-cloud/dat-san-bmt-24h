@@ -21,6 +21,7 @@ define('DB_USER', getenv('DB_USER') ?: 'root');
 define('DB_PASS', getenv('DB_PASS') !== false ? getenv('DB_PASS') : '');
 
 // ---- Thông tin website ----
+define('APP_URL', rtrim(trim((string)(getenv('APP_URL') ?: '')), '/'));
 define('SITE_NAME', 'Đặt Sân BMT 24H');
 define('HOTLINE', '0262 399 8888');
 define('SUPPORT_EMAIL', 'hotro@datsanbmt24h.vn');
@@ -39,12 +40,17 @@ define('HOLD_MINUTES', 15);
 define('AUTO_CONFIRM_SECONDS', 5);
 /** Chỉ cho hủy khi còn cách giờ chơi từ số giờ này trở lên */
 define('CANCEL_CUTOFF_HOURS', 4);
+/** Thời gian chờ giữa 2 lượt quay vòng quay ưu đãi (giờ - 168h = 1 tuần 1 lần) */
+define('WHEEL_COOLDOWN_HOURS', 168);
 
 // ---- Key API (điền trong .env) ----
-define('GOOGLE_CLIENT_ID', getenv('GOOGLE_CLIENT_ID') ?: '');
-define('GOOGLE_CLIENT_SECRET', getenv('GOOGLE_CLIENT_SECRET') ?: '');
-define('FACEBOOK_APP_ID', getenv('FACEBOOK_APP_ID') ?: '');
-define('FACEBOOK_APP_SECRET', getenv('FACEBOOK_APP_SECRET') ?: '');
+define('GOOGLE_CLIENT_ID', trim((string) (getenv('GOOGLE_CLIENT_ID') ?: '')));
+define('GOOGLE_CLIENT_SECRET', trim((string) (getenv('GOOGLE_CLIENT_SECRET') ?: '')));
+define('GOOGLE_REDIRECT_URI', trim((string) (getenv('GOOGLE_REDIRECT_URI') ?: '')));
+define('FACEBOOK_APP_ID', trim((string) (getenv('FACEBOOK_APP_ID') ?: '')));
+define('FACEBOOK_APP_SECRET', trim((string) (getenv('FACEBOOK_APP_SECRET') ?: '')));
+define('FACEBOOK_REDIRECT_URI', trim((string) (getenv('FACEBOOK_REDIRECT_URI') ?: '')));
+define('FACEBOOK_GRAPH_VERSION', trim((string) (getenv('FACEBOOK_GRAPH_VERSION') ?: 'v20.0')));
 define('CHATBOT_PROVIDER', strtolower(trim((string)(getenv('CHATBOT_PROVIDER') ?: 'gemini'))));
 define('CHATBOT_API_KEY', getenv('CHATBOT_API_KEY') ?: '');
 define('CHATBOT_MODEL', trim((string)(getenv('CHATBOT_MODEL') ?: 'gemini-flash-lite-latest')));

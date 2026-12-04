@@ -59,13 +59,22 @@ function social_auth_buttons(string $action = 'login'): void
 {
     $verb = $action === 'login' ? 'Đăng nhập với' : 'Đăng ký với';
     $btn = 'flex w-full cursor-pointer items-center justify-center gap-2.5 whitespace-nowrap rounded-md border border-background-300 bg-white px-3 py-2.5 text-sm font-semibold text-foreground-900 transition-colors hover:border-primary-300 hover:bg-primary-50/50';
+    $flash = oauth_consume_flash_error();
+    $flashMsg = $flash['message'] ?? '';
+    $noticeCls = $flashMsg !== ''
+        ? 'mt-3 flex items-start gap-2.5 rounded-md border border-accent-300 bg-accent-50 px-3.5 py-2.5'
+        : 'mt-3 hidden items-start gap-2.5 rounded-md border border-primary-200 bg-primary-50 px-3.5 py-2.5';
+    $noticeIconCls = $flashMsg !== '' ? 'ri-error-warning-line mt-0.5 text-accent-700' : 'ri-information-line mt-0.5 text-primary-600';
+    $noticeTextCls = $flashMsg !== '' ? 'text-xs leading-relaxed text-accent-900' : 'text-xs leading-relaxed text-primary-800';
+    $googleReady = oauth_is_configured('google') ? '1' : '0';
+    $facebookReady = oauth_is_configured('facebook') ? '1' : '0';
     ?>
 <div data-social="<?= e($action) ?>">
   <div class="flex flex-col gap-3">
-    <button type="button" data-provider="Google" class="<?= $btn ?>"><span class="flex h-5 w-5 items-center justify-center text-accent-600"><i class="ri-google-fill text-base" aria-hidden="true"></i></span><?= $verb ?> Google</button>
-    <button type="button" data-provider="Facebook" class="<?= $btn ?>"><span class="flex h-5 w-5 items-center justify-center text-primary-600"><i class="ri-facebook-circle-fill text-base" aria-hidden="true"></i></span><?= $verb ?> Facebook</button>
+    <button type="button" data-provider="Google" data-oauth-key="google" data-oauth-configured="<?= $googleReady ?>" data-oauth-url="<?= e(url('/auth/google')) ?>" class="<?= $btn ?>"><span class="flex h-5 w-5 items-center justify-center text-accent-600"><i class="ri-google-fill text-base" aria-hidden="true"></i></span><?= $verb ?> Google</button>
+    <button type="button" data-provider="Facebook" data-oauth-key="facebook" data-oauth-configured="<?= $facebookReady ?>" data-oauth-url="<?= e(url('/auth/facebook')) ?>" class="<?= $btn ?>"><span class="flex h-5 w-5 items-center justify-center text-primary-600"><i class="ri-facebook-circle-fill text-base" aria-hidden="true"></i></span><?= $verb ?> Facebook</button>
   </div>
-  <div data-social-notice class="mt-3 hidden items-start gap-2.5 rounded-md border border-primary-200 bg-primary-50 px-3.5 py-2.5"><i class="ri-information-line mt-0.5 text-primary-600" aria-hidden="true"></i><p class="text-xs leading-relaxed text-primary-800"></p></div>
+  <div data-social-notice class="<?= $noticeCls ?>"><i class="<?= $noticeIconCls ?>" aria-hidden="true"></i><p class="<?= $noticeTextCls ?>"><?= e($flashMsg) ?></p></div>
 </div>
 <div class="my-5 flex items-center gap-3"><span class="h-px flex-1 bg-background-200"></span><span class="whitespace-nowrap text-xs text-foreground-500">hoặc dùng email</span><span class="h-px flex-1 bg-background-200"></span></div>
 <?php

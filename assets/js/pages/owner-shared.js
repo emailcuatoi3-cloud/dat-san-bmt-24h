@@ -1,11 +1,11 @@
 /**
  * Dùng chung cho kênh chủ sân: trạng thái dữ liệu, nút, ô nhập, khung hộp thoại, thẻ thống kê.
  */
-import { APP, PAGE, api, esc, openModal, formatVnd } from '../core/ui.js?v=20261122_03';
-import { slotEndTime, formatLongDate } from '../lib/format.js';
+import { APP, PAGE, api, esc, openModal, formatVnd } from '../core/ui.js?v=20261123_04';
+import { slotEndTime, formatLongDate } from '../lib/format.js?v=20261123_04';
 
 export const TODAY = APP.today;
-export const S = { courts: [], trash: [], bookings: [], blocked: {}, unreplied: 0 };
+export const S = { courts: [], trash: [], bookings: [], blocked: {}, blockedList: [], unreplied: 0 };
 export const main = () => document.getElementById('owner-main');
 export const actions = () => document.getElementById('owner-actions');
 
@@ -22,7 +22,8 @@ export function refreshBadges() {
     el.textContent = n > 99 ? '99+' : n;
     el.classList.toggle('hidden', !n);
   };
-  set(document.getElementById('owner-bell'), pending);
+  if (typeof window.__refreshOwnerBell === 'function') window.__refreshOwnerBell();
+  else set(document.getElementById('owner-bell'), pending);
   set(document.querySelector('[data-badge="bookings"]'), pending);
   set(document.querySelector('[data-badge="reviews"]'), S.unreplied);
 }
@@ -33,6 +34,7 @@ export const BTN_OUT = 'inline-flex cursor-pointer items-center justify-center g
 export const BTN_SM = 'inline-flex cursor-pointer items-center justify-center gap-1 whitespace-nowrap rounded-md border border-background-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-foreground-800 transition-colors hover:border-primary-400 hover:text-primary-700 disabled:opacity-60';
 export const BTN_SM_PRI = 'inline-flex cursor-pointer items-center justify-center gap-1 whitespace-nowrap rounded-md bg-primary-500 px-2.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-primary-600 disabled:opacity-60';
 export const BTN_SM_DANGER = 'inline-flex cursor-pointer items-center justify-center gap-1 whitespace-nowrap rounded-md border border-accent-200 bg-accent-50 px-2.5 py-1.5 text-xs font-semibold text-accent-800 transition-colors hover:border-accent-400 disabled:opacity-60';
+export const BTN_DANGER = 'inline-flex cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-md bg-accent-600 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-accent-700 disabled:cursor-not-allowed disabled:opacity-60';
 export const INPUT = 'w-full rounded-md border border-background-300 bg-white px-3 py-2.5 text-sm text-foreground-900 outline-none transition-colors focus:border-primary-500 focus:ring-2 focus:ring-primary-100';
 export const LABEL = 'mb-1.5 block text-xs font-semibold text-foreground-700';
 export const CARD = 'rounded-lg border border-background-200 bg-white';
@@ -65,7 +67,7 @@ export function modal(title, body, footer = '', size = 'max-w-lg') {
     size,
     html: `<div class="flex items-center justify-between gap-3 border-b border-background-200 px-5 py-4"><h2 class="font-heading text-lg font-extrabold text-foreground-950">${title}</h2><button type="button" data-close aria-label="Đóng" class="flex h-9 w-9 cursor-pointer items-center justify-center rounded-md text-foreground-500 hover:bg-background-100"><i class="ri-close-line text-xl" aria-hidden="true"></i></button></div>
       <div class="px-5 py-4">${body}</div>
-      ${footer ? `<div class="flex flex-col-reverse gap-2 border-t border-background-200 px-5 py-4 sm:flex-row sm:justify-end">${footer}</div>` : ''}`,
+      ${footer ? `<div class="flex flex-col-reverse gap-2 border-t border-background-200 px-5 py-4 sm:flex-row sm:flex-wrap sm:justify-end">${footer}</div>` : ''}`,
   });
 }
 

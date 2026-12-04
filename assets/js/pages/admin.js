@@ -1,14 +1,15 @@
 /**
  * TRANG QUẢN TRỊ — vẽ từng mục theo ?tab=, dữ liệu lấy từ api/admin.php.
  */
-import { api, esc, toast, confirmBox, setBusy, formData, on, statusBadge, emptyState, loadingBlock, errorBlock, formatDateTime, downloadCsv } from '../core/ui.js?v=20261123_04';
+import { api, esc, toast, confirmBox, setBusy, formData, on, statusBadge, emptyState, loadingBlock, errorBlock, formatDateTime, downloadCsv, url } from '../core/ui.js?v=20261123_04';
+import { mountDashboardNotificationBell } from '../core/notificationCenter.js?v=20261203_04';
 import { openInvoiceModal, invoiceBadge, filterByDate, exportInvoices } from '../core/invoice.js';
 import { mountStatsDashboard } from '../core/statsDashboard.js?v=20261130_04';
 import { describeDiscount, describeConditions, promotionState } from '../lib/promotions.js';
 import {
   PAGE, TODAY, main, actions, BTN, BTN_OUT, BTN_SM, BTN_SM_PRI, BTN_SM_DANGER, INPUT, LABEL, CARD,
   chip, statCard, sectionTitle, modal, slotText, dateText, longDate, money, sourceBadge,
-} from './owner-shared.js?v=20261202_02';
+} from './owner-shared.js?v=20261203_04';
 
 const ROLE = { customer: 'Khách hàng', owner: 'Chủ sân', admin: 'Quản trị viên' };
 const C = {}; // bộ nhớ đệm dữ liệu từng mục
@@ -2143,7 +2144,7 @@ async function renderSitemapReports() {
           <div><label class="${LABEL}">Số tài khoản nhận cọc</label><input name="bank_account" value="${esc(cfg.bank_account || '')}" class="${INPUT}"></div>
           <div><label class="${LABEL}">Tên chủ tài khoản</label><input name="bank_holder" value="${esc(cfg.bank_holder || '')}" class="${INPUT}"></div>
           <div><label class="${LABEL}">Tỷ lệ cọc mặc định (%)</label><input type="number" name="deposit_rate" min="10" max="100" value="${esc(cfg.deposit_rate || '30')}" class="${INPUT}"></div>
-          <div><label class="${LABEL}">Thời gian giữ chỗ chờ cọc (phút)</label><input type="number" name="hold_minutes" min="1" max="30" value="${esc(cfg.hold_minutes || '5')}" class="${INPUT}"></div>
+          <div><label class="${LABEL}">Thời gian giữ chỗ chờ cọc (phút)</label><input type="number" name="hold_minutes" min="1" max="30" value="${esc(cfg.hold_minutes || '15')}" class="${INPUT}"></div>
         </div>
         <div class="flex justify-end"><button type="submit" class="${BTN}"><i class="ri-save-line"></i>Lưu cổng thanh toán</button></div>
       </form>`;
@@ -2220,14 +2221,97 @@ overlay?.addEventListener('click', () => {
           if (overlay) overlay.classList.add('hidden'); 
 });
 
-// Huy hiệu số việc cần xử lý trên thanh bên
-api('admin', 'overview').then((d) => {
-            C.overview = d;
-  const set = (k, n) => { const el = document.querySelector(`[data-badge="${k}"]`); if (el && n) {el.textContent = n; el.classList.remove('hidden'); } };
-          set('bookings', d.statuses.pending);
-          set('moderation', d.totals.openReports + d.totals.pendingReviews);
-          set('accounts', d.totals.pendingOwnerRequests);
-          set('owners', d.totals.pendingOwnerRequests);
-}).catch(() => { });
+// Huy hiệu số việc cần xử lý trên thanh bên + Chuông thông báo Quản trị realtime
+function updateAdminSidebarBadges(d) {
+  if (!d) return;
+  const set = (k, n) => {
+    const el = document.querySelector(`[data-badge="${k}"]`);
+    if (!el) return;
+    if (n > 0) {
+      el.textContent = n > 99 ? '99+' : n;
+      el.classList.remove('hidden');
+    } else {
+      el.classList.add('hidden');
+    }
+  };
+  set('bookings', d.statuses?.pending || 0);
+  set('moderation', (d.totals?.openReports || 0) + (d.totals?.pendingReviews || 0));
+  set('accounts', d.totals?.pendingOwnerRequests || 0);
+  set('owners', d.totals?.pendingOwnerRequests || 0);
+}
+
+const adminBellCtrl = mountDashboardNotificationBell({
+  wrapId: 'admin-notif-wrap',
+  bellBtnId: 'admin-bell-btn',
+  badgeId: 'admin-bell',
+  panelId: 'admin-notif-panel',
+  pushBtnId: 'admin-push-btn',
+  listId: 'admin-notif-list',
+  subId: 'admin-notif-sub',
+  defaultScope: 'admin',
+  getLiveSection: () => {
+    const d = C.overview;
+    if (!d) return { count: 0, html: '', subText: '' };
+    const t = d.totals || {};
+    const st = d.statuses || {};
+    const items = [];
+    if (t.pendingOwnerRequests > 0) {
+      items.push({
+        icon: 'ri-store-2-line text-primary-600',
+        title: `${t.pendingOwnerRequests} hồ sơ đăng ký chủ sân chờ duyệt`,
+        desc: 'Kiểm tra thông tin cơ sở và phê duyệt tài khoản đối tác.',
+        href: '/quan-tri?tab=accounts&sub=owners',
+      });
+    }
+    const modCount = (t.openReports || 0) + (t.pendingReviews || 0);
+    if (modCount > 0) {
+      items.push({
+        icon: 'ri-shield-check-line text-accent-600',
+        title: `${modCount} khiếu nại & đánh giá chờ kiểm duyệt`,
+        desc: `${t.openReports || 0} khiếu nại đang mở · ${t.pendingReviews || 0} đánh giá mới.`,
+        href: '/quan-tri?tab=moderation',
+      });
+    }
+    if (st.pending > 0) {
+      items.push({
+        icon: 'ri-calendar-todo-line text-amber-600',
+        title: `${st.pending} đơn đặt sân toàn hệ thống chờ duyệt`,
+        desc: 'Theo dõi các đơn quá lâu chưa được chủ sân phản hồi.',
+        href: '/quan-tri?tab=bookings',
+      });
+    }
+
+    const html = items.map((it) => `
+      <a href="${url(it.href)}" class="flex items-start gap-2.5 bg-background-50 px-3.5 py-2.5 hover:bg-background-200/70 transition-colors">
+        <span class="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-background-100"><i class="${it.icon} text-base" aria-hidden="true"></i></span>
+        <div class="min-w-0 flex-1">
+          <p class="truncate text-xs font-bold text-foreground-950">${esc(it.title)}</p>
+          <p class="mt-0.5 text-[11px] text-foreground-500">${esc(it.desc)}</p>
+        </div>
+      </a>`).join('');
+
+    const subText = items.length ? `${(t.pendingOwnerRequests || 0) + modCount} việc ưu tiên quản trị` : '';
+    return { count: 0, actionCount: (t.pendingOwnerRequests || 0) + modCount + (st.pending || 0), html, subText, dedupDbCodes: [] };
+  },
+  onAfterRender: ({ panel }) => {
+    // Hiển thị các tổng hợp chờ xử lý nhưng ưu tiên badge chuông theo tin chưa đọc DB (nếu cần đồng bộ)
+  },
+});
+
+async function refreshAdminOverviewBadges() {
+  try {
+    const d = await api('admin', 'overview');
+    C.overview = d;
+    updateAdminSidebarBadges(d);
+    adminBellCtrl?.refresh();
+  } catch {}
+}
+
+refreshAdminOverviewBadges();
+setInterval(() => {
+  if (!document.hidden) {
+    refreshAdminOverviewBadges();
+  }
+}, 5000);
 
           render();

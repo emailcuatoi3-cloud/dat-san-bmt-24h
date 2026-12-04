@@ -15,8 +15,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     elseif (!filter_var($old['email'], FILTER_VALIDATE_EMAIL)) $error = 'Email chưa đúng định dạng.';
     elseif (mb_strlen($old['message']) < 5) $error = 'Vui lòng nhập nội dung yêu cầu.';
     else {
+        $topic = in_array($old['subject'], $subjects, true) ? $old['subject'] : 'Yêu cầu khác';
         q('INSERT INTO contact_messages (name, phone, email, topic, message) VALUES (?,?,?,?,?)',
-            [mb_substr($old['full_name'], 0, 120), mb_substr($old['phone'], 0, 30), $old['email'], in_array($old['subject'], $subjects, true) ? $old['subject'] : 'Yêu cầu khác', mb_substr($old['message'], 0, 500)]);
+            [mb_substr($old['full_name'], 0, 120), mb_substr($old['phone'], 0, 30), $old['email'], $topic, mb_substr($old['message'], 0, 500)]);
+        if (function_exists('notify_admins')) {
+            notify_admins(
+                'Liên hệ mới: ' . $topic,
+                $old['full_name'] . ' (' . $old['email'] . '): ' . mb_substr($old['message'], 0, 140),
+                'system',
+                '/quan-tri?tab=moderation',
+                null,
+                ['kind' => 'contact'],
+                'moderation'
+            );
+        }
         redirect('/lien-he?gui=ok');
     }
 }

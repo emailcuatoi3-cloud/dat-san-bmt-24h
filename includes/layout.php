@@ -21,9 +21,13 @@ function tcls(bool $transparent, string $t, string $s, string $base = ''): strin
 function app_config(): array
 {
     $cfg = system_settings_all();
+    $u = current_user();
+    if ($u && function_exists('sync_user_notifications')) {
+        sync_user_notifications($u);
+    }
     return [
         'base' => base_path(),
-        'user' => public_profile(current_user()),
+        'user' => public_profile($u),
         'siteName' => $cfg['site_name'] ?: SITE_NAME,
         'hotline' => $cfg['hotline'] ?: HOTLINE,
         'supportEmail' => $cfg['support_email'] ?: SUPPORT_EMAIL,
@@ -77,29 +81,51 @@ function render_head(array $opt): void
   <link rel="stylesheet" href="<?= asset('vendor/remixicon/remixicon.css') ?>">
   <link rel="stylesheet" href="<?= asset('css/app.css') ?>">
   <style>
+    .hdr-desktop-nav { display: none; }
+    .hdr-desktop-actions { display: none; }
+    .hdr-mobile-actions { display: flex; }
+    .hdr-mobile-cta { display: none; }
+    .hdr-mobile-notif { display: none; }
+    .hdr-brand-sub { display: none; }
     .hdr-search-form { display: none; }
     .hdr-search-icon { display: flex; }
     .hdr-wide-only { display: none; }
     .hdr-compact-only { display: inline; }
-    .hdr-search-input { width: 84px; }
+    .hdr-search-input { width: 92px; }
+    @media (min-width: 400px) {
+      .hdr-mobile-notif { display: flex; }
+    }
+    @media (min-width: 480px) {
+      .hdr-brand-sub { display: block; }
+      .hdr-mobile-cta { display: inline-flex; }
+    }
     @media (min-width: 1240px) {
+      .hdr-desktop-nav { display: flex; }
+      .hdr-desktop-actions { display: flex; }
+      .hdr-mobile-actions { display: none; }
+      .hdr-brand-sub { display: none; }
+      #mobile-menu { display: none !important; }
+      #site-header nav { justify-content: flex-start; gap: 0.125rem; }
+      #site-header nav > a, #site-header nav > button { padding-left: 0.45rem; padding-right: 0.45rem; font-size: 0.8125rem; }
+    }
+    @media (min-width: 1380px) {
+      #site-header nav { justify-content: center; gap: 0.125rem; }
+      #site-header nav > a, #site-header nav > button { padding-left: 0.5rem; padding-right: 0.5rem; font-size: 0.8125rem; }
+    }
+    @media (min-width: 1420px) {
       .hdr-search-form { display: block; }
       .hdr-search-icon { display: none; }
+      .hdr-search-input { width: 96px; }
     }
-    @media (min-width: 1360px) {
-      .hdr-search-input { width: 112px; }
-      #site-header nav { justify-content: safe center; }
-    }
-    @media (min-width: 1500px) {
+    @media (min-width: 1520px) {
       .hdr-wide-only { display: inline-block; }
       .hdr-compact-only { display: none; }
-      .hdr-search-input { width: 126px; }
-      #site-header nav { justify-content: safe center; gap: 0.125rem; }
-      #site-header nav > a, #site-header nav > button { padding-left: 0.5rem; padding-right: 0.5rem; }
+      .hdr-search-input { width: 108px; }
     }
-    @media (min-width: 1680px) {
-      .hdr-search-input { width: 176px; }
-      #site-header nav { gap: 0.25rem; }
+    @media (min-width: 1660px) {
+      .hdr-brand-sub { display: block; }
+      .hdr-search-input { width: 156px; }
+      #site-header nav { justify-content: center; gap: 0.25rem; }
       #site-header nav > a, #site-header nav > button { padding-left: 0.625rem; padding-right: 0.625rem; font-size: 0.875rem; }
     }
   </style>
@@ -209,6 +235,24 @@ function render_page(array $opt, callable $content): void
 <?php
 }
 
+/** CSS dùng chung cho thanh bên (sidebar) của Kênh chủ sân và Trang quản trị. */
+function render_dashboard_sidebar_styles(): void
+{
+    ?>
+<style>
+  #owner-sidebar {
+    background: linear-gradient(180deg, #063829 0%, #05271d 55%, #041310 100%) !important;
+    color: #ffffff !important;
+    border-right: 1px solid rgba(255, 255, 255, 0.1) !important;
+  }
+  #owner-sidebar .ow-nav-group { color: rgba(167, 243, 208, 0.55); }
+  #owner-sidebar .ow-nav-item { color: rgba(236, 253, 245, 0.84); }
+  #owner-sidebar .ow-nav-item:hover { background: rgba(255, 255, 255, 0.1); color: #ffffff; }
+  #owner-sidebar .ow-nav-item.is-active { background: #0B9664 !important; color: #ffffff !important; box-shadow: 0 4px 12px rgba(11, 150, 100, 0.3); }
+</style>
+<?php
+}
+
 function render_toast_root(): void
 {
     echo '<div id="toast-root" class="pointer-events-none fixed inset-x-0 bottom-5 z-[130] flex flex-col items-center gap-2 px-4"></div><div id="modal-root"></div>';
@@ -277,14 +321,14 @@ function render_site_header(bool $tr): void
       </div>
       <div class="flex flex-col justify-center leading-tight">
         <div class="flex items-center gap-1.5">
-          <span <?= tcls($tr, 'text-white', 'text-foreground-950', 'font-heading text-base md:text-lg font-black tracking-tight leading-none group-hover:text-primary-400 transition-colors') ?>>ĐẶT SÂN BMT</span>
+          <span <?= tcls($tr, 'text-white', 'text-foreground-950', 'font-heading text-sm sm:text-base md:text-lg font-black tracking-tight leading-none whitespace-nowrap group-hover:text-primary-400 transition-colors') ?>>ĐẶT SÂN BMT</span>
           <span class="inline-flex items-center justify-center rounded-md bg-gradient-to-r from-primary-500 to-emerald-500 px-1.5 py-0.5 text-[10px] md:text-xs font-black tracking-wider text-white shadow-sm ring-1 ring-white/20">24H</span>
         </div>
-        <span class="mt-0.5 text-[10px] md:text-[11px] font-semibold text-primary-400 tracking-wider hidden sm:block">ĐẶT SÂN THỂ THAO BUÔN MA THUỘT</span>
+        <span class="hdr-brand-sub mt-0.5 text-[10px] md:text-[11px] font-semibold text-primary-400 tracking-wider whitespace-nowrap">ĐẶT SÂN THỂ THAO BUÔN MA THUỘT</span>
       </div>
     </a>
 
-    <nav class="hidden min-w-0 flex-1 items-center justify-start gap-0.5 overflow-x-auto lg:flex" style="scrollbar-width:none" aria-label="Điều hướng chính">
+    <nav class="hdr-desktop-nav min-w-0 flex-1 items-center justify-start gap-0.5" aria-label="Điều hướng chính">
       <?php foreach ($navMain as $item): ?>
         <a href="<?= url($item[0] . ($item[2] && $item[2] !== 'all' ? '?sport=' . $item[2] : '')) ?>" <?= $navLink($isActive($item)) ?>><?= e($item[1]) ?></a>
       <?php endforeach; ?>
@@ -318,8 +362,8 @@ function render_site_header(bool $tr): void
     </div>
     <?php endforeach; ?>
 
-    <div class="hidden lg:flex items-center gap-1 shrink-0">
-      <?php $chip = 'flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2 py-1.5 text-xs font-semibold transition-colors'; ?>
+    <div class="hdr-desktop-actions items-center gap-1 shrink-0">
+      <?php $chip = 'flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1.5 text-xs font-semibold transition-colors'; ?>
       <?php if ($isAdmin): ?>
         <a href="<?= url($imp ? '/thoat-gia-lap' : '/quan-tri') ?>" title="Quản trị hệ thống" <?= tcls($tr, 'border-white/40 text-white hover:border-white hover:bg-white/15', 'border-accent-300 bg-accent-50 text-accent-800 hover:border-accent-400 hover:bg-accent-100', $chip) ?>>
           <i class="ri-shield-user-line text-sm" aria-hidden="true"></i>
@@ -331,7 +375,7 @@ function render_site_header(bool $tr): void
           <i class="ri-store-2-line text-sm" aria-hidden="true"></i>
           <span class="hdr-wide-only">Kênh chủ sân</span><span class="hdr-compact-only">Chủ sân</span>
         </a>
-      <?php else: ?>
+      <?php elseif (!$isAdmin): ?>
         <a href="<?= url('/dang-ky-chu-san') ?>" title="Đăng ký sân" <?= tcls($tr, 'border-white/40 text-white hover:border-white hover:bg-white/15', 'border-accent-300 bg-accent-50 text-accent-800 hover:border-accent-400 hover:bg-accent-100', $chip) ?>>
           <i class="ri-store-2-line text-sm" aria-hidden="true"></i>
           <span class="hdr-wide-only">Đăng ký sân</span><span class="hdr-compact-only">Đăng ký sân</span>
@@ -348,52 +392,11 @@ function render_site_header(bool $tr): void
         <i class="ri-heart-3-line text-lg" aria-hidden="true"></i>
         <span data-fav-count class="absolute -right-0.5 -top-0.5 <?= $favCount ? 'flex' : 'hidden' ?> h-4 min-w-[16px] items-center justify-center rounded-full bg-accent-500 px-1 text-[10px] font-bold text-background-950"><?= $favCount > 9 ? '9+' : $favCount ?></span>
       </a>
-      <?php if ($u):
-        $hdrNotifs = [];
-        try {
-          $hdrNotifs = q_all('SELECT id, title, body, link, is_read, created_at FROM notifications WHERE user_id = ? ORDER BY created_at DESC LIMIT 6', [(int) $u['id']]);
-        } catch (Throwable $e) {}
-      ?>
-      <div id="hdr-notif-wrap" class="relative">
-        <a href="<?= url('/tai-khoan?tab=notifications') ?>" id="hdr-notif-btn" aria-label="Thông báo" aria-expanded="false" <?= tcls($tr, 'text-white hover:bg-white/15', 'text-foreground-600 hover:bg-background-100 hover:text-primary-600', 'relative flex h-8 w-8 cursor-pointer items-center justify-center rounded-md transition-colors') ?>>
-          <i class="ri-notification-3-line text-lg" aria-hidden="true"></i>
-          <?php if ($unreadNotif): ?><span class="absolute -right-0.5 -top-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-primary-500 px-1 text-[10px] font-bold text-white"><?= $unreadNotif > 9 ? '9+' : $unreadNotif ?></span><?php endif; ?>
-        </a>
-        <div id="hdr-notif-panel" class="hidden absolute right-0 top-[calc(100%+10px)] z-50 w-80 overflow-hidden rounded-xl border border-background-200 bg-background-50 shadow-xl" style="width:320px;max-width:calc(100vw - 2rem)">
-          <div class="flex items-center justify-between gap-2 border-b border-background-200 bg-background-100 px-3.5 py-2.5">
-            <span class="font-heading text-xs font-bold uppercase tracking-wide text-foreground-900">Thông báo</span>
-            <?php if ($unreadNotif): ?><span class="rounded-full bg-primary-500 px-2 py-0.5 text-[10px] font-bold text-white"><?= $unreadNotif ?> mới</span><?php endif; ?>
-          </div>
-          <div class="max-h-80 divide-y divide-background-200 overflow-y-auto">
-            <?php if ($hdrNotifs): foreach ($hdrNotifs as $hn):
-              $hnHref = url($hn['link'] ?: '/tai-khoan?tab=notifications');
-              $hnUnread = empty($hn['is_read']);
-            ?>
-              <a href="<?= e($hnHref) ?>" class="flex items-start gap-2.5 px-3.5 py-2.5 text-left transition-colors hover:bg-background-100 <?= $hnUnread ? 'bg-primary-50/40' : '' ?>">
-                <span class="mt-1.5 h-2 w-2 shrink-0 rounded-full <?= $hnUnread ? 'bg-primary-500' : 'bg-background-300' ?>"></span>
-                <span class="min-w-0 flex-1">
-                  <span class="block truncate text-xs font-semibold text-foreground-950"><?= e($hn['title']) ?></span>
-                  <?php if (!empty($hn['body'])): ?><span class="mt-0.5 block line-clamp-2 text-[11px] text-foreground-500"><?= e($hn['body']) ?></span><?php endif; ?>
-                  <span class="mt-0.5 block text-[10px] text-foreground-400"><?= e(date('H:i d/m/Y', strtotime((string) $hn['created_at']))) ?></span>
-                </span>
-              </a>
-            <?php endforeach; else: ?>
-              <p class="p-4 text-center text-xs text-foreground-500">Chưa có thông báo nào.</p>
-            <?php endif; ?>
-          </div>
-          <div class="border-t border-background-200 bg-background-100 px-3.5 py-2 text-center">
-            <a href="<?= url('/tai-khoan?tab=notifications') ?>" class="text-xs font-semibold text-primary-600 hover:underline">Xem tất cả thông báo &rarr;</a>
-          </div>
-        </div>
-      </div>
-      <script>
-        (function(){
-          var w = document.getElementById('hdr-notif-wrap'), p = document.getElementById('hdr-notif-panel'), b = document.getElementById('hdr-notif-btn'), t = 0;
-          if (!w || !p || !b) return;
-          w.addEventListener('mouseenter', function(){ clearTimeout(t); p.classList.remove('hidden'); b.setAttribute('aria-expanded','true'); });
-          w.addEventListener('mouseleave', function(){ t = setTimeout(function(){ p.classList.add('hidden'); b.setAttribute('aria-expanded','false'); }, 180); });
-        })();
-      </script>
+      <?php if ($u): ?>
+      <button type="button" data-notif-toggle="desktop" aria-expanded="false" aria-haspopup="dialog" title="Thông báo" aria-label="Thông báo" <?= tcls($tr, 'text-white hover:bg-white/15', 'text-foreground-600 hover:bg-background-100 hover:text-primary-600', 'relative flex h-8 w-8 cursor-pointer items-center justify-center rounded-md transition-colors') ?>>
+        <i class="ri-notification-3-line text-lg" aria-hidden="true"></i>
+        <span data-notif-count data-notif-scope="all" class="notif-badge-red absolute -right-1 -top-1 <?= $unreadNotif ? 'flex' : 'hidden' ?> h-[18px] min-w-[18px] items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-extrabold text-white ring-2 ring-white"><?= $unreadNotif > 9 ? '9+' : $unreadNotif ?></span>
+      </button>
       <?php endif; ?>
       <?php render_language_toggle($tr); ?>
       <?php render_theme_toggle($tr); ?>
@@ -420,7 +423,7 @@ function render_site_header(bool $tr): void
               <a href="<?= url('/tai-khoan?tab=recurring') ?>" role="menuitem" class="flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-sm font-medium text-foreground-800 transition-colors hover:bg-background-100"><i class="ri-calendar-2-line text-base text-secondary-600" aria-hidden="true"></i>Lịch cố định của tôi</a>
               <a href="<?= url('/tai-khoan?tab=favorites') ?>" role="menuitem" class="flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-sm font-medium text-foreground-800 transition-colors hover:bg-background-100"><i class="ri-heart-3-line text-base text-accent-600" aria-hidden="true"></i>Sân yêu thích<?php if ($favCount): ?><span class="ml-auto rounded-full bg-accent-500 px-1.5 py-0.5 text-xs font-bold text-background-950"><?= $favCount ?></span><?php endif; ?></a>
               <a href="<?= url('/tai-khoan?tab=vouchers') ?>" role="menuitem" class="flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-sm font-medium text-foreground-800 transition-colors hover:bg-background-100"><i class="ri-coupon-3-line text-base text-primary-600" aria-hidden="true"></i>Ví voucher</a>
-              <a href="<?= url('/tai-khoan?tab=notifications') ?>" role="menuitem" class="flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-sm font-medium text-foreground-800 transition-colors hover:bg-background-100"><i class="ri-notification-3-line text-base text-foreground-500" aria-hidden="true"></i>Thông báo<?php if ($unreadNotif): ?><span class="ml-auto rounded-full bg-primary-500 px-1.5 py-0.5 text-xs font-bold text-white"><?= $unreadNotif ?></span><?php endif; ?></a>
+              <a href="<?= url('/tai-khoan?tab=notifications') ?>" role="menuitem" class="flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-sm font-medium text-foreground-800 transition-colors hover:bg-background-100"><i class="ri-notification-3-line text-base text-foreground-500" aria-hidden="true"></i>Thông báo<?php if ($unreadNotif): ?><span data-notif-count data-notif-scope="all" class="notif-badge-red ml-auto inline-flex items-center justify-center rounded-full bg-red-500 px-1.5 py-0.5 text-xs font-bold text-white"><?= $unreadNotif ?></span><?php else: ?><span data-notif-count data-notif-scope="all" class="notif-badge-red ml-auto hidden items-center justify-center rounded-full bg-red-500 px-1.5 py-0.5 text-xs font-bold text-white">0</span><?php endif; ?></a>
               <a href="<?= url('/tai-khoan?tab=password') ?>" role="menuitem" class="flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-sm font-medium text-foreground-800 transition-colors hover:bg-background-100"><i class="ri-lock-password-line text-base text-foreground-500" aria-hidden="true"></i>Đổi mật khẩu</a>
             </div>
             <?php if ($isOwner || $isAdmin): ?>
@@ -460,12 +463,24 @@ function render_site_header(bool $tr): void
       <a href="<?= url('/dat-san') ?>" class="whitespace-nowrap rounded-md bg-primary-500 px-3.5 py-2 text-sm font-semibold text-white transition-colors hover:bg-primary-600">Đặt sân</a>
     </div>
 
-    <button type="button" data-mobile-toggle aria-label="Mở menu" aria-expanded="false" <?= tcls($tr, 'text-white hover:bg-white/15', 'text-foreground-800 hover:bg-background-100', 'lg:hidden w-10 h-10 flex items-center justify-center rounded-md transition-colors') ?>>
-      <i class="ri-menu-line text-2xl" aria-hidden="true"></i>
-    </button>
+    <div class="hdr-mobile-actions items-center gap-1.5 shrink-0">
+      <?php if ($u): ?>
+      <button type="button" data-notif-toggle="mobile" aria-expanded="false" aria-haspopup="dialog" title="Thông báo" aria-label="Thông báo" <?= tcls($tr, 'text-white hover:bg-white/15', 'text-foreground-600 hover:bg-background-100 hover:text-primary-600', 'hdr-mobile-notif relative h-9 w-9 cursor-pointer items-center justify-center rounded-md transition-colors') ?>>
+        <i class="ri-notification-3-line text-lg" aria-hidden="true"></i>
+        <span data-notif-count data-notif-scope="all" class="notif-badge-red absolute right-0 top-0 <?= $unreadNotif ? 'flex' : 'hidden' ?> h-[18px] min-w-[18px] items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-extrabold text-white ring-2 ring-white"><?= $unreadNotif > 9 ? '9+' : $unreadNotif ?></span>
+      </button>
+      <?php endif; ?>
+      <a href="<?= url('/dat-san') ?>" class="hdr-mobile-cta whitespace-nowrap rounded-md bg-primary-500 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-primary-600">Đặt sân</a>
+      <button type="button" data-mobile-toggle aria-label="Mở menu" aria-expanded="false" <?= tcls($tr, 'text-white hover:bg-white/15', 'text-foreground-800 hover:bg-background-100', 'w-10 h-10 flex items-center justify-center rounded-md transition-colors') ?>>
+        <i class="ri-menu-line text-2xl" aria-hidden="true"></i>
+      </button>
+    </div>
   </div>
+  <?php if ($u): ?>
+  <div id="site-notif-panel" data-notif-panel role="dialog" aria-label="Trung tâm thông báo" class="hidden fixed z-[120] sm:w-[400px] overflow-hidden rounded-xl border border-background-200 bg-background-50 text-foreground-900 shadow-2xl"></div>
+  <?php endif; ?>
 
-  <div id="mobile-menu" class="lg:hidden hidden max-h-[calc(100dvh-72px)] overflow-y-auto overscroll-contain bg-background-50 border-t border-background-200 animate-fade-in">
+  <div id="mobile-menu" class="hidden max-h-[calc(100dvh-72px)] overflow-y-auto overscroll-contain bg-background-50 border-t border-background-200 animate-fade-in">
     <nav class="flex flex-col px-4 pt-3 pb-28" aria-label="Điều hướng di động">
       <form action="<?= url('/tim-san') ?>" method="get" role="search" class="mb-2">
         <div class="flex items-center gap-2 rounded-full border border-background-300 bg-background-100 px-3.5 py-2.5 transition-colors focus-within:border-primary-400">
@@ -702,7 +717,7 @@ function page_hero(array $crumbs, string $title, string $description = '', ?call
       <?php endforeach; ?>
     </nav>
     <h1 class="mt-3 font-heading text-2xl font-extrabold leading-tight text-foreground-950 md:text-3xl"><?= e($title) ?></h1>
-    <?php if ($description): ?><p class="mt-2.5 max-w-2xl text-sm leading-relaxed text-foreground-600"><?= e($description) ?></p><?php endif; ?>
+    <?php if ($description): ?><p class="mt-2.5 text-sm leading-relaxed text-foreground-600"><?= e($description) ?></p><?php endif; ?>
     <?php if ($children): ?><div class="mt-6"><?php $children(); ?></div><?php endif; ?>
   </div>
 </section>

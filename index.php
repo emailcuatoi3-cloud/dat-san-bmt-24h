@@ -62,6 +62,14 @@ if ($path === '/thoat-gia-lap') {
     redirect('/quan-tri?tab=accounts');
 }
 
+// ---- Đăng nhập mạng xã hội (Google / Facebook OAuth 2.0) ----
+if (preg_match('#^/auth/(google|facebook)$#', $path, $m)) {
+    oauth_handle_start($m[1]);
+}
+if (preg_match('#^/auth/(google|facebook)/callback$#', $path, $m)) {
+    oauth_handle_callback($m[1]);
+}
+
 $page = 'not-found';
 foreach ($routes as $pattern => $name) {
     if (preg_match($pattern, $path, $m)) {

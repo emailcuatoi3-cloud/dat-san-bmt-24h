@@ -6,7 +6,7 @@ render_page(['title' => 'Giới thiệu - ' . SITE_NAME], function () {
     $faqs = q_all("SELECT title, summary, body FROM contents WHERE kind = 'faq' AND status = 'published' ORDER BY pinned DESC, sort_order, updated_at DESC");
     if (!$faqs) {
         $faqs = [
-            ['title' => 'Đặt sân xong có cần chuyển cọc ngay không?', 'summary' => 'Sau khi gửi yêu cầu đặt sân, chủ sân sẽ kiểm tra và duyệt lịch. Ngay khi chủ sân duyệt, hệ thống mở mã VietQR để bạn chuyển cọc 30% trong vòng ' . ($cfg['hold_minutes'] ?: 5) . ' phút.', 'body' => ''],
+            ['title' => 'Đặt sân xong có cần chuyển cọc ngay không?', 'summary' => 'Sau khi gửi yêu cầu đặt sân, chủ sân sẽ kiểm tra và duyệt lịch. Ngay khi chủ sân duyệt, hệ thống mở mã VietQR để bạn chuyển cọc 30% trong vòng ' . ($cfg['hold_minutes'] ?: 15) . ' phút.', 'body' => ''],
             ['title' => 'Hủy sân trước bao lâu thì được hoàn 100% tiền cọc?', 'summary' => 'Bạn có thể hủy trực tiếp trong mục Tài khoản → Lịch sử đặt sân và được hoàn 100% tiền cọc nếu còn cách giờ chơi từ ' . ($cfg['cancel_cutoff_hours'] ?: 4) . ' giờ trở lên.', 'body' => ''],
             ['title' => 'Làm sao để đặt lịch cố định hằng tuần cho đội?', 'summary' => 'Đăng nhập tài khoản khách hàng, vào mục Tài khoản của tôi → Lịch cố định của tôi để chọn sân, các thứ trong tuần và khung giờ cố định.', 'body' => ''],
             ['title' => 'Mã giảm giá và quà từ Vòng quay ưu đãi dùng ở đâu?', 'summary' => 'Mọi mã bạn lưu ở trang Ưu đãi hoặc quay trúng đều nằm trong Tài khoản → Ví voucher. Bạn chỉ cần sao chép mã và dán vào bước Thông tin khi đặt sân.', 'body' => ''],
@@ -95,7 +95,7 @@ render_page(['title' => 'Giới thiệu - ' . SITE_NAME], function () {
     <div class="mt-5 grid grid-cols-1 gap-4 md:grid-cols-3">
       <div class="rounded-lg border border-background-200 bg-background-50 p-4">
         <p class="font-heading text-sm font-bold text-primary-700"><i class="ri-bank-card-line mr-1"></i>Đặt sân &amp; chuyển cọc</p>
-        <p class="mt-1.5 text-xs leading-relaxed text-foreground-600">Tỷ lệ cọc mặc định <b><?= (int) ($cfg['deposit_rate'] ?: 30) ?>%</b> qua VietQR sau khi chủ sân duyệt đơn. Thời gian giữ chỗ để chuyển cọc là <b><?= (int) ($cfg['hold_minutes'] ?: 5) ?> phút</b>.</p>
+        <p class="mt-1.5 text-xs leading-relaxed text-foreground-600">Tỷ lệ cọc mặc định <b><?= (int) ($cfg['deposit_rate'] ?: 30) ?>%</b> qua VietQR sau khi chủ sân duyệt đơn. Thời gian giữ chỗ để chuyển cọc là <b><?= (int) ($cfg['hold_minutes'] ?: 15) ?> phút</b>.</p>
       </div>
       <div class="rounded-lg border border-background-200 bg-background-50 p-4">
         <p class="font-heading text-sm font-bold text-secondary-700"><i class="ri-time-line mr-1"></i>Chính sách hủy đơn</p>

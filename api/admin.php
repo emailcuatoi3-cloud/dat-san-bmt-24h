@@ -3,6 +3,7 @@
  * API QUẢN TRỊ — mỗi action kiểm tra quyền theo module (admin_access()['allowed']) và ghi nhật ký thao tác.
  */
 require_once __DIR__ . '/../includes/bootstrap.php';
+require_once __DIR__ . '/../includes/stats.php';
 
 $ADMIN = api_require_admin();
 const ROLE_LABELS = ['customer' => 'Khách hàng', 'owner' => 'Chủ sân', 'admin' => 'Quản trị viên'];
@@ -61,40 +62,193 @@ run_api([
     // ---------------- Tổng quan ----------------
     'overview' => function () {
         need('overview');
-        $bookings = all_bookings();
+        auto_cancel_expired_holds();
+        auto_complete_bookings();
+
+        $range = in_str('range') ?: '7d';
+        if (!in_array($range, ['7d', '30d', 'month'], true)) $range = '7d';
+        $today = date('Y-m-d');
+        if ($range === '30d') {
+            $startDate = date('Y-m-d', strtotime('-29 day'));
+            $endDate = $today;
+            $prevStart = date('Y-m-d', strtotime('-59 day'));
+            $prevEnd = date('Y-m-d', strtotime('-30 day'));
+        } elseif ($range === 'month') {
+            $startDate = date('Y-m-01');
+            $endDate = $today;
+            $prevStart = date('Y-m-01', strtotime('first day of last month'));
+            $prevEnd = date('Y-m-t', strtotime('last month'));
+        } else {
+            $startDate = date('Y-m-d', strtotime('-6 day'));
+            $endDate = $today;
+            $prevStart = date('Y-m-d', strtotime('-13 day'));
+            $prevEnd = date('Y-m-d', strtotime('-7 day'));
+        }
+
+        $notExpired = "NOT (status = 'pending' AND payment_status = 'unpaid' AND hold_expires_at IS NOT NULL AND hold_expires_at <= NOW())";
+
+        // Chuỗi dữ liệu theo ngày trong khoảng chọn (tách rõ Bóng đá & Cầu lông)
+        $dailyRows = q_all(
+            "SELECT b.booking_date AS dt,
+                    COUNT(*) AS total_count,
+                    SUM(CASE WHEN b.status IN ('confirmed','completed') THEN 1 ELSE 0 END) AS ok_count,
+                    SUM(CASE WHEN b.status = 'cancelled' THEN 1 ELSE 0 END) AS cancel_count,
+                    SUM(CASE WHEN b.status IN ('confirmed','completed') THEN b.total_price ELSE 0 END) AS revenue,
+                    SUM(CASE WHEN b.status = 'cancelled' THEN b.total_price ELSE 0 END) AS cancel_revenue,
+                    SUM(CASE WHEN b.status != 'cancelled' AND c.sport = 'football' THEN 1 ELSE 0 END) AS football_count,
+                    SUM(CASE WHEN b.status != 'cancelled' AND c.sport = 'badminton' THEN 1 ELSE 0 END) AS badminton_count,
+                    SUM(CASE WHEN b.status IN ('confirmed','completed') AND c.sport = 'football' THEN b.total_price ELSE 0 END) AS football_revenue,
+                    SUM(CASE WHEN b.status IN ('confirmed','completed') AND c.sport = 'badminton' THEN b.total_price ELSE 0 END) AS badminton_revenue
+             FROM bookings b
+             LEFT JOIN courts c ON c.id = b.court_id
+             WHERE NOT (b.status = 'pending' AND b.payment_status = 'unpaid' AND b.hold_expires_at IS NOT NULL AND b.hold_expires_at <= NOW())
+               AND b.booking_date BETWEEN ? AND ?
+             GROUP BY b.booking_date",
+            [$startDate, $endDate]
+        );
+        $dailyMap = [];
+        foreach ($dailyRows as $r) $dailyMap[$r['dt']] = $r;
+
         $days = [];
-        for ($i = 6; $i >= 0; $i--) {
-            $d = date('Y-m-d', strtotime("-$i day"));
-            $list = array_filter($bookings, fn($b) => $b['date'] === $d && in_array($b['status'], ['confirmed', 'completed'], true));
-            $days[] = ['date' => $d, 'revenue' => array_sum(array_column($list, 'totalPrice')), 'count' => count($list)];
+        $curTs = strtotime($startDate);
+        $endTs = strtotime($endDate);
+        while ($curTs <= $endTs) {
+            $d = date('Y-m-d', $curTs);
+            $row = $dailyMap[$d] ?? null;
+            $days[] = [
+                'date' => $d,
+                'revenue' => (int) ($row['revenue'] ?? 0),
+                'cancelRevenue' => (int) ($row['cancel_revenue'] ?? 0),
+                'count' => (int) ($row['total_count'] ?? 0),
+                'okCount' => (int) ($row['ok_count'] ?? 0),
+                'cancelCount' => (int) ($row['cancel_count'] ?? 0),
+                'footballCount' => (int) ($row['football_count'] ?? 0),
+                'badmintonCount' => (int) ($row['badminton_count'] ?? 0),
+                'footballRevenue' => (int) ($row['football_revenue'] ?? 0),
+                'badmintonRevenue' => (int) ($row['badminton_revenue'] ?? 0),
+            ];
+            $curTs = strtotime('+1 day', $curTs);
         }
-        $statuses = [];
-        foreach (['pending', 'confirmed', 'completed', 'cancelled'] as $s) $statuses[$s] = count(array_filter($bookings, fn($b) => $b['status'] === $s));
-        $courts = array_map('map_court', q_all('SELECT * FROM courts WHERE deleted_at IS NULL'));
-        $top = [];
-        foreach ($courts as $c) {
-            $l = array_filter($bookings, fn($b) => $b['courtId'] === $c['id'] && $b['status'] !== 'cancelled');
-            $top[] = ['name' => $c['name'], 'area' => $c['area'], 'count' => count($l), 'revenue' => array_sum(array_column($l, 'totalPrice'))];
-        }
-        usort($top, fn($a, $b) => $b['revenue'] <=> $a['revenue']);
+
+        // Tổng hợp kỳ hiện tại & kỳ trước để tính % tăng trưởng
+        $aggPeriod = function (string $from, string $to): array {
+            $r = q_one(
+                "SELECT COUNT(*) AS bookings,
+                        SUM(CASE WHEN b.status = 'pending' THEN 1 ELSE 0 END) AS pending,
+                        SUM(CASE WHEN b.status IN ('confirmed','completed') THEN 1 ELSE 0 END) AS completed,
+                        SUM(CASE WHEN b.status = 'cancelled' THEN 1 ELSE 0 END) AS cancelled,
+                        SUM(CASE WHEN b.status IN ('confirmed','completed') THEN b.total_price ELSE 0 END) AS revenue,
+                        SUM(CASE WHEN b.status != 'cancelled' AND c.sport = 'football' THEN 1 ELSE 0 END) AS football_count,
+                        SUM(CASE WHEN b.status != 'cancelled' AND c.sport = 'badminton' THEN 1 ELSE 0 END) AS badminton_count,
+                        SUM(CASE WHEN b.status IN ('confirmed','completed') AND c.sport = 'football' THEN b.total_price ELSE 0 END) AS football_revenue,
+                        SUM(CASE WHEN b.status IN ('confirmed','completed') AND c.sport = 'badminton' THEN b.total_price ELSE 0 END) AS badminton_revenue
+                 FROM bookings b
+                 LEFT JOIN courts c ON c.id = b.court_id
+                 WHERE NOT (b.status = 'pending' AND b.payment_status = 'unpaid' AND b.hold_expires_at IS NOT NULL AND b.hold_expires_at <= NOW())
+                   AND b.booking_date BETWEEN ? AND ?",
+                [$from, $to]
+            ) ?: [];
+            return [
+                'bookings' => (int) ($r['bookings'] ?? 0),
+                'pending' => (int) ($r['pending'] ?? 0),
+                'completed' => (int) ($r['completed'] ?? 0),
+                'cancelled' => (int) ($r['cancelled'] ?? 0),
+                'revenue' => (int) ($r['revenue'] ?? 0),
+                'footballCount' => (int) ($r['football_count'] ?? 0),
+                'badmintonCount' => (int) ($r['badminton_count'] ?? 0),
+                'footballRevenue' => (int) ($r['football_revenue'] ?? 0),
+                'badmintonRevenue' => (int) ($r['badminton_revenue'] ?? 0),
+            ];
+        };
+        $curP = $aggPeriod($startDate, $endDate);
+        $prevP = $aggPeriod($prevStart, $prevEnd);
+
+        // Trạng thái đơn toàn hệ thống
+        $stRow = q_one(
+            "SELECT SUM(status = 'pending') AS pending,
+                    SUM(status = 'confirmed') AS confirmed,
+                    SUM(status = 'completed') AS completed,
+                    SUM(status = 'cancelled') AS cancelled
+             FROM bookings WHERE $notExpired"
+        ) ?: [];
+        $statuses = [
+            'pending' => (int) ($stRow['pending'] ?? 0),
+            'confirmed' => (int) ($stRow['confirmed'] ?? 0),
+            'completed' => (int) ($stRow['completed'] ?? 0),
+            'cancelled' => (int) ($stRow['cancelled'] ?? 0),
+        ];
+        $totalBookingsAll = array_sum($statuses);
+        $validAll = max(1, $totalBookingsAll - $statuses['cancelled']);
+        $completionRate = $totalBookingsAll > 0
+            ? (int) round((($statuses['completed'] + $statuses['confirmed']) / $validAll) * 100)
+            : 0;
+
+        // Top 5 sân doanh thu cao nhất
+        $topRows = q_all(
+            "SELECT c.id, c.name, c.area,
+                    COUNT(b.id) AS booking_count,
+                    COALESCE(SUM(CASE WHEN b.status != 'cancelled' THEN b.total_price ELSE 0 END), 0) AS revenue
+             FROM courts c
+             LEFT JOIN bookings b ON b.court_id = c.id
+                AND NOT (b.status = 'pending' AND b.payment_status = 'unpaid' AND b.hold_expires_at IS NOT NULL AND b.hold_expires_at <= NOW())
+             WHERE c.deleted_at IS NULL
+             GROUP BY c.id, c.name, c.area
+             ORDER BY revenue DESC, booking_count DESC
+             LIMIT 5"
+        );
+        $top = array_map(fn($c) => [
+            'name' => $c['name'],
+            'area' => $c['area'],
+            'count' => (int) $c['booking_count'],
+            'revenue' => (int) $c['revenue'],
+        ], $topRows);
+
         $roles = [];
         foreach (q_all('SELECT role, COUNT(*) n FROM users GROUP BY role') as $r) $roles[$r['role']] = (int) $r['n'];
-        $month = date('Y-m');
+        $monthPrefix = date('Y-m') . '%';
+        $monthRevenue = (int) q_val(
+            "SELECT COALESCE(SUM(total_price), 0) FROM bookings WHERE $notExpired AND status IN ('confirmed','completed') AND booking_date LIKE ?",
+            [$monthPrefix]
+        );
+        $newUsers = (int) q_val('SELECT COUNT(*) FROM users WHERE DATE(created_at) BETWEEN ? AND ?', [$startDate, $endDate]);
+        $prevNewUsers = (int) q_val('SELECT COUNT(*) FROM users WHERE DATE(created_at) BETWEEN ? AND ?', [$prevStart, $prevEnd]);
+        $revAgg = q_one("SELECT COUNT(*) AS n, COALESCE(AVG(rating), 0) AS avg_rating FROM reviews WHERE moderation_status = 'approved'") ?: [];
+
+        $recentRows = q_all(
+            BOOKING_SELECT . " WHERE NOT (b.status = 'pending' AND b.payment_status = 'unpaid' AND b.hold_expires_at IS NOT NULL AND b.hold_expires_at <= NOW())
+             ORDER BY b.created_at DESC LIMIT 6"
+        );
+
         return [
-            'days' => $days, 'statuses' => $statuses, 'topCourts' => array_slice($top, 0, 5), 'roles' => $roles,
+            'range' => $range,
+            'days' => $days,
+            'statuses' => $statuses,
+            'topCourts' => $top,
+            'roles' => $roles,
+            'period' => $curP,
+            'prevPeriod' => $prevP,
             'totals' => [
                 'users' => array_sum($roles),
+                'newUsers' => $newUsers,
+                'prevNewUsers' => $prevNewUsers,
                 'suspended' => (int) q_val("SELECT COUNT(*) FROM users WHERE status = 'suspended'"),
-                'courts' => count($courts),
-                'activeCourts' => count(array_filter($courts, fn($c) => $c['status'] === 'active')),
-                'bookings' => count($bookings),
-                'monthRevenue' => array_sum(array_column(array_filter($bookings, fn($b) => str_starts_with($b['date'], $month) && in_array($b['status'], ['confirmed', 'completed'], true)), 'totalPrice')),
+                'courts' => (int) q_val('SELECT COUNT(*) FROM courts WHERE deleted_at IS NULL'),
+                'activeCourts' => (int) q_val("SELECT COUNT(*) FROM courts WHERE deleted_at IS NULL AND status = 'active'"),
+                'pendingCourts' => (int) q_val("SELECT COUNT(*) FROM courts WHERE deleted_at IS NULL AND status = 'pending'"),
+                'bookings' => $totalBookingsAll,
+                'monthRevenue' => $monthRevenue,
+                'completionRate' => $completionRate,
+                'avgRating' => round((float) ($revAgg['avg_rating'] ?? 0), 1),
+                'reviewCount' => (int) ($revAgg['n'] ?? 0),
                 'openReports' => (int) q_val("SELECT COUNT(*) FROM reports WHERE status IN ('open','reviewing')"),
                 'pendingReviews' => (int) q_val("SELECT COUNT(*) FROM reviews WHERE moderation_status = 'pending'"),
                 'pendingOwnerRequests' => (int) q_val("SELECT COUNT(*) FROM owner_requests WHERE status = 'pending'"),
             ],
-            'recentAudit' => array_map(fn($a) => ['action' => $a['action'], 'actor' => $a['actor_name'], 'target' => $a['target_label'], 'level' => $a['level'], 'createdAt' => iso($a['created_at'])],
-                q_all('SELECT * FROM audit_logs ORDER BY id DESC LIMIT 6')),
+            'recentBookings' => array_map('map_booking', $recentRows),
+            'recentAudit' => array_map(
+                fn($a) => ['action' => $a['action'], 'actor' => $a['actor_name'], 'target' => $a['target_label'], 'level' => $a['level'], 'createdAt' => iso($a['created_at'])],
+                q_all('SELECT * FROM audit_logs ORDER BY id DESC LIMIT 6')
+            ),
         ];
     },
 
@@ -422,9 +576,9 @@ run_api([
         if ($approve) {
             q("UPDATE users SET role = 'owner', business_name = ?, phone = IF(phone = '', ?, phone), address = IF(address = '', ?, address) WHERE id = ?",
                 [$r['business_name'], $r['phone'], $r['address'], $r['user_id']]);
-            push_notification((int) $r['user_id'], 'Đăng ký chủ sân đã được duyệt!', 'Chúc mừng bạn! Yêu cầu đăng ký cơ sở "' . $r['business_name'] . '" đã được phê duyệt. Kênh chủ sân đã sẵn sàng hoạt động.', 'system', '/chu-san');
+            push_notification((int) $r['user_id'], 'Đăng ký chủ sân đã được duyệt!', 'Chúc mừng bạn! Yêu cầu đăng ký cơ sở "' . $r['business_name'] . '" đã được phê duyệt. Kênh chủ sân đã sẵn sàng hoạt động.', 'system', '/chu-san', 'or_approved:' . $r['id'], 'owner');
         } else {
-            push_notification((int) $r['user_id'], 'Yêu cầu đăng ký chủ sân chưa được duyệt', 'Lý do: ' . $note, 'system', '/dang-ky-chu-san');
+            push_notification((int) $r['user_id'], 'Yêu cầu đăng ký chủ sân chưa được duyệt', 'Lý do: ' . $note, 'system', '/dang-ky-chu-san', 'or_rejected:' . $r['id'], 'customer');
         }
         // Khi duyệt đăng ký chủ sân: tự động khởi tạo sân mà chủ sân đã đăng ký (gắn đúng owner_id)
         if ($approve && !q_val('SELECT id FROM courts WHERE owner_id = ? AND name = ? AND deleted_at IS NULL', [$r['user_id'], $r['business_name']])) {
@@ -522,6 +676,19 @@ run_api([
         q('UPDATE courts SET status = ? WHERE id = ?', [$status, $c['id']]);
         $actionLabel = $c['status'] === 'pending' && $status === 'active' ? 'Duyệt sân mới' : ($status === 'active' ? 'Mở lại sân' : 'Tạm dừng sân');
         audit('courts', $actionLabel, $c['name'], in_str('reason'), $status === 'active' ? 'success' : 'warning');
+        if (!empty($c['owner_id'])) {
+            $reasonTxt = in_str('reason');
+            push_notification(
+                (int) $c['owner_id'],
+                "{$actionLabel}: {$c['name']}",
+                $reasonTxt ? "Ghi chú từ Quản trị: {$reasonTxt}" : "Quản trị viên đã cập nhật trạng thái sân {$c['name']}.",
+                'system',
+                '/chu-san?tab=courts',
+                null,
+                'owner',
+                ['courtId' => $c['id'], 'status' => $status]
+            );
+        }
         return true;
     },
 
@@ -637,7 +804,8 @@ run_api([
                 fail('Không thể duyệt đơn vì khung giờ ' . implode(', ', $unavailable) . ' ngày ' . $b['booking_date'] . ' đã bị trùng lịch với đơn khác hoặc đang bị khóa.');
             }
             if ($b['source'] === 'online' && (int) $b['deposit_amount'] > 0 && $b['payment_status'] === 'unpaid') {
-                $holdExp = date('Y-m-d H:i:s', time() + HOLD_MINUTES * 60);
+                $holdMins = max(1, (int) (system_setting('hold_minutes', (string) HOLD_MINUTES) ?: HOLD_MINUTES));
+                $holdExp = date('Y-m-d H:i:s', time() + $holdMins * 60);
                 q('UPDATE bookings SET approved_at = ?, hold_expires_at = ?, status = ?, reject_reason = NULL WHERE id = ?', [$now, $holdExp, 'confirmed', $b['id']]);
             } else {
                 q('UPDATE bookings SET approved_at = COALESCE(approved_at, ?), hold_expires_at = NULL, status = ?, reject_reason = NULL WHERE id = ?', [$now, 'confirmed', $b['id']]);
@@ -648,16 +816,55 @@ run_api([
             approve_deposit($b, $status);
         }
 
-        $targetUserId = (int) ($b['customer_id'] ?? 0);
-        if (!$targetUserId && !empty($b['customer_phone'])) {
-            $targetUserId = (int) q_val('SELECT id FROM users WHERE phone = ?', [$b['customer_phone']]);
-        }
+        $targetUserId = resolve_booking_customer_id($b);
         if ($targetUserId > 0) {
-            if ($status === 'confirmed') {
-                push_notification($targetUserId, 'Đơn đặt sân #' . $b['code'] . ' đã được duyệt!', 'Đơn đặt sân tại ' . ($b['court_name'] ?: 'sân thể thao') . ' ngày ' . date('d/m/Y', strtotime($b['booking_date'])) . ' đã được duyệt thành công.', 'booking', '/tai-khoan?tab=history');
+            if ($status === 'confirmed' && !empty($holdExp)) {
+                push_notification(
+                    $targetUserId,
+                    "Còn {$holdMins} phút chuyển cọc đơn #{$b['code']}!",
+                    'Đơn đặt sân tại ' . ($b['court_name'] ?: 'sân thể thao') . ' đã được duyệt. Vui lòng chuyển ' . money((int) $b['deposit_amount']) . ' trước ' . date('H:i:s', strtotime($holdExp)) . ' để giữ chỗ.',
+                    'payment',
+                    '/don-dat-san/' . $b['code'],
+                    'hold_active:' . $b['code'] . ':' . $holdExp,
+                    'customer',
+                    ['kind' => 'hold_5m', 'bookingId' => $b['id'], 'bookingCode' => $b['code'], 'holdExpiresAt' => iso($holdExp), 'depositAmount' => (int) $b['deposit_amount']]
+                );
+            } elseif ($status === 'confirmed') {
+                push_notification(
+                    $targetUserId,
+                    'Đơn đặt sân #' . $b['code'] . ' đã được duyệt!',
+                    'Đơn đặt sân tại ' . ($b['court_name'] ?: 'sân thể thao') . ' ngày ' . date('d/m/Y', strtotime($b['booking_date'])) . ' đã được duyệt thành công.',
+                    'booking',
+                    '/don-dat-san/' . $b['code'],
+                    'cust_confirmed:' . $b['code'],
+                    'customer',
+                    ['bookingId' => $b['id'], 'bookingCode' => $b['code']]
+                );
             } else {
-                push_notification($targetUserId, 'Đơn đặt sân #' . $b['code'] . ' đã bị hủy / từ chối', 'Lý do: ' . ($reason ?: 'Đơn đã bị hủy.') . '.', 'booking', '/tai-khoan?tab=history');
+                push_notification(
+                    $targetUserId,
+                    'Đơn đặt sân #' . $b['code'] . ' đã bị hủy / từ chối',
+                    'Lý do: ' . ($reason ?: 'Đơn đã bị hủy.') . '.',
+                    'booking',
+                    '/don-dat-san/' . $b['code'],
+                    null,
+                    'customer',
+                    ['bookingId' => $b['id'], 'bookingCode' => $b['code']]
+                );
             }
+        }
+        $courtOwner = q_val('SELECT owner_id FROM courts WHERE id = ?', [$b['court_id']]);
+        if ($courtOwner) {
+            push_notification(
+                (int) $courtOwner,
+                'Quản trị đã ' . ($status === 'confirmed' ? 'duyệt' : 'hủy') . ' đơn #' . $b['code'],
+                ($b['court_name'] ?: 'Sân') . ' · ' . date('d/m/Y', strtotime($b['booking_date'])) . ($reason ? " · {$reason}" : ''),
+                'booking',
+                '/chu-san?tab=bookings',
+                null,
+                'owner',
+                ['bookingId' => $b['id'], 'bookingCode' => $b['code']]
+            );
         }
         audit('bookings', $status === 'confirmed' ? 'Duyệt đơn đặt sân' : 'Từ chối đơn đặt sân', $b['code'] . ' · ' . $b['court_name'], (string) $reason, $status === 'confirmed' ? 'success' : 'warning');
         return map_booking(q_one(BOOKING_SELECT . ' WHERE b.id = ?', [$b['id']]));
@@ -899,6 +1106,12 @@ run_api([
         $agg = q_one("SELECT COUNT(*) n, AVG(rating) avg FROM reviews WHERE court_id = ? AND moderation_status = 'approved'", [$r['court_id']]);
         if ($agg['n'] > 0) q('UPDATE courts SET rating = ?, review_count = ? WHERE id = ?', [round($agg['avg'], 1), $agg['n'], $r['court_id']]);
         audit('moderation', $status === 'hidden' ? 'Ẩn đánh giá' : 'Duyệt hiển thị đánh giá', $r['customer_name'] . ' · ' . $r['court_name'], $note, $status === 'hidden' ? 'warning' : 'success');
+        if ($status === 'hidden') {
+            $ownerId = (int) q_val('SELECT owner_id FROM courts WHERE id = ?', [$r['court_id']]);
+            if ($ownerId > 0) {
+                push_notification($ownerId, 'Quản trị đã ẩn 1 đánh giá tại ' . $r['court_name'], 'Lý do: ' . $note, 'review', '/chu-san?tab=customers&sub=reviews', null, 'owner');
+            }
+        }
         return true;
     },
 
@@ -911,6 +1124,13 @@ run_api([
         q('UPDATE reports SET status = ?, resolution_note = ?, resolved_at = ? WHERE id = ?', [$status, $note, in_array($status, ['resolved', 'rejected'], true) ? now_sql() : null, $r['id']]);
         $labels = ['open' => 'Mở lại báo cáo', 'reviewing' => 'Tiếp nhận báo cáo', 'resolved' => 'Xử lý xong báo cáo', 'rejected' => 'Bác bỏ báo cáo'];
         audit('moderation', $labels[$status], $r['target_label'], $note, $status === 'resolved' ? 'success' : 'info');
+        $ownerId = (int) (q_val('SELECT owner_id FROM courts WHERE id = ? OR name = ? LIMIT 1', [$r['target_id'], $r['target_label']]) ?: 0);
+        if (!$ownerId && $r['target_id']) {
+            $ownerId = (int) (q_val('SELECT c.owner_id FROM bookings b JOIN courts c ON c.id = b.court_id WHERE b.id = ? OR b.code = ? LIMIT 1', [$r['target_id'], $r['target_id']]) ?: 0);
+        }
+        if ($ownerId > 0) {
+            push_notification($ownerId, "{$labels[$status]}: {$r['target_label']}", $note ?: 'Quản trị viên đã cập nhật trạng thái xử lý khiếu nại.', 'system', '/chu-san?tab=customers&sub=complaints', null, 'owner');
+        }
         return true;
     },
 
@@ -984,7 +1204,7 @@ run_api([
         need('payments');
         $p = q_one('SELECT * FROM payouts WHERE id = ?', [in_str('id')]) ?: fail('Không tìm thấy phiếu đối soát.');
         q("UPDATE payouts SET status = 'transferred', transferred_at = NOW(), note = IF(? <> '', ?, note) WHERE id = ?", [in_str('note'), in_str('note'), $p['id']]);
-        push_notification((int) $p['owner_id'], 'Đã nhận tiền đối soát ' . $p['period_label'], 'Hệ thống đã chuyển khoản ' . money((int) $p['net_amount']) . ' về tài khoản ngân hàng của bạn.', 'payment', '/chu-san?tab=payments');
+        push_notification((int) $p['owner_id'], 'Đã nhận tiền đối soát ' . $p['period_label'], 'Hệ thống đã chuyển khoản ' . money((int) $p['net_amount']) . ' về tài khoản ngân hàng của bạn.', 'payment', '/chu-san?tab=payments', 'payout:' . $p['id'], 'owner', ['payoutId' => $p['id'], 'amount' => (int) $p['net_amount']]);
         audit('payments', 'Xác nhận chuyển tiền chủ sân', $p['owner_name'] . ' · ' . $p['period_label'], money((int) $p['net_amount']), 'success');
         return true;
     },
@@ -1000,6 +1220,19 @@ run_api([
     },
 
     // ---------------- Báo cáo doanh thu ----------------
+    'reports_analytics' => function () {
+        need('reports', 'overview');
+        return stats_compute([
+            'allowedCourtIds' => null,
+            'ownerId' => in_int('ownerId'),
+            'courtId' => in_str('courtId'),
+            'sport' => in_str('sport') ?: 'all',
+            'preset' => in_str('preset') ?: '30d',
+            'from' => in_str('from'),
+            'to' => in_str('to'),
+        ]);
+    },
+
     'reports_revenue' => function () {
         need('reports', 'overview');
         $days = in_array(in_int('days', 30), [7, 30, 90], true) ? in_int('days', 30) : 30;
