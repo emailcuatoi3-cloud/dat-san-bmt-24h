@@ -64,7 +64,7 @@ function () use ($active, $upcoming, $best, $cooldownHours) {
     <!-- ========== MỤC NHẬP & KIỂM TRA MÃ ƯU ĐÃI MỚI ========== -->
     <section id="promo-checker-section" class="mb-4 rounded-xl border border-primary-200 bg-white p-4 shadow-sm md:p-5">
       <div class="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-        <div class="max-w-xl">
+        <div class="min-w-0 flex-1">
           <div class="flex items-center gap-2">
             <span class="inline-flex items-center gap-1.5 rounded-full bg-primary-50 px-3 py-1 text-xs font-bold uppercase tracking-wider text-primary-700">
               <i class="ri-coupon-3-line text-sm" aria-hidden="true"></i>Nhập mã ưu đãi mới
@@ -81,7 +81,7 @@ function () use ($active, $upcoming, $best, $cooldownHours) {
           </p>
         </div>
 
-        <form id="promo-checker-form" class="w-full max-w-md" novalidate>
+        <form id="promo-checker-form" class="w-full max-w-md lg:shrink-0" novalidate>
           <div class="flex flex-col gap-2.5 sm:flex-row">
             <div class="relative flex-1">
               <i class="ri-ticket-2-line absolute left-3.5 top-1/2 -translate-y-1/2 text-base text-foreground-400" aria-hidden="true"></i>
@@ -162,7 +162,7 @@ function () use ($active, $upcoming, $best, $cooldownHours) {
             <span id="promo-wheel-status" class="inline-flex items-center gap-1.5 rounded-full bg-primary-50 px-3 py-1 text-xs font-bold text-primary-700"><i class="ri-time-line" aria-hidden="true"></i>1 lượt quay / tuần</span>
           </div>
           <h2 class="mt-2.5 font-heading text-xl font-extrabold text-foreground-950 md:text-2xl">Quay may mắn nhận voucher giảm giá vào ví</h2>
-          <p class="mt-1.5 max-w-2xl text-sm leading-relaxed text-foreground-600">Mỗi <b>tuần (1 lượt / 7 ngày)</b> bạn nhận 1 lượt quay miễn phí để trúng mã giảm 10%, 15%, 20.000đ, 50.000đ hoặc tặng nước uống. Nếu đã đăng nhập, phần thưởng tự động lưu vào <b>Tài khoản → Ví voucher</b>.</p>
+          <p class="mt-1.5 max-w-4xl text-sm leading-relaxed text-foreground-600">Mỗi <b>tuần (1 lượt / 7 ngày)</b> bạn nhận 1 lượt quay miễn phí để trúng mã giảm 10%, 15%, 20.000đ, 50.000đ hoặc tặng nước uống. Nếu đã đăng nhập, phần thưởng tự động lưu vào <b>Tài khoản → Ví voucher</b>.</p>
         </div>
         <a href="<?= url('/tai-khoan?tab=vouchers') ?>" class="inline-flex items-center gap-1.5 rounded-md border border-primary-300 bg-primary-50 px-3.5 py-2 text-xs font-bold text-primary-700 hover:bg-primary-100"><i class="ri-wallet-3-line"></i>Xem ví voucher</a>
       </div>
@@ -239,7 +239,7 @@ function () use ($active, $upcoming, $best, $cooldownHours) {
       </div>
     </section>
     <section class="mt-6 flex flex-col items-start justify-between gap-4 rounded-lg border border-primary-200 bg-primary-50 p-5 md:flex-row md:items-center md:p-6">
-      <div class="max-w-2xl">
+      <div class="min-w-0 flex-1">
         <h2 class="font-heading text-base font-extrabold text-primary-900 md:text-lg">Bạn là chủ sân và muốn kéo khách vào khung giờ thấp điểm?</h2>
         <p class="mt-1.5 text-sm leading-relaxed text-primary-800/80">Tạo mã giảm giá theo phần trăm hoặc số tiền, giới hạn ngày và khung giờ áp dụng ngay trong kênh chủ sân.</p>
       </div>

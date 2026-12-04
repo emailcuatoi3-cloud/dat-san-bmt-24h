@@ -29,7 +29,7 @@ function () {
         <div>
           <span class="inline-flex items-center gap-1.5 rounded-full bg-secondary-50 px-2.5 py-1 text-[11px] font-bold uppercase tracking-wide text-secondary-900"><i class="ri-group-line" aria-hidden="true"></i>Chia đội ngẫu nhiên</span>
           <h2 class="mt-2.5 font-heading text-lg font-bold text-foreground-950">Chia đội bóng &amp; ghép cặp cầu lông</h2>
-          <p class="mt-1.5 max-w-xl text-sm leading-relaxed text-foreground-600">Dán danh sách thành viên, chọn kiểu chia và bấm chia đội. Kết quả xáo trộn hoàn toàn ngẫu nhiên, không trùng người.</p>
+          <p class="mt-1.5 text-sm leading-relaxed text-foreground-600">Dán danh sách thành viên, chọn kiểu chia và bấm chia đội. Kết quả xáo trộn hoàn toàn ngẫu nhiên, không trùng người.</p>
         </div>
         <span id="player-count" class="rounded-md bg-background-50 px-2.5 py-1.5 text-[11px] font-semibold text-foreground-600"></span>
       </div>
@@ -63,7 +63,7 @@ function () {
     <section id="chon-san" class="rounded-lg border border-background-200 bg-background-100 p-5 md:p-6">
       <span class="inline-flex items-center gap-1.5 rounded-full bg-secondary-50 px-2.5 py-1 text-[11px] font-bold uppercase tracking-wide text-secondary-900"><i class="ri-magic-line" aria-hidden="true"></i>Chọn sân giúp tôi</span>
       <h2 class="mt-2.5 font-heading text-lg font-bold text-foreground-950">Không biết chọn sân nào?</h2>
-      <p class="mt-1.5 max-w-xl text-sm leading-relaxed text-foreground-600">Chọn môn, khu vực, khung giờ và mức đánh giá sân bạn muốn chơi, sau đó để hệ thống đề xuất ngẫu nhiên nhiều sân còn trống phù hợp.</p>
+      <p class="mt-1.5 text-sm leading-relaxed text-foreground-600">Chọn môn, khu vực, khung giờ và mức đánh giá sân bạn muốn chơi, sau đó để hệ thống đề xuất ngẫu nhiên nhiều sân còn trống phù hợp.</p>
       <div class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <div class="min-w-0"><label for="random-sport" class="block text-xs font-semibold uppercase tracking-wide text-foreground-500">Môn thể thao</label><select id="random-sport" class="<?= $sel ?>"><option value="all">Tất cả môn</option><option value="football">Bóng đá</option><option value="badminton">Cầu lông</option></select></div>
         <div class="min-w-0"><label for="random-area" class="block text-xs font-semibold uppercase tracking-wide text-foreground-500">Khu vực</label><select id="random-area" class="<?= $sel ?>"><option value="all">Toàn TP. Buôn Ma Thuột</option><?php foreach (court_areas() as $a): ?><option value="<?= e($a) ?>">P. <?= e($a) ?></option><?php endforeach; ?></select></div>
@@ -83,7 +83,7 @@ function () {
         <div>
           <span class="inline-flex items-center gap-1.5 rounded-full bg-primary-50 px-2.5 py-1 text-[11px] font-bold uppercase tracking-wide text-primary-700"><i class="ri-sword-line" aria-hidden="true"></i>Ghép đội &amp; Bắt cặp đối thủ (Thử nghiệm)</span>
           <h2 class="mt-2.5 font-heading text-lg font-bold text-foreground-950">Bắt cặp giao lưu ngẫu nhiên giữa các đội</h2>
-          <p class="mt-1.5 max-w-xl text-sm leading-relaxed text-foreground-600">Đội bạn đang thiếu đối thủ cọ xát? Nhập tên đội và số lượng thành viên, hệ thống sẽ tự động ghép cặp ngẫu nhiên với một đội đối thủ phù hợp tại Buôn Ma Thuột.</p>
+          <p class="mt-1.5 text-sm leading-relaxed text-foreground-600">Đội bạn đang thiếu đối thủ cọ xát? Nhập tên đội và số lượng thành viên, hệ thống sẽ tự động ghép cặp ngẫu nhiên với một đội đối thủ phù hợp tại Buôn Ma Thuột.</p>
         </div>
         <span class="inline-flex items-center gap-1 rounded-md bg-accent-50 px-2.5 py-1 text-xs font-semibold text-accent-800"><i class="ri-flask-line" aria-hidden="true"></i>Tính năng thử nghiệm</span>
       </div>
