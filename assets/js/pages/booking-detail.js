@@ -4,7 +4,7 @@
  * - Xử lý popup phóng to mã QR check-in, tải ảnh vé PNG, xuất file lịch .ics và chia sẻ link
  */
 /** Chi tiết đơn: vé QR, tóm tắt, nhắc lịch (Google Calendar / .ics), link chia sẻ. */
-import { $, PAGE, esc, openModal, statusBadge, formatVnd, api } from '../core/ui.js';
+import { $, PAGE, esc, openModal, confirmBox, toast, statusBadge, formatVnd, api } from '../core/ui.js';
 import { ticketData, ticketQrUrl, downloadTicket } from '../core/ticket.js';
 import { formatLongDate, formatRelativeDay, formatShortDate, slotEndTime } from '../lib/format.js';
 import { buildBookingShareUrl, buildGoogleCalendarUrl, downloadBookingIcs, formatTimeUntil, getSessionWindow } from '../lib/bookingCalendar.js';
@@ -96,9 +96,12 @@ if (b) {
             <div class="flex justify-between"><span class="text-foreground-500">Chủ tài khoản</span><span class="font-semibold text-foreground-900">${esc(bankAccount.accountName)}</span></div>
             <div class="flex justify-between"><span class="text-foreground-500">Số tiền cọc</span><span class="font-heading font-black text-primary-600 text-sm">${formatVnd(deposit)}</span></div>
             <div class="flex justify-between"><span class="text-foreground-500">Nội dung CK</span><span class="font-mono font-bold text-primary-700">${esc(b.code)}</span></div>
-            <div class="mt-3 flex gap-2 pt-2">
+            <div class="mt-3 flex flex-wrap gap-2 pt-2">
               <button type="button" data-claim-deposit ${expired ? 'disabled' : ''} class="inline-flex cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-md bg-accent-500 px-4 py-2.5 text-xs font-bold text-background-950 transition-colors hover:bg-accent-600 disabled:opacity-50">
                 <i class="ri-check-double-line"></i>Tôi đã chuyển khoản
+              </button>
+              <button type="button" data-stop-transfer class="inline-flex cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-rose-300 bg-white px-4 py-2.5 text-xs font-bold text-rose-700 transition-colors hover:bg-rose-50 disabled:opacity-50">
+                <i class="ri-close-circle-line"></i>Ngưng chuyển khoản
               </button>
             </div>
           </div>
@@ -306,6 +309,29 @@ if (b) {
       } catch (err) {
         alert(err.message);
         location.reload();
+      }
+      return;
+    }
+    if (t.closest('[data-stop-transfer]')) {
+      const btn = t.closest('[data-stop-transfer]');
+      const ok = await confirmBox({
+        title: 'Ngưng chuyển khoản & hủy giữ sân?',
+        message: `Đơn #${esc(b.code)} sẽ được hủy ngay và khung giờ sẽ mở lại cho người khác. Bạn chắc chắn muốn ngưng chuyển khoản?`,
+        confirmText: 'Ngưng chuyển khoản',
+        cancelText: 'Quay lại',
+        danger: true,
+      });
+      if (!ok) return;
+      btn.disabled = true;
+      btn.innerHTML = '<i class="ri-loader-4-line animate-spin text-sm"></i> Đang hủy…';
+      try {
+        await api('booking', 'cancel_hold', { id: b.id });
+        toast('Đã ngưng chuyển khoản và hủy giữ sân.');
+        location.reload();
+      } catch (err) {
+        toast(err.message || 'Không thể hủy lúc này.', 'error');
+        btn.disabled = false;
+        btn.innerHTML = '<i class="ri-close-circle-line"></i>Ngưng chuyển khoản';
       }
       return;
     }
