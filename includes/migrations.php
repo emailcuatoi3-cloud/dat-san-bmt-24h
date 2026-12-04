@@ -189,6 +189,19 @@ function ensure_sitemap_schema(): void
         }
     } catch (Throwable $e) {}
 
+    // Bổ sung thông tin ngân hàng & trạng thái xử lý hoàn cọc trong bảng refunds
+    try {
+        $hasRefundStatus = $pdo->query("SHOW COLUMNS FROM refunds LIKE 'status'")->fetchColumn();
+        if (!$hasRefundStatus) {
+            $pdo->exec("ALTER TABLE refunds ADD COLUMN status ENUM('pending','completed') NOT NULL DEFAULT 'completed' AFTER method");
+            $pdo->exec("ALTER TABLE refunds ADD COLUMN bank_bin VARCHAR(20) NULL AFTER status");
+            $pdo->exec("ALTER TABLE refunds ADD COLUMN bank_name VARCHAR(120) NULL AFTER bank_bin");
+            $pdo->exec("ALTER TABLE refunds ADD COLUMN bank_account VARCHAR(60) NULL AFTER bank_name");
+            $pdo->exec("ALTER TABLE refunds ADD COLUMN bank_holder VARCHAR(120) NULL AFTER bank_account");
+            $pdo->exec("ALTER TABLE refunds ADD COLUMN completed_at DATETIME NULL AFTER note");
+        }
+    } catch (Throwable $e) {}
+
     // Bổ sung đa thuộc tính cho Revive chanh muối & gỡ Sting dâu khỏi danh sách dịch vụ mặc định
     try {
         $pdo->exec("DELETE FROM service_variants WHERE service_id = 'sv-sting'");

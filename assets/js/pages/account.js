@@ -12,7 +12,7 @@ import { formatLongDate, formatRelativeDay, formatShortDate, isTodayOrLater, par
 import { formatCountdown, remainingHoldSeconds } from '../lib/booking.js?v=20261203_04';
 import { readMyBookingCodes, rememberBookingCode } from '../lib/myBookings.js';
 import { CANCEL_CUTOFF_HOURS, cancelLockedNotice, cancelPolicyFull, formatCancelDeadline, isBeforeCancelCutoff } from '../lib/cancelPolicy.js';
-import { HOTLINE, HOLD_MINUTES } from '../lib/payment.js?v=20261203_04';
+import { HOTLINE, HOLD_MINUTES, VIETQR_BANKS } from '../lib/payment.js?v=20261204_05';
 import { WEEKDAY_SHORT } from '../lib/promotions.js';
 
 const user = APP.user;
@@ -24,6 +24,8 @@ const st = {
   loading: true,
   error: '',
   historyFilter: PAGE.tab === 'upcoming' ? 'upcoming' : 'all',
+  historySort: 'created_desc',
+  historyQuery: '',
   invoices: null,
   invoiceFilter: 'all',
   recurring: null,
@@ -150,6 +152,9 @@ function bookingItem(b) {
           </div>
         </div>` : active && isTodayOrLater(b.date) ? `<p class="flex items-center gap-1.5 rounded-md bg-accent-50 px-2.5 py-1.5 text-[11px] font-semibold text-accent-800"><i class="ri-alarm-line" aria-hidden="true"></i>${formatRelativeDay(b.date)} • ${b.status === 'pending' ? 'Đang chờ chủ sân xác nhận' : 'Chủ sân đã xác nhận'}</p>` : ''}
       ${locked ? `<p class="flex items-start gap-1.5 rounded-md bg-background-100 px-2.5 py-1.5 text-[11px] font-medium text-foreground-600"><i class="ri-lock-2-line mt-0.5" aria-hidden="true"></i>${cancelLockedNotice}</p>` : ''}
+      ${isPaidOrDeposited && b.status !== 'cancelled' ? `<p class="flex items-center gap-1.5 rounded-md bg-emerald-50 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-700"><i class="ri-checkbox-circle-line" aria-hidden="true"></i>${b.paymentStatus === 'paid' ? `Đã thanh toán đủ ${formatVnd(b.totalPrice)}` : `Đã nhận cọc ${formatVnd(b.depositAmount)}`}</p>` : ''}
+      ${b.status === 'cancelled' && isPaidOrDeposited ? `<p class="flex items-start gap-1.5 rounded-md bg-amber-50 px-2.5 py-1.5 text-[11px] font-semibold text-amber-800 border border-amber-200"><i class="ri-time-line mt-0.5" aria-hidden="true"></i><span>Chờ chủ sân hoàn tiền (${formatVnd(b.refundInfo?.amount || (b.paymentStatus === 'paid' ? b.totalPrice : b.depositAmount))})${b.refundInfo?.bankName ? ` về ${esc(b.refundInfo.bankName)} · ${esc(b.refundInfo.bankAccount)}` : ''}</span></p>` : ''}
+      ${b.paymentStatus === 'refunded' ? `<p class="flex items-start gap-1.5 rounded-md bg-emerald-50 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-700 border border-emerald-200"><i class="ri-refund-2-line mt-0.5" aria-hidden="true"></i><span>Chủ sân đã hoàn tiền cọc (${formatVnd(b.refundInfo?.amount || b.depositAmount || b.totalPrice)})${b.refundInfo?.bankName ? ` · ${esc(b.refundInfo.bankName)}` : ''}</span></p>` : ''}
       ${b.status === 'cancelled' && (b.rejectReason || b.cancelReason || b.cancelledBy) ? `<p class="flex items-start gap-1.5 rounded-md bg-rose-50 px-2.5 py-1.5 text-[11px] text-rose-700"><i class="ri-information-line mt-0.5" aria-hidden="true"></i><span><b>${esc(cancelActorText(b))}:</b> ${esc(b.rejectReason || b.cancelReason || 'Không có lý do chi tiết')}</span></p>` : ''}
       <div class="mt-auto flex flex-wrap items-center gap-2 pt-1">
         ${isApprovedWaitingDeposit ? `<a href="${url(`/don-dat-san/${b.code}`)}" class="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md bg-accent-500 px-3.5 py-2 text-xs font-bold text-white shadow-sm transition-colors hover:bg-accent-600 animate-pulse"><i class="ri-bank-card-line text-sm"></i>Chuyển cọc ngay (<span data-countdown="${esc(b.holdExpiresAt || '')}">${formatCountdown(secondsLeft)}</span>)</a>` : ''}
@@ -225,18 +230,70 @@ function renderUpcoming(g) {
 
 function renderHistory(g) {
   const allOrdered = [...g.upcoming, ...g.history];
-  const list =
+  const counts = {
+    all: allOrdered.length,
+    upcoming: g.upcoming.length,
+    deposited: allOrdered.filter((b) => ['deposit_paid', 'paid'].includes(b.paymentStatus)).length,
+    pending: allOrdered.filter((b) => b.status === 'pending' && !b.approvedAt).length,
+    awaiting_deposit: allOrdered.filter((b) => Boolean(b.approvedAt && b.paymentStatus === 'unpaid' && b.status !== 'cancelled')).length,
+    completed: allOrdered.filter((b) => b.status === 'completed').length,
+    cancelled: allOrdered.filter((b) => b.status === 'cancelled').length,
+  };
+  let list =
     st.historyFilter === 'upcoming'
       ? g.upcoming
       : st.historyFilter === 'all'
         ? allOrdered
-        : allOrdered.filter((b) => b.status === st.historyFilter);
+        : st.historyFilter === 'deposited'
+          ? allOrdered.filter((b) => ['deposit_paid', 'paid'].includes(b.paymentStatus))
+          : st.historyFilter === 'pending'
+            ? allOrdered.filter((b) => b.status === 'pending' && !b.approvedAt)
+            : st.historyFilter === 'awaiting_deposit'
+              ? allOrdered.filter((b) => Boolean(b.approvedAt && b.paymentStatus === 'unpaid' && b.status !== 'cancelled'))
+              : allOrdered.filter((b) => b.status === st.historyFilter);
+
+  const q = (st.historyQuery || '').trim().toLowerCase();
+  if (q) {
+    list = list.filter((b) => `${b.code} ${b.courtName} ${b.area} ${b.address}`.toLowerCase().includes(q));
+  }
+  list = [...list].sort((a, b) => {
+    if (st.historySort === 'play_asc') return `${a.date} ${a.startSlot}`.localeCompare(`${b.date} ${b.startSlot}`);
+    if (st.historySort === 'play_desc') return `${b.date} ${b.startSlot}`.localeCompare(`${a.date} ${a.startSlot}`);
+    if (st.historySort === 'price_desc') return (b.totalPrice || 0) - (a.totalPrice || 0);
+    if (st.historySort === 'price_asc') return (a.totalPrice || 0) - (b.totalPrice || 0);
+    return (b.createdAt || b.date || '').localeCompare(a.createdAt || a.date || '');
+  });
+
+  const filterTabs = [
+    ['all', 'Tất cả'],
+    ['upcoming', 'Sắp tới'],
+    ['deposited', 'Đã cọc'],
+    ['pending', 'Chờ duyệt'],
+    ['awaiting_deposit', 'Chờ cọc'],
+    ['completed', 'Hoàn thành'],
+    ['cancelled', 'Đã hủy'],
+  ];
   const chip = (icon, label, value) => `<div class="flex items-center gap-2 rounded-md bg-background-50 px-3 py-2"><i class="${icon}" aria-hidden="true"></i><span class="text-xs text-foreground-600">${label}: <span class="font-semibold text-foreground-950">${value}</span></span></div>`;
   return `<div class="flex flex-col gap-4">
     <div class="rounded-lg border border-background-200 bg-white p-5">
-      <div class="flex flex-wrap items-end justify-between gap-3"><div><h2 class="font-heading text-lg font-bold text-foreground-950">Lịch sử đặt sân</h2><p class="mt-1 text-sm text-foreground-600">Tổng ${allOrdered.length} đơn (${g.upcoming.length} sắp tới, ${g.history.length} lịch sử). Bấm từng đơn để xem chi tiết &amp; vé QR.</p></div>
-        <div class="inline-flex flex-wrap items-center gap-1 rounded-full bg-background-100 p-1">${[['all', 'Tất cả'], ['upcoming', 'Sắp tới'], ['completed', 'Hoàn thành'], ['cancelled', 'Đã hủy']].map(([v, l]) => `<button type="button" data-hfilter="${v}" class="cursor-pointer whitespace-nowrap rounded-full px-3.5 py-1.5 text-xs font-semibold transition-colors ${st.historyFilter === v ? 'bg-white text-foreground-950' : 'text-foreground-600 hover:text-foreground-950'}">${l}</button>`).join('')}</div></div>
-      <div class="mt-4 flex flex-wrap gap-2 border-t border-background-200 pt-4">${chip('ri-calendar-event-line text-primary-600', 'Đơn sắp tới', `${g.upcoming.length} đơn`)}${chip('ri-checkbox-circle-line text-primary-600', 'Hoàn thành', `${g.completedCount} đơn`)}${chip('ri-time-line text-secondary-700', 'Tổng giờ chơi', `${g.totalHours} giờ`)}${chip('ri-wallet-3-line text-foreground-500', 'Tổng chi', formatVnd(g.totalSpent))}</div>
+      <div class="flex flex-col gap-3">
+        <div><h2 class="font-heading text-lg font-bold text-foreground-950">Lịch sử đặt sân</h2><p class="mt-1 text-sm text-foreground-600">Tổng ${allOrdered.length} đơn (${g.upcoming.length} sắp tới, ${g.history.length} lịch sử). Bấm từng đơn để xem chi tiết &amp; vé QR.</p></div>
+        <div class="inline-flex flex-wrap items-center gap-1 rounded-xl bg-background-100 p-1">${filterTabs.map(([v, l]) => `<button type="button" data-hfilter="${v}" class="cursor-pointer whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-semibold transition-colors ${st.historyFilter === v ? 'bg-white text-foreground-950 shadow-2xs' : 'text-foreground-600 hover:text-foreground-950'}">${l} <span class="opacity-65">(${counts[v] ?? 0})</span></button>`).join('')}</div>
+        <div class="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_220px]">
+          <div class="relative">
+            <i class="ri-search-line pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm text-foreground-400" aria-hidden="true"></i>
+            <input id="hk-q" type="search" value="${esc(st.historyQuery || '')}" placeholder="Tìm theo mã đơn, tên sân, khu vực..." class="w-full rounded-md border border-background-300 bg-background-50 py-2 pl-9 pr-3 text-xs text-foreground-950 placeholder:text-foreground-400 focus:border-primary-400 focus:bg-white focus:outline-none">
+          </div>
+          <select id="hk-sort" aria-label="Sắp xếp lịch sử đặt sân" class="cursor-pointer rounded-md border border-background-300 bg-background-50 px-3 py-2 text-xs font-semibold text-foreground-900 focus:border-primary-400 focus:outline-none">
+            <option value="created_desc" ${st.historySort === 'created_desc' ? 'selected' : ''}>Sắp xếp: Mới đặt gần nhất</option>
+            <option value="play_asc" ${st.historySort === 'play_asc' ? 'selected' : ''}>Sắp xếp: Ngày chơi gần nhất</option>
+            <option value="play_desc" ${st.historySort === 'play_desc' ? 'selected' : ''}>Sắp xếp: Ngày chơi xa nhất</option>
+            <option value="price_desc" ${st.historySort === 'price_desc' ? 'selected' : ''}>Sắp xếp: Tiền cao đến thấp</option>
+            <option value="price_asc" ${st.historySort === 'price_asc' ? 'selected' : ''}>Sắp xếp: Tiền thấp đến cao</option>
+          </select>
+        </div>
+      </div>
+      <div class="mt-4 flex flex-wrap gap-2 border-t border-background-200 pt-4">${chip('ri-calendar-event-line text-primary-600', 'Đơn sắp tới', `${g.upcoming.length} đơn`)}${chip('ri-bank-card-line text-emerald-600', 'Đã cọc / TT', `${counts.deposited} đơn`)}${chip('ri-checkbox-circle-line text-primary-600', 'Hoàn thành', `${g.completedCount} đơn`)}${chip('ri-time-line text-secondary-700', 'Tổng giờ chơi', `${g.totalHours} giờ`)}${chip('ri-wallet-3-line text-foreground-500', 'Tổng chi', formatVnd(g.totalSpent))}</div>
     </div>
     ${lookupHtml}
     ${loadState(!list.length)}
@@ -743,16 +800,19 @@ function openCancel(b) {
       </div>
       <div class="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2 text-xs">
         <div>
-          <label class="block font-semibold text-foreground-700 mb-1">Tên ngân hàng <span class="text-accent-600">*</span></label>
-          <input type="text" data-refund-bank placeholder="VD: MB Bank, Vietcombank..." class="w-full rounded border border-background-300 bg-white px-2.5 py-1.5 focus:border-primary-400 focus:outline-none">
+          <label class="block font-semibold text-foreground-700 mb-1">Ngân hàng nhận hoàn <span class="text-accent-600">*</span></label>
+          <select data-refund-bank class="w-full cursor-pointer rounded border border-background-300 bg-white px-2.5 py-2 text-xs text-foreground-950 focus:border-primary-400 focus:outline-none">
+            <option value="">-- Chọn ngân hàng --</option>
+            ${VIETQR_BANKS.map((bk) => `<option value="${esc(bk.bin)}|${esc(bk.name)}">${esc(bk.name)} (${esc(bk.code)})</option>`).join('')}
+          </select>
         </div>
         <div>
           <label class="block font-semibold text-foreground-700 mb-1">Số tài khoản <span class="text-accent-600">*</span></label>
-          <input type="text" data-refund-acc placeholder="VD: 0388888888" class="w-full rounded border border-background-300 bg-white px-2.5 py-1.5 font-mono focus:border-primary-400 focus:outline-none">
+          <input type="text" data-refund-acc placeholder="VD: 0388888888" class="w-full rounded border border-background-300 bg-white px-2.5 py-2 font-mono focus:border-primary-400 focus:outline-none">
         </div>
         <div class="sm:col-span-2">
           <label class="block font-semibold text-foreground-700 mb-1">Tên chủ tài khoản <span class="text-accent-600">*</span></label>
-          <input type="text" data-refund-name placeholder="VD: NGUYEN VAN A" class="w-full rounded border border-background-300 bg-white px-2.5 py-1.5 uppercase focus:border-primary-400 focus:outline-none">
+          <input type="text" data-refund-name placeholder="VD: NGUYEN VAN A" class="w-full rounded border border-background-300 bg-white px-2.5 py-2 uppercase focus:border-primary-400 focus:outline-none">
         </div>
       </div>
     </div>
@@ -786,15 +846,19 @@ function openCancel(b) {
     if (!picked) return err('Vui lòng chọn lý do hủy đơn để chúng tôi hỗ trợ tốt hơn.');
     if (picked === other && note.length < 3) return err('Vui lòng ghi rõ lý do bạn hủy sân (ít nhất 3 ký tự).');
 
+    let refundBankBin = '';
     let refundBank = '';
     let refundAccount = '';
     let refundName = '';
     if (isPaidOrDeposited && allowed) {
-      refundBank = (el.querySelector('[data-refund-bank]')?.value || '').trim();
+      const bankVal = (el.querySelector('[data-refund-bank]')?.value || '').trim();
+      const [bBin, bName] = bankVal.includes('|') ? bankVal.split('|') : ['', bankVal];
+      refundBankBin = (bBin || '').trim();
+      refundBank = (bName || '').trim();
       refundAccount = (el.querySelector('[data-refund-acc]')?.value || '').trim();
       refundName = (el.querySelector('[data-refund-name]')?.value || '').trim();
       if (!refundBank || !refundAccount || !refundName) {
-        return err('Vui lòng điền đầy đủ thông tin ngân hàng để nhận lại tiền cọc.');
+        return err('Vui lòng chọn ngân hàng và điền đầy đủ số tài khoản, tên chủ tài khoản để nhận hoàn cọc.');
       }
     }
 
@@ -804,6 +868,7 @@ function openCancel(b) {
         id: b.id,
         reason: picked === other ? `${other}: ${note}` : picked,
         codes: readMyBookingCodes(),
+        refundBankBin,
         refundBank,
         refundAccount,
         refundName,
@@ -924,6 +989,17 @@ document.addEventListener('click', (e) => {
 });
 
 main.addEventListener('input', (e) => {
+  if (e.target.id === 'hk-q') {
+    const pos = e.target.selectionStart;
+    st.historyQuery = e.target.value;
+    render();
+    const el = $('#hk-q');
+    if (el) {
+      el.focus();
+      try { el.setSelectionRange(pos, pos); } catch {}
+    }
+    return;
+  }
   if (e.target.id === 'nt-page-search') {
     const pos = e.target.selectionStart;
     st.notifSearch = e.target.value;
@@ -937,6 +1013,10 @@ main.addEventListener('input', (e) => {
 });
 
 main.addEventListener('change', (e) => {
+  if (e.target.id === 'hk-sort') {
+    st.historySort = e.target.value;
+    return render();
+  }
   const prefChk = e.target.closest('[data-acct-pref]');
   if (prefChk) saveNotifyPrefs({ [prefChk.dataset.acctPref]: prefChk.checked });
 });

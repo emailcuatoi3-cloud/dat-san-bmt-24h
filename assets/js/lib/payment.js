@@ -24,3 +24,34 @@ export const buildVietQrUrl = (amount, content) =>
 
 export const buildTicketQrUrl = (payload) =>
   `https://api.qrserver.com/v1/create-qr-code/?size=260x260&margin=6&data=${encodeURIComponent(payload)}`;
+
+export const VIETQR_BANKS = [
+  { code: 'VCB', bin: '970436', name: 'Vietcombank' },
+  { code: 'MB', bin: '970422', name: 'MB Bank' },
+  { code: 'TCB', bin: '970407', name: 'Techcombank' },
+  { code: 'BIDV', bin: '970418', name: 'BIDV' },
+  { code: 'ICB', bin: '970415', name: 'VietinBank' },
+  { code: 'ACB', bin: '970416', name: 'ACB' },
+  { code: 'VPB', bin: '970432', name: 'VPBank' },
+  { code: 'TPB', bin: '970423', name: 'TPBank' },
+  { code: 'STB', bin: '970403', name: 'Sacombank' },
+  { code: 'VBA', bin: '970405', name: 'Agribank' },
+  { code: 'HDB', bin: '970437', name: 'HDBank' },
+  { code: 'VIB', bin: '970441', name: 'VIB' },
+  { code: 'SHB', bin: '970443', name: 'SHB' },
+  { code: 'OCB', bin: '970448', name: 'OCB' },
+  { code: 'MSB', bin: '970426', name: 'MSB' },
+  { code: 'SEAB', bin: '970440', name: 'SeABank' },
+  { code: 'EIB', bin: '970431', name: 'Eximbank' },
+  { code: 'LPB', bin: '970449', name: 'LPBank' },
+  { code: 'CAKE', bin: '546034', name: 'Cake by VPBank' },
+  { code: 'TIMO', bin: '963388', name: 'Timo by BVBank' },
+  { code: 'NAB', bin: '970428', name: 'Nam A Bank' },
+  { code: 'BVB', bin: '970454', name: 'BVBank' },
+];
+
+export const buildRefundVietQrUrl = (bin, accountNumber, amount, code, accountName = '') => {
+  if (!bin || !accountNumber) return '';
+  const info = `HOAN COC ${code || ''}`.trim();
+  return `https://img.vietqr.io/image/${encodeURIComponent(bin)}-${encodeURIComponent(accountNumber)}-compact2.png?amount=${Math.max(0, Math.round(Number(amount) || 0))}&addInfo=${encodeURIComponent(info)}${accountName ? `&accountName=${encodeURIComponent(accountName)}` : ''}`;
+};
