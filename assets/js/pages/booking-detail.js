@@ -10,19 +10,33 @@ import { formatLongDate, formatRelativeDay, formatShortDate, slotEndTime } from 
 import { buildBookingShareUrl, buildGoogleCalendarUrl, downloadBookingIcs, formatTimeUntil, getSessionWindow } from '../lib/bookingCalendar.js';
 import { cancelPolicyShort, formatCancelDeadline, isBeforeCancelCutoff } from '../lib/cancelPolicy.js';
 import { copyTicketText, shareTicketNative } from '../lib/ticketShare.js';
-import { HOTLINE, bankAccount, buildVietQrUrl } from '../lib/payment.js';
-import { formatCountdown, remainingHoldSeconds } from '../lib/booking.js';
+import { HOTLINE, HOLD_MINUTES, bankAccount, buildVietQrUrl } from '../lib/payment.js?v=20261203_04';
+import { formatCountdown, remainingHoldSeconds } from '../lib/booking.js?v=20261203_04';
 
 const b = PAGE.booking;
 if (b) {
-  const endTime = slotEndTime(b.slots[b.slots.length - 1] || b.slots[0] || '18:00');
+  const startSlotStr = b.startSlot || (b.slots && b.slots[0]) || '18:00';
+  const durMin = Number(b.durationMinutes || ((b.slots && b.slots.length) || 1) * 60);
+  const [sh, sm] = startSlotStr.split(':').map(Number);
+  const endTotalMin = sh * 60 + (sm || 0) + durMin;
+  const endTime = `${String(Math.floor(endTotalMin / 60) % 24).padStart(2, '0')}:${String(endTotalMin % 60).padStart(2, '0')}`;
+  const durLabel = durMin === 90 ? '90 phút' : `${durMin / 60} giờ`;
+  const isCancelled = b.status === 'cancelled';
   const confirmed = ['confirmed', 'completed'].includes(b.status) && b.paymentStatus !== 'unpaid';
   const isPending = b.status === 'pending';
-  const isApprovedWaitingDeposit = b.approvedAt && b.paymentStatus === 'unpaid' && b.status !== 'cancelled';
+  const isApprovedWaitingDeposit = Boolean(b.approvedAt && b.paymentStatus === 'unpaid' && !isCancelled);
   const isWaitingApproval = isPending && !b.approvedAt;
   const isActive = isPending || confirmed || isApprovedWaitingDeposit;
+  const cancelActorText = b.cancelledBy === 'system'
+    ? 'Hệ thống tự hủy (quá hạn cọc 15p)'
+    : (b.cancelledBy === 'owner' || (!b.cancelledBy && b.rejectReason) || (b.cancelledBy && b.cancelledBy.startsWith('staff:')))
+      ? (b.approvedAt ? 'Chủ sân đã hủy' : 'Chủ sân từ chối')
+      : 'Khách hàng tự hủy';
+  const cancelReasonText = b.rejectReason || b.cancelReason || 'Đơn đặt sân đã bị hủy';
   const secondsLeft = isApprovedWaitingDeposit ? remainingHoldSeconds(b.holdExpiresAt) : 0;
   const expired = isApprovedWaitingDeposit && secondsLeft <= 0;
+  const extrasSum = Array.isArray(b.extras) ? b.extras.reduce((sum, x) => sum + (Number(x.total) || ((Number(x.price) || 0) * (Number(x.quantity) || 1))), 0) : 0;
+  const courtFeeOnly = Math.max(0, (b.baseTotal || b.totalPrice) - extrasSum);
   const data = ticketData(b);
   const note = (ok, text) =>
     `<p class="mt-2.5 flex items-start gap-1.5 rounded-md px-3 py-2.5 text-[11px] leading-relaxed ${ok ? 'border border-primary-300 bg-primary-50/70 text-foreground-800' : 'border border-accent-300 bg-accent-50 text-accent-900'}"><i class="mt-0.5 ${ok ? 'ri-checkbox-circle-line text-primary-600' : 'ri-error-warning-line text-accent-700'}" aria-hidden="true"></i><span>${esc(text)}</span></p>`;
@@ -42,20 +56,22 @@ if (b) {
     <div class="flex flex-wrap items-start justify-between gap-3">
       <div class="min-w-0">
         <h2 class="flex items-center gap-2 font-heading text-lg font-bold text-foreground-950">
-          <i class="${confirmed ? 'ri-qr-code-line text-primary-600' : isApprovedWaitingDeposit ? 'ri-bank-card-line text-accent-600' : 'ri-time-line text-accent-600'}" aria-hidden="true"></i>
-          ${confirmed ? 'Vé QR của bạn' : isApprovedWaitingDeposit ? 'Chủ sân đã duyệt — Chuyển khoản cọc' : 'Yêu cầu đặt sân'}
+          <i class="${confirmed ? 'ri-qr-code-line text-primary-600' : isCancelled ? 'ri-close-circle-line text-rose-700' : isApprovedWaitingDeposit ? 'ri-bank-card-line text-accent-600' : 'ri-time-line text-accent-600'}" aria-hidden="true"></i>
+          ${confirmed ? 'Vé QR của bạn' : isCancelled ? 'Đơn đặt sân đã bị hủy' : isApprovedWaitingDeposit ? 'Chủ sân đã duyệt — Chuyển khoản cọc' : 'Yêu cầu đặt sân'}
         </h2>
         <p class="mt-1 text-sm leading-relaxed text-foreground-600">
           ${confirmed
             ? 'Mở vé ngay khi tới sân để check-in nhận sân.'
-            : isApprovedWaitingDeposit
-              ? 'Vui lòng chuyển cọc trong vòng <b>5 phút</b> để hoàn tất giữ sân. Quá 5 phút chưa cọc, hệ thống tự động hủy sân.'
-              : 'Yêu cầu đặt sân đang chờ chủ sân duyệt. Khi chủ sân duyệt, hệ thống sẽ mở mã VietQR để bạn chuyển cọc.'}
+            : isCancelled
+              ? `${esc(cancelActorText)}: ${esc(cancelReasonText)}`
+              : isApprovedWaitingDeposit
+                ? `Vui lòng chuyển cọc trong vòng <b>${HOLD_MINUTES} phút</b> để hoàn tất giữ sân. Quá ${HOLD_MINUTES} phút chưa cọc, hệ thống tự động hủy sân.`
+                : 'Yêu cầu đặt sân đang chờ chủ sân duyệt. Khi chủ sân duyệt, hệ thống sẽ mở mã VietQR để bạn chuyển cọc.'}
         </p>
       </div>
-      <span class="inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-semibold ${confirmed ? 'border-primary-200 bg-primary-50 text-primary-700' : isApprovedWaitingDeposit ? 'border-accent-300 bg-accent-50 text-accent-900 animate-pulse' : isWaitingApproval ? 'border-accent-300 bg-accent-50 text-accent-900' : 'border-background-300 bg-background-100 text-foreground-600'}">
-        <i class="${confirmed ? 'ri-checkbox-circle-fill' : isApprovedWaitingDeposit ? 'ri-time-fill' : isWaitingApproval ? 'ri-time-line animate-pulse' : 'ri-close-circle-fill'}" aria-hidden="true"></i>
-        ${confirmed ? 'Chủ sân đã duyệt – Sân đã giữ' : isApprovedWaitingDeposit ? (expired ? 'Đã hết giờ chuyển cọc' : `Chờ cọc (<span data-countdown="${esc(b.holdExpiresAt || '')}">${formatCountdown(secondsLeft)}</span>)`) : isWaitingApproval ? 'Chờ chủ sân duyệt đơn' : 'Đơn đã hủy'}
+      <span class="inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-semibold ${confirmed ? 'border-primary-200 bg-primary-50 text-primary-700' : isCancelled ? 'st-cancelled' : isApprovedWaitingDeposit ? 'border-accent-300 bg-accent-50 text-accent-900 animate-pulse' : 'border-accent-300 bg-accent-50 text-accent-900'}">
+        <i class="${confirmed ? 'ri-checkbox-circle-fill' : isCancelled ? 'ri-close-circle-fill' : isApprovedWaitingDeposit ? 'ri-time-fill' : 'ri-time-line animate-pulse'}" aria-hidden="true"></i>
+        ${confirmed ? 'Chủ sân đã duyệt – Sân đã giữ' : isCancelled ? esc(cancelActorText) : isApprovedWaitingDeposit ? (expired ? 'Đã hết giờ chuyển cọc' : `Chờ cọc (<span data-countdown="${esc(b.holdExpiresAt || '')}">${formatCountdown(secondsLeft)}</span>)`) : 'Chờ chủ sân duyệt đơn'}
       </span>
     </div>
 
@@ -93,21 +109,29 @@ if (b) {
         ${
           confirmed
             ? `<button type="button" data-open-qr aria-label="Phóng to mã QR" class="mx-auto flex h-[190px] w-[190px] shrink-0 cursor-pointer items-center justify-center rounded-lg border border-background-200 bg-white p-2.5 transition-transform hover:scale-[1.02] sm:mx-0"><img src="${ticketQrUrl(b)}" alt="Mã QR vé đặt sân ${esc(b.code)}" class="h-full w-full object-contain"></button>`
+            : isCancelled
+            ? `<div class="mx-auto flex h-[190px] w-[190px] shrink-0 flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed border-accent-300 bg-rose-50 p-4 text-center sm:mx-0">
+                <i class="ri-close-circle-line text-3xl text-rose-700" aria-hidden="true"></i>
+                <p class="text-xs font-bold text-rose-700">${esc(cancelActorText)}</p>
+                <p class="text-[11px] leading-relaxed text-foreground-600">Đơn không còn hiệu lực</p>
+               </div>`
             : `<div class="mx-auto flex h-[190px] w-[190px] shrink-0 flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed border-accent-300 bg-accent-50/50 p-4 text-center sm:mx-0">
                 <i class="ri-time-line text-3xl text-accent-600 animate-pulse" aria-hidden="true"></i>
                 <p class="text-xs font-bold text-accent-900">Đang chờ chủ sân duyệt</p>
-                <p class="text-[11px] leading-relaxed text-foreground-600">Khi chủ sân duyệt, hệ thống sẽ mở mã VietQR để bạn chuyển cọc trong 5 phút</p>
+                <p class="text-[11px] leading-relaxed text-foreground-600">Khi chủ sân duyệt, hệ thống sẽ mở mã VietQR để bạn chuyển cọc trong ${HOLD_MINUTES} phút</p>
                </div>`
         }
         <div class="min-w-0 flex-1">
           <p class="text-xs font-medium text-foreground-500">Mã vé điện tử</p>
           <p class="mt-0.5 font-heading text-xl font-extrabold tracking-wide text-primary-700">${esc(b.code)}</p>
-          <dl class="mt-3 space-y-2 text-sm"><div><dt class="text-xs text-foreground-500">Sân</dt><dd class="font-semibold text-foreground-950">${esc(b.courtName)}</dd></div><div><dt class="text-xs text-foreground-500">Thời gian</dt><dd class="font-semibold text-foreground-950">${b.slots[0]} - ${endTime} · ${formatLongDate(b.date)}</dd></div></dl>
+          <dl class="mt-3 space-y-2 text-sm"><div><dt class="text-xs text-foreground-500">Sân</dt><dd class="font-semibold text-foreground-950">${esc(b.courtName)}</dd></div><div><dt class="text-xs text-foreground-500">Thời gian</dt><dd class="font-semibold text-foreground-950">${startSlotStr} - ${endTime} (${durLabel}) · ${formatLongDate(b.date)}</dd></div></dl>
           <div class="mt-3 flex flex-wrap gap-2">${
             confirmed
               ? `<button type="button" data-open-qr class="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md bg-primary-500 px-3.5 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-primary-600"><i class="ri-qr-scan-2-line text-sm" aria-hidden="true"></i>Mở vé QR nhanh</button>
                  <button type="button" data-download class="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-background-300 px-3.5 py-2.5 text-xs font-semibold text-foreground-800 transition-colors hover:border-primary-400 hover:text-primary-700"><i class="ri-download-2-line text-sm" aria-hidden="true"></i>Tải ảnh vé</button>
                  <button type="button" onclick="window.print()" class="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-background-300 px-3.5 py-2.5 text-xs font-semibold text-foreground-800 transition-colors hover:border-primary-400 hover:text-primary-700"><i class="ri-printer-line text-sm" aria-hidden="true"></i>In vé</button>`
+              : isCancelled
+              ? `<span class="inline-flex items-center gap-1.5 rounded-md bg-rose-50 px-3 py-2 text-xs leading-relaxed text-rose-700 border border-accent-200"><i class="ri-error-warning-line text-sm" aria-hidden="true"></i><b>${esc(cancelActorText)}:</b> ${esc(cancelReasonText)}</span>`
               : `<span class="inline-flex items-center gap-1.5 rounded-md bg-accent-50 px-3 py-2 text-xs leading-relaxed text-accent-900 border border-accent-200"><i class="ri-time-line text-sm text-accent-700" aria-hidden="true"></i>Yêu cầu đang chờ chủ sân kiểm tra và duyệt lịch. Vé check-in sẽ mở sau khi hoàn tất cọc.</span>`
           }</div>
         </div>
@@ -127,15 +151,15 @@ if (b) {
       pending: isWaitingApproval,
     },
     {
-      title: 'Thanh toán cọc giữ sân (5 phút)',
-      note: confirmed ? 'Đã nhận tiền cọc thành công' : isApprovedWaitingDeposit ? (expired ? 'Đã hết thời gian 5 phút chuyển cọc' : 'Vui lòng chuyển cọc trong vòng 5 phút') : 'Mở khi chủ sân duyệt đơn',
+      title: `Thanh toán cọc giữ sân (${HOLD_MINUTES} phút)`,
+      note: confirmed ? 'Đã nhận tiền cọc thành công' : isApprovedWaitingDeposit ? (expired ? `Đã hết thời gian ${HOLD_MINUTES} phút chuyển cọc` : `Vui lòng chuyển cọc trong vòng ${HOLD_MINUTES} phút`) : 'Mở khi chủ sân duyệt đơn',
       done: confirmed,
       pending: isApprovedWaitingDeposit,
       danger: expired && isPending,
     },
     {
-      title: b.status === 'cancelled' ? 'Đơn đã hủy' : 'Hoàn thành lượt chơi',
-      note: b.status === 'cancelled' ? b.cancelReason || b.rejectReason || 'Khách hàng đã hủy đơn' : b.status === 'completed' ? 'Buổi chơi đã kết thúc, cảm ơn bạn đã sử dụng dịch vụ' : `Dự kiến ${formatLongDate(b.date)}`,
+      title: isCancelled ? cancelActorText : 'Hoàn thành lượt chơi',
+      note: isCancelled ? cancelReasonText : b.status === 'completed' ? 'Buổi chơi đã kết thúc, cảm ơn bạn đã sử dụng dịch vụ' : `Dự kiến ${formatLongDate(b.date)}`,
       done: b.status === 'completed',
       danger: b.status === 'cancelled',
     },
@@ -149,8 +173,8 @@ if (b) {
         <p class="mt-1 flex items-start gap-1.5 text-xs text-foreground-500"><i class="ri-map-pin-line mt-0.5" aria-hidden="true"></i><span>${esc(b.address)}</span></p>
         <dl class="mt-4 grid grid-cols-1 gap-x-5 gap-y-3 text-sm sm:grid-cols-2">
           ${dd('Mã đơn', esc(b.code), 'font-mono text-xs font-semibold text-foreground-900')}${dd('Loại sân', esc(b.sportLabel))}
-          ${dd('Ngày chơi', formatLongDate(b.date), 'font-medium text-foreground-900')}${dd('Khung giờ', `${b.slots[0]} - ${endTime} (${b.slots.length} giờ)`, 'font-medium text-foreground-900')}
-          ${dd('Giá trung bình', `${formatVnd(Math.round(b.totalPrice / Math.max(1, b.slots.length)))}/giờ`)}${dd('Khu vực', esc(b.area))}
+          ${dd('Ngày chơi', formatLongDate(b.date), 'font-medium text-foreground-900')}${dd('Khung giờ', `${startSlotStr} - ${endTime} (${durLabel})`, 'font-medium text-foreground-900')}
+          ${dd('Giá trung bình', `${formatVnd(Math.round(courtFeeOnly / Math.max(0.5, durMin / 60)))}/giờ`)}${dd('Khu vực', esc(b.area))}
         </dl>
       </div>
     </div>
@@ -158,7 +182,7 @@ if (b) {
       <div class="rounded-md border border-background-200 bg-background-50 p-3.5"><p class="text-xs font-bold uppercase tracking-wide text-foreground-500">Thông tin liên hệ</p><p class="mt-2 text-sm font-semibold text-foreground-950">${esc(b.customerName || 'Khách hàng')}</p>${b.customerPhone ? `<p class="mt-0.5 text-xs text-foreground-600">${esc(b.customerPhone)}</p>` : ''}${b.customerEmail ? `<p class="text-xs text-foreground-600">${esc(b.customerEmail)}</p>` : ''}${b.note ? `<p class="mt-2 border-t border-background-200 pt-2 text-xs leading-relaxed text-foreground-600"><span class="font-semibold text-foreground-800">Ghi chú: </span>${esc(b.note)}</p>` : ''}</div>
       <div class="rounded-md border border-background-200 bg-background-50 p-3.5"><p class="text-xs font-bold uppercase tracking-wide text-foreground-500">Thanh toán</p><div class="mt-2 space-y-2 text-sm">
         <div class="flex items-start justify-between gap-3 text-foreground-600"><span>Hình thức</span><span class="text-right font-medium text-foreground-900">${esc(b.payment)}</span></div>
-        <div class="flex items-center justify-between gap-3 text-foreground-600"><span>Tiền sân (${b.slots.length} giờ)</span><span class="text-right text-foreground-900">${formatVnd(b.baseTotal || b.totalPrice)}</span></div>
+        <div class="flex items-center justify-between gap-3 text-foreground-600"><span>Tiền sân (${durLabel})</span><span class="text-right text-foreground-900">${formatVnd(courtFeeOnly)}</span></div>
         ${Array.isArray(b.extras) && b.extras.length > 0 ? `
           <div class="space-y-1 border-t border-dashed border-background-200 pt-2 text-xs">
             <span class="font-semibold text-foreground-700">Dịch vụ & Tiện ích thêm:</span>

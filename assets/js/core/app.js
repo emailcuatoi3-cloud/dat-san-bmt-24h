@@ -3,6 +3,7 @@
  */
 import { $, $$, APP, api, toast, url } from './ui.js';
 import { applyLanguage, getStoredLanguage, initDomLanguage, persistLanguage, watchDomChanges } from '../i18n/domTranslator.js';
+import { mountSiteNotificationBell } from './notificationCenter.js?v=20261203_04';
 
 // ---------------- Giao diện sáng / tối ----------------
 const THEME_KEY = 'bmt24h-theme';
@@ -354,5 +355,7 @@ if (ghostBanner) {
   syncGhostH();
   window.addEventListener('resize', syncGhostH);
 }
+
+mountSiteNotificationBell();
 
 export { toast };

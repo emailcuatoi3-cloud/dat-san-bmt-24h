@@ -36,7 +36,7 @@ const priceBandAt = (court, slot) => {
   const minute = toMinutes(slot);
   return getPriceBands(court).find((item) => minute >= toMinutes(item.start) && minute < toMinutes(item.end));
 };
-const calcCourtPriceForRange = (court, startSlot, durationMinutes) => {
+const calcRawCourtPriceForRange = (court, startSlot, durationMinutes) => {
   if (!startSlot) return 0;
   let total = 0;
   let remaining = durationMinutes;
@@ -47,7 +47,24 @@ const calcCourtPriceForRange = (court, startSlot, durationMinutes) => {
     remaining -= chunk;
     cursor += chunk;
   }
-  return Math.round(total / 1e3) * 1e3;
+  return total;
+};
+const calcCourtPriceForRange = (court, startSlot, durationMinutes) => {
+  return Math.round(calcRawCourtPriceForRange(court, startSlot, durationMinutes) / 1e3) * 1e3;
+};
+const getPriceBandsInRange = (court, startSlot, durationMinutes) => {
+  if (!court || !startSlot) return [];
+  const bands = [];
+  let remaining = durationMinutes;
+  let cursor = timeToMinutes(startSlot);
+  while (remaining > 0) {
+    const chunk = Math.min(60, remaining);
+    const band = priceBandAt(court, minutesToTime(cursor));
+    if (band && !bands.some((b) => b.id === band.id)) bands.push(band);
+    remaining -= chunk;
+    cursor += chunk;
+  }
+  return bands;
 };
 const lowestPrice = (court) => Math.min(...getPriceBands(court).map((band) => band.price));
 const highestPrice = (court) => Math.max(court.pricePerHour, ...getPriceBands(court).map((band) => band.price));
@@ -70,9 +87,11 @@ const describeBandGap = (court) => {
 export {
   buildDaySlots,
   calcCourtPriceForRange,
+  calcRawCourtPriceForRange,
   describeBandGap,
   fieldPriceStep,
   getPriceBands,
+  getPriceBandsInRange,
   highestPrice,
   lowestPrice,
   peakBand,
