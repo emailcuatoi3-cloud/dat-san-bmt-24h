@@ -7,6 +7,7 @@ import { broadcastNotificationPulse } from '../core/notificationCenter.js?v=2026
 import { openInvoiceModal, invoiceBadge, filterByDate, exportInvoices, bookingToInvoice, getMockInvoice } from '../core/invoice.js?v=20261123_04';
 import { detectBookingConflicts, collectConflictIds } from '../lib/bookingConflicts.js?v=20261123_04';
 import { parseTicketPayload } from '../lib/checkin.js?v=20261123_04';
+import { VIETQR_BANKS, buildRefundVietQrUrl } from '../lib/payment.js?v=20261204_05';
 import { TIME_OPTIONS, WEEKDAY_KEYS, WEEKDAY_LABELS, normalizeWeeklyHours, weekdaySummary, isWeeklyCustomized, hoursForDate, toMinutes, minutesToTime } from '../lib/openingHours.js?v=20261123_04';
 import {
   S, PAGE, TODAY, main, actions, loadData, refreshBadges, BTN, BTN_OUT, BTN_DANGER, BTN_SM, BTN_SM_PRI, BTN_SM_DANGER, INPUT, LABEL, CARD,
@@ -19,13 +20,59 @@ const rerender = () => window.__ownerRender && window.__ownerRender();
 // HÀNH ĐỘNG VỚI ĐƠN (dùng ở nhiều tab)
 // =====================================================================
 
-async function setStatus(b, status, reason = '') {
-  const updated = await api('owner', 'booking_status', { id: b.id, status, reason });
+async function setStatus(b, status, reason = '', extra = {}) {
+  const updated = await api('owner', 'booking_status', { id: b.id, status, reason, ...extra });
   const i = S.bookings.findIndex((x) => x.id === b.id);
   if (i >= 0) S.bookings[i] = updated;
   refreshBadges();
   broadcastNotificationPulse('owner_booking_status');
   return updated;
+}
+
+function paidRefundBase(b) {
+  if (b.refundInfo?.amount) return Number(b.refundInfo.amount);
+  if (b.paymentStatus === 'paid') return Number(b.totalPrice) || 0;
+  return Number(b.depositAmount) || Math.round((Number(b.totalPrice) || 0) * 0.3);
+}
+
+function refundBankOptions(selectedBin = '', selectedName = '') {
+  return `<option value="">-- Chọn ngân hàng --</option>${VIETQR_BANKS.map((bk) => {
+    const sel = (selectedBin && bk.bin === selectedBin) || (selectedName && bk.name === selectedName) ? 'selected' : '';
+    return `<option value="${esc(bk.bin)}" data-name="${esc(bk.name)}" ${sel}>${esc(bk.code)} — ${esc(bk.name)}</option>`;
+  }).join('')}`;
+}
+
+function bindVietQrPreview(root, code, getAmount) {
+  const box = root.querySelector('[data-qr-box]');
+  const img = root.querySelector('[data-qr-img]');
+  const meta = root.querySelector('[data-qr-meta]');
+  const bankEl = root.querySelector('[data-rf-bank]');
+  const accEl = root.querySelector('[data-rf-acc]');
+  const holderEl = root.querySelector('[data-rf-holder]');
+  const methodEl = root.querySelector('[data-rf-method]');
+  if (!box || !img) return;
+  const refresh = () => {
+    const method = methodEl ? methodEl.value : 'transfer';
+    const bin = bankEl?.value || '';
+    const acc = accEl?.value.trim() || '';
+    const holder = holderEl?.value.trim() || '';
+    const amount = Number(getAmount()) || 0;
+    const url = method !== 'cash' ? buildRefundVietQrUrl(bin, acc, amount, code, holder) : '';
+    if (url && amount > 0) {
+      img.src = url;
+      box.classList.remove('hidden');
+      const bankName = bankEl?.selectedOptions?.[0]?.dataset?.name || '';
+      if (meta) meta.textContent = `${bankName} · STK ${acc}${holder ? ` · ${holder}` : ''} · ${money(amount)}`;
+    } else {
+      box.classList.add('hidden');
+      img.removeAttribute('src');
+    }
+  };
+  [bankEl, accEl, holderEl, methodEl, root.querySelector('[data-rf-amount]')].forEach((el) => {
+    el?.addEventListener('input', refresh);
+    el?.addEventListener('change', refresh);
+  });
+  refresh();
 }
 
 let isApproving = false;
@@ -59,24 +106,113 @@ export async function approveBooking(b) {
 
 export function rejectBooking(b, cancelMode = false) {
   const reasons = PAGE.rejectReasons || [];
+  const hasPaid = ['deposit_paid', 'paid'].includes(b.paymentStatus);
+  const paidAmt = paidRefundBase(b);
+  const paidBox = hasPaid ? `
+    <div class="mt-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950">
+      <p class="font-bold flex items-center gap-1.5 text-amber-900"><i class="ri-error-warning-line text-sm"></i>Khách đã chuyển ${money(paidAmt)} (${b.paymentStatus === 'paid' ? 'thanh toán đủ' : 'tiền cọc'})</p>
+      <p class="mt-1 leading-relaxed">Hủy đơn sẽ mở lại khung giờ nhưng <b>không tự động chuyển lại tiền</b>. Vui lòng chọn cách xử lý tiền hoàn:</p>
+      <div class="mt-2.5 space-y-2">
+        <label class="flex cursor-pointer items-start gap-2 rounded-md border border-amber-200 bg-white px-3 py-2 text-xs">
+          <input type="radio" name="refundAction" value="pending" checked class="mt-0.5 accent-primary-500">
+          <span><b>Hủy đơn &amp; tạo phiếu Chờ hoàn cọc</b> — chuyển khoản và xác nhận sau ở mục Hoàn cọc.</span>
+        </label>
+        <label class="flex cursor-pointer items-start gap-2 rounded-md border border-amber-200 bg-white px-3 py-2 text-xs">
+          <input type="radio" name="refundAction" value="now" class="mt-0.5 accent-primary-500">
+          <span><b>Hoàn tiền ngay (${money(paidAmt)})</b> — nhập tài khoản khách để tạo mã VietQR và đánh dấu đã hoàn.</span>
+        </label>
+      </div>
+      <div data-rf-now-box class="mt-3 hidden space-y-2.5 rounded-md border border-amber-200 bg-white p-3">
+        <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <div>
+            <label class="${LABEL}">Phương thức hoàn</label>
+            <select data-rf-method class="${INPUT}">
+              <option value="transfer">Chuyển khoản ngân hàng</option>
+              <option value="vietqr">VietQR / Ví điện tử</option>
+              <option value="cash">Tiền mặt tại sân</option>
+            </select>
+          </div>
+          <div>
+            <label class="${LABEL}">Ngân hàng nhận</label>
+            <select data-rf-bank class="${INPUT}">${refundBankOptions()}</select>
+          </div>
+        </div>
+        <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <div>
+            <label class="${LABEL}">Số tài khoản khách</label>
+            <input data-rf-acc class="${INPUT}" placeholder="VD: 0388888888">
+          </div>
+          <div>
+            <label class="${LABEL}">Tên chủ tài khoản</label>
+            <input data-rf-holder class="${INPUT}" placeholder="VD: NGUYEN VAN A">
+          </div>
+        </div>
+        <div>
+          <label class="${LABEL}">Ghi chú giao dịch (nếu có)</label>
+          <input data-rf-note class="${INPUT}" placeholder="Mã tham chiếu chuyển khoản...">
+        </div>
+        <div data-qr-box class="hidden rounded-md border border-emerald-200 bg-emerald-50 p-3 text-center">
+          <p class="text-[11px] font-bold text-emerald-900">Quét mã VietQR để chuyển hoàn ${money(paidAmt)}</p>
+          <img data-qr-img alt="VietQR hoàn tiền" class="mx-auto mt-2 h-44 w-44 rounded border border-background-200 bg-white object-contain p-1">
+          <p data-qr-meta class="mt-1.5 text-[11px] text-emerald-800"></p>
+        </div>
+      </div>
+    </div>` : '';
   const m = modal(
     cancelMode ? `Hủy đơn ${esc(b.code)}` : `Từ chối đơn ${esc(b.code)}`,
     `<p class="text-sm text-foreground-600">Chọn lý do để gửi cho khách <b>${esc(b.customerName)}</b>:</p>
      <div class="mt-3 space-y-2">${[...reasons, PAGE.otherReason].map((r, i) => `<label class="flex cursor-pointer items-start gap-2 rounded-md border border-background-200 px-3 py-2.5 text-sm hover:border-primary-300"><input type="radio" name="reason" value="${esc(r)}" ${i === 0 ? 'checked' : ''} class="mt-0.5 accent-primary-500">${esc(r)}</label>`).join('')}</div>
-     <textarea data-other rows="3" class="${INPUT} mt-3 hidden" placeholder="Nhập lý do cụ thể..."></textarea>`,
+     <textarea data-other rows="3" class="${INPUT} mt-3 hidden" placeholder="Nhập lý do cụ thể..."></textarea>
+     ${paidBox}`,
     `<button type="button" data-close class="${BTN_OUT}">Quay lại</button><button type="button" data-ok class="${BTN} !bg-accent-600 hover:!bg-accent-700">${cancelMode ? 'Hủy đơn' : 'Từ chối đơn'}</button>`,
+    hasPaid ? 'max-w-xl' : 'max-w-md',
   );
   const other = m.el.querySelector('[data-other]');
-  m.el.addEventListener('change', () => other.classList.toggle('hidden', m.el.querySelector('input[name=reason]:checked').value !== PAGE.otherReason));
+  const nowBox = m.el.querySelector('[data-rf-now-box]');
+  m.el.addEventListener('change', () => {
+    other.classList.toggle('hidden', m.el.querySelector('input[name=reason]:checked').value !== PAGE.otherReason);
+    if (nowBox) {
+      const act = m.el.querySelector('input[name=refundAction]:checked')?.value || 'pending';
+      nowBox.classList.toggle('hidden', act !== 'now');
+    }
+  });
+  if (hasPaid) bindVietQrPreview(m.el, b.code, () => paidAmt);
   m.el.querySelector('[data-ok]').addEventListener('click', async (e) => {
     let reason = m.el.querySelector('input[name=reason]:checked').value;
     if (reason === PAGE.otherReason) reason = other.value.trim();
     if (reason.length < 5) return toast('Vui lòng nhập lý do (ít nhất 5 ký tự).', 'error');
+    const extra = {};
+    if (hasPaid) {
+      const refundAction = m.el.querySelector('input[name=refundAction]:checked')?.value || 'pending';
+      extra.refundAction = refundAction;
+      if (refundAction === 'now') {
+        const method = m.el.querySelector('[data-rf-method]')?.value || 'transfer';
+        const bankEl = m.el.querySelector('[data-rf-bank]');
+        const bankBin = bankEl?.value || '';
+        const bankName = bankEl?.selectedOptions?.[0]?.dataset?.name || '';
+        const acc = m.el.querySelector('[data-rf-acc]')?.value.trim() || '';
+        const holder = m.el.querySelector('[data-rf-holder]')?.value.trim() || '';
+        const note = m.el.querySelector('[data-rf-note]')?.value.trim() || '';
+        if (method !== 'cash' && (!bankBin || !acc)) {
+          return toast('Vui lòng chọn ngân hàng và nhập số tài khoản đã hoàn tiền (hoặc chọn Tiền mặt).', 'error');
+        }
+        extra.refundMethod = method;
+        extra.refundBankBin = bankBin;
+        extra.refundBank = bankName;
+        extra.refundAccount = acc;
+        extra.refundName = holder;
+        extra.refundNote = note;
+      }
+    }
     setBusy(e.currentTarget, true, 'Đang lưu...');
     try {
-      await setStatus(b, 'cancelled', reason);
+      await setStatus(b, 'cancelled', reason, extra);
       m.close();
-      toast(cancelMode ? 'Đã hủy đơn.' : 'Đã từ chối đơn và gửi lý do cho khách.');
+      toast(
+        hasPaid
+          ? (extra.refundAction === 'now' ? 'Đã hủy đơn và ghi nhận đã hoàn tiền cho khách.' : 'Đã hủy đơn và tạo phiếu Chờ hoàn cọc.')
+          : (cancelMode ? 'Đã hủy đơn.' : 'Đã từ chối đơn và gửi lý do cho khách.'),
+      );
       rerender();
     } catch (err) {
       setBusy(e.currentTarget, false);
@@ -519,45 +655,81 @@ export function openRescheduleModal(b) {
 }
 
 export function openRefundModal(b) {
-  const dep = b.depositAmount || Math.round(b.totalPrice * 0.3);
+  const rf = b.refundInfo || {};
+  const dep = paidRefundBase(b);
   const m = modal(
     `Hoàn cọc đơn ${esc(b.code)}`,
     `<form id="refund-form" class="space-y-3">
       <div class="rounded-md border border-accent-200 bg-accent-50 p-3 text-xs leading-relaxed text-accent-950">
         <p class="font-bold">Khách hàng: ${esc(b.customerName)} (${esc(b.customerPhone || '—')})</p>
         <p class="mt-0.5">Sân: ${esc(b.courtName)} · Ngày: ${longDate(b.date)}</p>
-        <p class="mt-0.5">Tiền cọc ban đầu: <b class="text-accent-800">${money(dep)}</b></p>
+        <p class="mt-0.5">Số tiền cần hoàn: <b class="text-accent-800">${money(dep)}</b></p>
+        ${(rf.bankAccount || rf.bankName) ? `<p class="mt-1 rounded bg-white/80 px-2 py-1 text-emerald-900"><b>TK khách cung cấp:</b> ${esc(rf.bankName || '—')} · STK <b>${esc(rf.bankAccount || '—')}</b>${rf.bankHolder ? ` (${esc(rf.bankHolder)})` : ''}</p>` : ''}
+      </div>
+      <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+        <div>
+          <label class="${LABEL}">Số tiền hoàn lại cho khách (đ)</label>
+          <input type="number" name="amount" data-rf-amount min="1000" step="5000" value="${dep}" class="${INPUT}">
+        </div>
+        <div>
+          <label class="${LABEL}">Phương thức hoàn tiền</label>
+          <select name="method" data-rf-method class="${INPUT}">
+            <option value="transfer">Chuyển khoản ngân hàng</option>
+            <option value="vietqr">VietQR / Ví điện tử</option>
+            <option value="cash">Tiền mặt tại sân</option>
+          </select>
+        </div>
+      </div>
+      <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+        <div>
+          <label class="${LABEL}">Ngân hàng nhận</label>
+          <select name="bankBin" data-rf-bank class="${INPUT}">${refundBankOptions(rf.bankBin || '', rf.bankName || '')}</select>
+        </div>
+        <div>
+          <label class="${LABEL}">Số tài khoản khách</label>
+          <input name="bankAccount" data-rf-acc value="${esc(rf.bankAccount || '')}" class="${INPUT}" placeholder="VD: 0388888888">
+        </div>
       </div>
       <div>
-        <label class="${LABEL}">Số tiền hoàn lại cho khách (đ)</label>
-        <input type="number" name="amount" min="1000" step="5000" value="${dep}" class="${INPUT}">
-      </div>
-      <div>
-        <label class="${LABEL}">Phương thức hoàn tiền</label>
-        <select name="method" class="${INPUT}">
-          <option value="transfer">Chuyển khoản ngân hàng</option>
-          <option value="cash">Tiền mặt tại sân</option>
-          <option value="vietqr">VietQR / Ví điện tử</option>
-        </select>
+        <label class="${LABEL}">Tên chủ tài khoản</label>
+        <input name="bankHolder" data-rf-holder value="${esc(rf.bankHolder || '')}" class="${INPUT}" placeholder="VD: NGUYEN VAN A">
       </div>
       <div>
         <label class="${LABEL}">Ghi chú hoàn cọc</label>
-        <input name="note" class="${INPUT}" placeholder="Số TK khách, ngân hàng, mã tham chiếu...">
+        <input name="note" value="${esc(rf.note || '')}" class="${INPUT}" placeholder="Mã tham chiếu chuyển khoản...">
+      </div>
+      <div data-qr-box class="hidden rounded-md border border-emerald-200 bg-emerald-50 p-3 text-center">
+        <p class="text-[11px] font-bold text-emerald-900">Quét mã VietQR để chuyển khoản hoàn cọc cho khách</p>
+        <img data-qr-img alt="VietQR hoàn tiền" class="mx-auto mt-2 h-44 w-44 rounded border border-background-200 bg-white object-contain p-1">
+        <p data-qr-meta class="mt-1.5 text-[11px] text-emerald-800"></p>
       </div>
     </form>`,
     `<button type="button" data-close class="${BTN_OUT}">Hủy</button><button type="button" data-ok class="${BTN} !bg-accent-600 hover:!bg-accent-700"><i class="ri-check-line"></i>Xác nhận đã hoàn</button>`,
-    'max-w-md',
+    'max-w-lg',
   );
+  bindVietQrPreview(m.el, b.code, () => m.el.querySelector('[data-rf-amount]')?.value || dep);
   m.el.querySelector('[data-ok]').addEventListener('click', async (e) => {
     const f = formData(m.el.querySelector('#refund-form'));
     const amount = Number(f.amount);
     if (!amount || amount <= 0) return toast('Số tiền hoàn phải lớn hơn 0.', 'error');
+    const bankEl = m.el.querySelector('[data-rf-bank]');
+    const bankName = bankEl?.selectedOptions?.[0]?.dataset?.name || '';
     setBusy(e.currentTarget, true, 'Đang lưu...');
     try {
-      const updated = await api('owner', 'refund_add', { bookingId: b.id, amount, method: f.method, note: f.note });
+      const updated = await api('owner', 'refund_add', {
+        bookingId: b.id,
+        amount,
+        method: f.method,
+        bankBin: f.bankBin || '',
+        bankName,
+        bankAccount: f.bankAccount || '',
+        bankHolder: f.bankHolder || '',
+        note: f.note || '',
+      });
       const idx = S.bookings.findIndex((x) => x.id === b.id);
       if (idx >= 0 && updated) S.bookings[idx] = updated;
       else b.paymentStatus = 'refunded';
+      refreshBadges();
       m.close();
       toast(`Đã ghi nhận hoàn ${money(amount)} cho đơn ${b.code}.`);
       rerender();
@@ -831,6 +1003,10 @@ function bindBookingActions(root = main()) {
     const b = find(el.dataset.edit);
     if (b) openEditBookingModal(b);
   });
+  on(target, 'click', '[data-refund]', (e, el) => {
+    const b = find(el.dataset.refund);
+    if (b) openRefundModal(b);
+  });
 }
 
 // =====================================================================
@@ -1102,7 +1278,13 @@ export function renderBookings() {
         <td class="px-4 py-3 text-right"><p class="font-semibold text-foreground-950">${money(b.totalPrice)}</p><p class="text-[11px] text-foreground-500">${esc(b.payment)}</p></td>
         <td class="px-4 py-3">${bookingStatusPill(b)}${
           b.status === 'cancelled'
-            ? `<p class="mt-1 text-[11px] font-medium text-rose-700">${esc(cancelActorText(b))}</p>`
+            ? `<p class="mt-1 text-[11px] font-medium text-rose-700">${esc(cancelActorText(b))}</p>${
+              ['deposit_paid', 'paid'].includes(b.paymentStatus)
+                ? `<p class="mt-1 inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800"><i class="ri-time-line"></i>Chờ hoàn cọc (${money(paidRefundBase(b))})</p>`
+                : b.paymentStatus === 'refunded'
+                  ? '<p class="mt-1 inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700"><i class="ri-checkbox-circle-line"></i>Đã hoàn cọc</p>'
+                  : ''
+            }`
             : b.checkedInAt
               ? '<p class="mt-1 text-[11px] font-semibold text-primary-700"><i class="ri-checkbox-circle-line"></i> Đã nhận sân</p>'
               : b.status === 'confirmed' && b.date <= TODAY
@@ -1116,7 +1298,9 @@ export function renderBookings() {
               : `<button type="button" data-detail="${b.id}" class="${BTN_SM}">Chi tiết</button><button type="button" data-edit="${b.id}" class="${BTN_SM}">Sửa</button><button type="button" data-cancel="${b.id}" class="${BTN_SM}">Hủy</button>`
             : b.status === 'confirmed'
               ? `<button type="button" data-detail="${b.id}" class="${BTN_SM}">Chi tiết</button><button type="button" data-edit="${b.id}" class="${BTN_SM}">Sửa</button>${!b.checkedInAt ? `<button type="button" data-checkin="${b.id}" class="${BTN_SM_PRI}">Check-in</button>` : ''}<button type="button" data-cancel="${b.id}" class="${BTN_SM}">Hủy</button>`
-              : `<button type="button" data-detail="${b.id}" class="${BTN_SM}">Chi tiết</button>`
+              : b.status === 'cancelled' && ['deposit_paid', 'paid'].includes(b.paymentStatus)
+                ? `<button type="button" data-detail="${b.id}" class="${BTN_SM}">Chi tiết</button><button type="button" data-refund="${b.id}" class="${BTN_SM_PRI}">Hoàn cọc</button>`
+                : `<button type="button" data-detail="${b.id}" class="${BTN_SM}">Chi tiết</button>`
         }</div></td></tr>`).join('')}</tbody></table></div>`
       : `<div class="p-4">${emptyState('ri-calendar-close-line', 'Không có đơn phù hợp', 'Thử đổi bộ lọc hoặc xem tất cả đơn.')}</div>`}
   </div>`;

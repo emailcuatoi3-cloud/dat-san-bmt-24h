@@ -220,6 +220,7 @@ run_api([
                 q('UPDATE bookings SET approved_at = COALESCE(approved_at, ?), hold_expires_at = NULL, status = ?, action_log = ? WHERE id = ?', [$now, 'confirmed', $newLog, $b['id']]);
             }
         } else {
+            global $OWNER;
             if ($status === 'cancelled') {
                 restore_booking_extras_stock($b['id']);
                 q("UPDATE recurring_bookings SET status = 'cancelled' WHERE note LIKE ?", ['%Đơn gốc: ' . $b['code'] . '%']);
@@ -227,8 +228,40 @@ run_api([
             $cancelActor = is_staff() ? ('staff:' . current_staff()['name']) : 'owner';
             $logAction = empty($b['approved_at']) ? 'Chủ sân từ chối đơn' : 'Chủ sân hủy đơn';
             $newLog = append_booking_log($b['action_log'] ?? '[]', $actorName, $logAction, (string) ($reason ?: ''));
-            q('UPDATE bookings SET status = ?, reject_reason = ?, cancelled_by = ?, action_log = ? WHERE id = ?',
-                [$status, $reason, $status === 'cancelled' ? $cancelActor : null, $newLog, $b['id']]);
+            $payStatusAfter = $b['payment_status'];
+
+            if ($status === 'cancelled' && in_array($b['payment_status'], ['deposit_paid', 'paid'], true)) {
+                $refundAction = in_str('refundAction') === 'now' ? 'now' : 'pending';
+                $refundAmt = $b['payment_status'] === 'paid' ? (int) $b['total_price'] : (int) $b['deposit_amount'];
+                $rfMethod = in_array(in_str('refundMethod'), ['cash', 'transfer', 'vietqr'], true) ? in_str('refundMethod') : 'transfer';
+                $rfBin = preg_replace('/\D/', '', in_str('refundBankBin'));
+                $rfBank = in_str('refundBank');
+                $rfAcc = preg_replace('/\s+/', '', in_str('refundAccount'));
+                $rfHolder = mb_strtoupper(in_str('refundName'));
+                $rfNote = mb_substr(in_str('refundNote'), 0, 250);
+                if (!$rfNote) {
+                    $rfNote = trim(($refundAction === 'now' ? 'Hoàn cọc ngay khi hủy đơn' : 'Chờ hoàn cọc do chủ sân hủy') . ($rfBank || $rfAcc ? " · {$rfBank} {$rfAcc}" : ''));
+                }
+                $rfStatus = $refundAction === 'now' ? 'completed' : 'pending';
+                $rfCompletedAt = $refundAction === 'now' ? date('Y-m-d H:i:s') : null;
+                $existingRf = q_one('SELECT id FROM refunds WHERE booking_code = ? AND owner_id = ?', [$b['code'], $OWNER['id']]);
+                if ($existingRf) {
+                    q('UPDATE refunds SET amount = ?, method = ?, status = ?, bank_bin = COALESCE(NULLIF(?, ""), bank_bin), bank_name = COALESCE(NULLIF(?, ""), bank_name), bank_account = COALESCE(NULLIF(?, ""), bank_account), bank_holder = COALESCE(NULLIF(?, ""), bank_holder), note = ?, completed_at = ? WHERE id = ?',
+                        [$refundAmt, $rfMethod, $rfStatus, $rfBin, $rfBank, $rfAcc, $rfHolder, $rfNote, $rfCompletedAt, $existingRf['id']]);
+                } else {
+                    q('INSERT INTO refunds (id, owner_id, booking_code, customer_name, court_name, amount, method, status, bank_bin, bank_name, bank_account, bank_holder, note, completed_at, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,NOW())',
+                        [uid('rf-'), $OWNER['id'], $b['code'], $rfHolder ?: $b['customer_name'], $b['court_name'], $refundAmt, $rfMethod, $rfStatus, $rfBin ?: null, $rfBank ?: null, $rfAcc ?: null, $rfHolder ?: null, $rfNote, $rfCompletedAt]);
+                }
+                if ($refundAction === 'now') {
+                    $payStatusAfter = 'refunded';
+                    $newLog = append_booking_log($newLog, $actorName, 'Đã hoàn tiền cọc', money($refundAmt) . ' · ' . $rfMethod);
+                } else {
+                    $newLog = append_booking_log($newLog, $actorName, 'Tạo phiếu chờ hoàn cọc', money($refundAmt));
+                }
+            }
+
+            q('UPDATE bookings SET status = ?, payment_status = ?, reject_reason = ?, cancelled_by = ?, action_log = ? WHERE id = ?',
+                [$status, $payStatusAfter, $reason, $status === 'cancelled' ? $cancelActor : null, $newLog, $b['id']]);
         }
 
         $targetUserId = resolve_booking_customer_id($b);
@@ -865,11 +898,29 @@ run_api([
         $b = my_booking(in_str('bookingId'));
         $amount = in_int('amount');
         if ($amount <= 0) fail('Số tiền hoàn phải lớn hơn 0.');
-        if (q_val('SELECT id FROM refunds WHERE booking_code = ? AND owner_id = ?', [$b['code'], $OWNER['id']])) fail('Đơn này đã có phiếu hoàn cọc.');
-        q('INSERT INTO refunds (id, owner_id, booking_code, customer_name, court_name, amount, method, note) VALUES (?,?,?,?,?,?,?,?)',
-            [uid('rf-'), $OWNER['id'], $b['code'], $b['customer_name'], $b['court_name'], $amount,
-                in_array(in_str('method'), ['cash', 'transfer', 'vietqr'], true) ? in_str('method') : 'cash', mb_substr(in_str('note'), 0, 250)]);
-        q("UPDATE bookings SET payment_status = 'refunded' WHERE id = ?", [$b['id']]);
+        $method = in_array(in_str('method'), ['cash', 'transfer', 'vietqr'], true) ? in_str('method') : 'transfer';
+        $note = mb_substr(in_str('note'), 0, 250);
+        $rfBin = preg_replace('/\D/', '', in_str('bankBin'));
+        $rfBank = in_str('bankName');
+        $rfAcc = preg_replace('/\s+/', '', in_str('bankAccount'));
+        $rfHolder = mb_strtoupper(in_str('bankHolder'));
+
+        $existing = q_one('SELECT * FROM refunds WHERE booking_code = ? AND owner_id = ? ORDER BY created_at DESC LIMIT 1', [$b['code'], $OWNER['id']]);
+        if ($existing) {
+            if (($existing['status'] ?? 'completed') === 'completed' && $b['payment_status'] === 'refunded') {
+                fail('Đơn này đã được xác nhận hoàn cọc trước đó.');
+            }
+            $mergedNote = $note ?: ($existing['note'] ?: 'Đã chuyển hoàn cọc cho khách');
+            q("UPDATE refunds SET amount = ?, method = ?, status = 'completed', bank_bin = COALESCE(NULLIF(?, ''), bank_bin), bank_name = COALESCE(NULLIF(?, ''), bank_name), bank_account = COALESCE(NULLIF(?, ''), bank_account), bank_holder = COALESCE(NULLIF(?, ''), bank_holder), note = ?, completed_at = NOW() WHERE id = ?",
+                [$amount, $method, $rfBin, $rfBank, $rfAcc, $rfHolder, $mergedNote, $existing['id']]);
+        } else {
+            q("INSERT INTO refunds (id, owner_id, booking_code, customer_name, court_name, amount, method, status, bank_bin, bank_name, bank_account, bank_holder, note, completed_at, created_at) VALUES (?,?,?,?,?,?,?,'completed',?,?,?,?,?,NOW(),NOW())",
+                [uid('rf-'), $OWNER['id'], $b['code'], $rfHolder ?: $b['customer_name'], $b['court_name'], $amount, $method, $rfBin ?: null, $rfBank ?: null, $rfAcc ?: null, $rfHolder ?: null, $note]);
+        }
+
+        $actorName = owner_actor_label();
+        $newLog = append_booking_log($b['action_log'] ?? '[]', $actorName, 'Đã hoàn tiền cọc', money($amount) . ' · ' . $method);
+        q("UPDATE bookings SET payment_status = 'refunded', action_log = ? WHERE id = ?", [$newLog, $b['id']]);
 
         $targetUserId = resolve_booking_customer_id($b);
         if ($targetUserId > 0) {

@@ -142,6 +142,28 @@ function map_booking(array $r): array
             $cancelledBy = 'customer';
         }
     }
+    $refundInfo = null;
+    if ($status === 'cancelled' && in_array($r['payment_status'] ?? '', ['deposit_paid', 'paid', 'refunded'], true)) {
+        try {
+            $rf = q_one('SELECT id, amount, method, status, bank_bin, bank_name, bank_account, bank_holder, note, created_at, completed_at FROM refunds WHERE booking_code = ? ORDER BY created_at DESC LIMIT 1', [$r['code']]);
+            if ($rf) {
+                $refundInfo = [
+                    'id' => $rf['id'],
+                    'amount' => (int) $rf['amount'],
+                    'method' => $rf['method'],
+                    'status' => $rf['status'] ?? ($r['payment_status'] === 'refunded' ? 'completed' : 'pending'),
+                    'bankBin' => (string) ($rf['bank_bin'] ?? ''),
+                    'bankName' => (string) ($rf['bank_name'] ?? ''),
+                    'bankAccount' => (string) ($rf['bank_account'] ?? ''),
+                    'bankHolder' => (string) ($rf['bank_holder'] ?? ''),
+                    'note' => (string) ($rf['note'] ?? ''),
+                    'createdAt' => iso($rf['created_at'] ?? null),
+                    'completedAt' => iso($rf['completed_at'] ?? null),
+                ];
+            }
+        } catch (Throwable $e) {}
+    }
+
     return [
         'id' => $r['id'],
         'code' => $r['code'],
@@ -178,6 +200,7 @@ function map_booking(array $r): array
         'rejectReason' => $r['reject_reason'],
         'cancelReason' => $expired ? 'Hết thời gian giữ sân do chưa xác nhận tiền cọc.' : $r['cancel_reason'],
         'cancelledBy' => $cancelledBy,
+        'refundInfo' => $refundInfo,
         'actionLog' => jd($r['action_log'] ?? '[]'),
         'holdExpiresAt' => iso($r['hold_expires_at']),
         'approvedAt' => iso($r['approved_at'] ?? null),

@@ -110,16 +110,17 @@ run_api([
             'bookings'
         );
 
-        // Nếu đơn đã cọc hoặc thanh toán -> tự động tạo bản ghi hoàn cọc vào bảng refunds
+        // Nếu đơn đã cọc hoặc thanh toán -> tự động tạo bản ghi chờ hoàn cọc vào bảng refunds
         if (in_array($row['payment_status'], ['paid', 'deposit_paid'], true)) {
             $refundAmount = $row['payment_status'] === 'paid' ? (int) $row['total_price'] : (int) $row['deposit_amount'];
+            $bankBin = preg_replace('/\D/', '', in_str('refundBankBin'));
             $bank = in_str('refundBank');
-            $acc = in_str('refundAccount');
-            $accName = in_str('refundName');
-            $bankInfo = trim($bank . ' ' . $acc . ' (' . $accName . ')');
+            $acc = preg_replace('/\s+/', '', in_str('refundAccount'));
+            $accName = mb_strtoupper(in_str('refundName'));
+            $bankInfo = trim($bank . ' ' . $acc . ($accName ? " ($accName)" : ''));
             $refNote = 'Hoàn cọc hủy trước ' . CANCEL_CUTOFF_HOURS . 'h' . ($bankInfo ? ": $bankInfo" : '');
             $refId = uid('ref-');
-            q('INSERT INTO refunds (id, owner_id, booking_code, customer_name, court_name, amount, method, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW())', [
+            q("INSERT INTO refunds (id, owner_id, booking_code, customer_name, court_name, amount, method, status, bank_bin, bank_name, bank_account, bank_holder, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, NOW())", [
                 $refId,
                 $ownerId,
                 $row['code'],
@@ -127,6 +128,10 @@ run_api([
                 $row['court_name'],
                 $refundAmount,
                 'transfer',
+                $bankBin ?: null,
+                $bank ?: null,
+                $acc ?: null,
+                $accName ?: null,
                 $refNote,
             ]);
 
