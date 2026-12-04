@@ -187,7 +187,7 @@ run_api([
     },
 
     // ---------------- Đơn đặt sân ----------------
-    'booking_status' => function () {
+    'booking_status' => function () use ($OWNER) {
         staff_need('bookings');
         auto_cancel_expired_holds();
         $b = my_booking(in_str('id'));
