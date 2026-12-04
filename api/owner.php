@@ -284,7 +284,8 @@ run_api([
 
         $updated = map_booking(q_one(BOOKING_SELECT . ' WHERE b.id = ?', [$b['id']]));
         if (in_array($status, ['confirmed', 'cancelled'], true)) {
-            @send_booking_status_email($updated, $status, (string) ($reason ?: ''), 'owner');
+            $mailActor = is_staff() ? 'staff' : 'owner';
+            $updated['emailNotified'] = (bool) @send_booking_status_email($updated, $status, (string) ($reason ?: ''), $mailActor, $actorName);
         }
         return $updated;
     },

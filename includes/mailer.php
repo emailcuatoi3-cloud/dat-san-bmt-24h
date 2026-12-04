@@ -242,9 +242,9 @@ HTML;
 }
 
 /**
- * Gửi email thông báo khi đơn được chủ sân duyệt hoặc bị hủy/từ chối
+ * Gửi email thông báo khi đơn được chủ sân / nhân viên duyệt hoặc bị hủy/từ chối
  */
-function send_booking_status_email(array $booking, string $status, string $reason = '', string $actor = 'owner'): bool
+function send_booking_status_email(array $booking, string $status, string $reason = '', string $actor = 'owner', string $actorDisplay = ''): bool
 {
     $toEmail = trim((string) ($booking['customerEmail'] ?? $booking['customer_email'] ?? ''));
     if (!$toEmail && !empty($booking['customerId'])) {
@@ -253,11 +253,18 @@ function send_booking_status_email(array $booking, string $status, string $reaso
     if (!$toEmail && !empty($booking['customer_id'])) {
         $toEmail = (string) q_val('SELECT email FROM users WHERE id = ?', [$booking['customer_id']]);
     }
+    if (!$toEmail) {
+        $phone = trim((string) ($booking['customerPhone'] ?? $booking['customer_phone'] ?? ''));
+        if ($phone !== '') {
+            $toEmail = (string) q_val('SELECT email FROM users WHERE phone = ? LIMIT 1', [$phone]);
+        }
+    }
     if (!$toEmail || !filter_var($toEmail, FILTER_VALIDATE_EMAIL)) {
         return false;
     }
 
     $code = htmlspecialchars((string) ($booking['code'] ?? ''), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+    $rawCode = (string) ($booking['code'] ?? '');
     $name = htmlspecialchars((string) ($booking['customerName'] ?? $booking['customer_name'] ?? 'Quý khách'), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
     $court = htmlspecialchars((string) ($booking['courtName'] ?? $booking['court_name'] ?? 'Sân thể thao'), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
     $rawDate = (string) ($booking['date'] ?? $booking['booking_date'] ?? 'now');
@@ -271,20 +278,52 @@ function send_booking_status_email(array $booking, string $status, string $reaso
     $depositFmt = number_format($depositAmt, 0, ',', '.') . 'đ';
     $paymentStatus = (string) ($booking['paymentStatus'] ?? $booking['payment_status'] ?? 'unpaid');
     $safeReason = htmlspecialchars($reason ?: 'Theo yêu cầu xử lý đơn', ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+    $safeActorDisplay = htmlspecialchars(trim($actorDisplay), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 
     $isConfirmed = ($status === 'confirmed');
-    $actorLabel = $actor === 'customer' ? 'Khách hàng tự hủy' : ($actor === 'system' ? 'Hệ thống tự động hủy (quá hạn giữ chỗ)' : 'Chủ sân từ chối / hủy đơn');
+    if ($actor === 'customer') {
+        $actorLabel = 'Khách hàng tự hủy';
+        $actorShort = 'Khách hàng';
+    } elseif ($actor === 'system') {
+        $actorLabel = 'Hệ thống tự động hủy (quá hạn giữ chỗ)';
+        $actorShort = 'Hệ thống';
+    } elseif ($actor === 'staff') {
+        $actorShort = $safeActorDisplay !== '' ? $safeActorDisplay : 'Nhân viên sân';
+        $actorLabel = $isConfirmed ? "{$actorShort} xác nhận đơn" : "{$actorShort} từ chối / hủy đơn";
+    } else {
+        $actorShort = $safeActorDisplay !== '' ? $safeActorDisplay : 'Chủ sân';
+        $actorLabel = $isConfirmed ? "{$actorShort} xác nhận đơn" : "{$actorShort} từ chối / hủy đơn";
+    }
+
     $headerBg = $isConfirmed ? 'linear-gradient(135deg,#059669 0%,#10b981 100%)' : 'linear-gradient(135deg,#e11d48 0%,#f43f5e 100%)';
-    $titleText = $isConfirmed ? "Đơn #{$code} đã được chủ sân duyệt" : "Thông báo hủy đơn đặt sân #{$code}";
+    $titleText = $isConfirmed
+        ? "Đơn #{$code} đã được xác nhận"
+        : ($actor === 'staff' || $actor === 'owner' ? "Đơn #{$code} đã bị từ chối / hủy" : "Thông báo hủy đơn đặt sân #{$code}");
     $holdMins = max(1, (int) (function_exists('system_setting') ? system_setting('hold_minutes', (string) (defined('HOLD_MINUTES') ? HOLD_MINUTES : 15)) : (defined('HOLD_MINUTES') ? HOLD_MINUTES : 15)));
+    $holdExpiresRaw = (string) ($booking['holdExpiresAt'] ?? $booking['hold_expires_at'] ?? '');
+    $holdDeadline = $holdExpiresRaw ? date('H:i d/m/Y', strtotime($holdExpiresRaw)) : '';
+
+    $appBase = defined('APP_URL') && APP_URL !== '' ? rtrim(APP_URL, '/') : 'http://localhost/dat-san-bmt-24h-main';
+    $ctaUrl = $isConfirmed
+        ? ($paymentStatus === 'unpaid' && $depositAmt > 0
+            ? $appBase . '/don-dat-san/' . rawurlencode($rawCode)
+            : $appBase . '/don-dat-san/' . rawurlencode($rawCode) . '?ve=1')
+        : $appBase . '/tim-san';
+    $ctaText = $isConfirmed
+        ? ($paymentStatus === 'unpaid' && $depositAmt > 0 ? 'Chuyển cọc ngay để giữ sân' : 'Xem vé QR check-in')
+        : 'Chọn khung giờ / sân khác';
+    $ctaBg = $isConfirmed ? '#059669' : '#e11d48';
+
     $leadText = $isConfirmed
         ? ($paymentStatus === 'unpaid' && $depositAmt > 0
-            ? "Chủ sân đã xác nhận lịch chơi của bạn. Vui lòng chuyển khoản tiền cọc <strong>{$depositFmt}</strong> trong vòng <strong>{$holdMins} phút</strong> để hoàn tất giữ sân và nhận mã QR."
-            : 'Đơn đặt sân của bạn đã được xác nhận thành công. Vui lòng có mặt đúng giờ tại sân.')
-        : "Đơn đặt sân của bạn đã chuyển sang trạng thái <strong>Đã hủy</strong>.<br><strong>Người thực hiện:</strong> {$actorLabel}<br><strong>Lý do:</strong> {$safeReason}";
+            ? "<strong>{$actorShort}</strong> đã xác nhận lịch chơi của bạn. Vui lòng chuyển khoản tiền cọc <strong>{$depositFmt}</strong> trong vòng <strong>{$holdMins} phút</strong>" . ($holdDeadline ? " (trước <strong>{$holdDeadline}</strong>)" : '') . ' để hoàn tất giữ sân và nhận mã QR.'
+            : "<strong>{$actorShort}</strong> đã xác nhận đơn đặt sân của bạn thành công. Vui lòng có mặt đúng giờ tại sân.")
+        : "Đơn đặt sân của bạn đã chuyển sang trạng thái <strong>Đã hủy / Từ chối</strong>.<br><strong>Người xử lý:</strong> {$actorLabel}<br><strong>Lý do:</strong> {$safeReason}";
+
+    $actorRow = "<tr style=\"border-bottom:1px solid #f1f5f9;\"><td style=\"padding:8px 0;color:#64748b;\">Người xử lý:</td><td style=\"padding:8px 0;font-weight:600;color:#0f172a;\">{$actorShort}</td></tr>";
     $reasonRow = !$isConfirmed
-        ? "<tr><td style=\"padding:8px 0;color:#64748b;\">Lý do &amp; người hủy:</td><td style=\"padding:8px 0;font-weight:700;color:#be123c;\">{$actorLabel}: {$safeReason}</td></tr>"
-        : "<tr><td style=\"padding:8px 0;color:#64748b;\">Tiền cọc / Thanh toán:</td><td style=\"padding:8px 0;font-weight:700;color:#059669;\">{$depositFmt}</td></tr>";
+        ? "<tr><td style=\"padding:8px 0;color:#64748b;\">Lý do từ chối / hủy:</td><td style=\"padding:8px 0;font-weight:700;color:#be123c;\">{$safeReason}</td></tr>"
+        : "<tr><td style=\"padding:8px 0;color:#64748b;\">Tiền cọc / Thanh toán:</td><td style=\"padding:8px 0;font-weight:700;color:#059669;\">{$depositFmt}" . ($holdDeadline && $paymentStatus === 'unpaid' ? " (hạn {$holdDeadline})" : '') . '</td></tr>';
 
     $html = <<<HTML
 <!DOCTYPE html>
@@ -305,13 +344,17 @@ function send_booking_status_email(array $booking, string $status, string $reaso
             <p style="margin:0 0 12px;font-size:15px;">Xin chào <strong>{$name}</strong>,</p>
             <p style="margin:0 0 18px;font-size:14px;line-height:1.6;color:#475569;">{$leadText}</p>
             <table role="presentation" width="100%" style="border-collapse:collapse;font-size:13px;margin-bottom:20px;">
-              <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;width:150px;">Mã đơn:</td><td style="padding:8px 0;font-weight:700;color:#059669;">#{$code}</td></tr>
+              <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;width:155px;">Mã đơn:</td><td style="padding:8px 0;font-weight:700;color:#059669;">#{$code}</td></tr>
               <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;">Sân:</td><td style="padding:8px 0;font-weight:700;">{$court}</td></tr>
               <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;">Ngày chơi:</td><td style="padding:8px 0;font-weight:600;">{$date}</td></tr>
               <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;">Khung giờ:</td><td style="padding:8px 0;font-weight:600;">{$start} ({$duration} phút)</td></tr>
               <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;">Tổng tiền đơn:</td><td style="padding:8px 0;font-weight:700;">{$totalFmt}</td></tr>
+              {$actorRow}
               {$reasonRow}
             </table>
+            <div style="text-align:center;margin:22px 0;">
+              <a href="{$ctaUrl}" style="display:inline-block;background-color:{$ctaBg};color:#ffffff;text-decoration:none;font-weight:700;font-size:14px;padding:12px 24px;border-radius:8px;">{$ctaText}</a>
+            </div>
             <p style="margin:0;font-size:12px;color:#64748b;">Cần hỗ trợ? Hotline: <strong style="color:#059669;">0262 399 8888</strong></p>
           </td>
         </tr>
@@ -329,7 +372,12 @@ HTML;
 
     $subject = '=?UTF-8?B?' . base64_encode($titleText . ' - ' . SITE_NAME) . '?=';
     if (SMTP_USER && SMTP_PASS) {
-        return send_smtp_mail($toEmail, $subject, $html);
+        $smtpErr = null;
+        $ok = send_smtp_mail($toEmail, $subject, $html, $smtpErr);
+        if (!$ok && $smtpErr) {
+            error_log('[Mailer] send_booking_status_email failed for #' . $rawCode . ': ' . $smtpErr);
+        }
+        return $ok;
     }
 
     $headers = [
