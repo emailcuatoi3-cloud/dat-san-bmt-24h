@@ -14,14 +14,16 @@ $promos = array_map(function ($r) {
 $active = count(array_filter($promos, fn($p) => $p['startDate'] <= $today));
 $upcoming = count($promos) - $active;
 $best = array_reduce($promos, fn($m, $p) => $p['discountType'] === 'percent' ? max($m, $p['discountValue']) : $m, 0);
-$wheelState = ['cooldownHours' => 48, 'nextSpinAt' => 0, 'lastPrize' => null];
+$cooldownHours = defined('WHEEL_COOLDOWN_HOURS') ? (int) WHEEL_COOLDOWN_HOURS : 168;
+$wheelState = ['cooldownHours' => $cooldownHours, 'nextSpinAt' => 0, 'remainingSec' => 0, 'lastPrize' => null];
 if ($u = current_user()) {
     ensure_sitemap_schema();
     $lastSpin = q_one('SELECT * FROM wheel_spins WHERE user_id = ? ORDER BY spun_at DESC LIMIT 1', [$u['id']]);
     if ($lastSpin) {
-        $nextTs = strtotime($lastSpin['spun_at']) + 48 * 3600;
+        $nextTs = strtotime($lastSpin['spun_at']) + $cooldownHours * 3600;
         if ($nextTs > time()) {
             $wheelState['nextSpinAt'] = $nextTs * 1000;
+            $wheelState['remainingSec'] = $nextTs - time();
             $wheelState['lastPrize'] = [
                 'code' => $lastSpin['prize_code'],
                 'title' => $lastSpin['prize_title'],
@@ -32,7 +34,7 @@ if ($u = current_user()) {
 }
 
 render_page(['title' => 'Ưu đãi & mã giảm giá - ' . SITE_NAME, 'script' => 'pages/promotions.js', 'data' => ['promotions' => $promos, 'wheel' => $wheelState]],
-function () use ($active, $upcoming, $best) {
+function () use ($active, $upcoming, $best, $cooldownHours) {
     page_hero([['Trang chủ', '/'], ['Ưu đãi & mã giảm giá']], 'Ưu đãi & mã giảm giá',
         'Tổng hợp mã giảm giá đang chạy từ các chủ sân trên Đặt Sân BMT 24H. Chọn mã phù hợp, sao chép và dán khi đặt sân để trả ít hơn cho buổi chơi.',
         function () { ?>
@@ -43,13 +45,13 @@ function () use ($active, $upcoming, $best) {
 </div>
 <?php });
     $stat = function ($icon, $tone, $value, $unit, $label) { ?>
-      <div class="flex items-center gap-3 rounded-lg border border-background-200 bg-background-50 px-4 py-3.5">
-        <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-md <?= $tone ?>"><i class="<?= $icon ?> text-lg" aria-hidden="true"></i></span>
-        <div class="min-w-0"><p class="font-heading text-xl font-extrabold leading-none text-foreground-950"><?= $value ?><?php if ($unit): ?><span class="ml-1 text-xs font-semibold text-foreground-400"><?= $unit ?></span><?php endif; ?></p><p class="mt-1 text-xs font-medium text-foreground-500"><?= $label ?></p></div>
+      <div class="flex items-center gap-3 rounded-lg border border-background-200 bg-background-50 px-3.5 py-2.5">
+        <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-md <?= $tone ?>"><i class="<?= $icon ?> text-base" aria-hidden="true"></i></span>
+        <div class="min-w-0"><p class="font-heading text-lg font-extrabold leading-none text-foreground-950"><?= $value ?><?php if ($unit): ?><span class="ml-1 text-xs font-semibold text-foreground-400"><?= $unit ?></span><?php endif; ?></p><p class="mt-1 text-xs font-medium text-foreground-500"><?= $label ?></p></div>
       </div> 
     <?php };
     ?>
-<div class="w-full bg-white px-4 py-6 md:px-8">
+<div class="w-full bg-white px-4 py-4 md:px-8">
   <div class="mx-auto grid w-full max-w-[1280px] grid-cols-1 gap-3 sm:grid-cols-3">
     <?php $stat('ri-flashlight-line', 'bg-primary-100 text-primary-700', $active, 'mã', 'Đang dùng được ngay');
     $stat('ri-percent-line', 'bg-accent-100 text-accent-700', $best ? $best . '%' : '—', '', 'Mức giảm cao nhất hiện có');
@@ -60,9 +62,9 @@ function () use ($active, $upcoming, $best) {
   <div class="mx-auto w-full max-w-[1280px]">
 
     <!-- ========== MỤC NHẬP & KIỂM TRA MÃ ƯU ĐÃI MỚI ========== -->
-    <section id="promo-checker-section" class="mb-6 rounded-xl border border-primary-200 bg-white p-5 shadow-sm md:p-6">
+    <section id="promo-checker-section" class="mb-4 rounded-xl border border-primary-200 bg-white p-4 shadow-sm md:p-5">
       <div class="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-        <div class="max-w-xl">
+        <div class="min-w-0 flex-1">
           <div class="flex items-center gap-2">
             <span class="inline-flex items-center gap-1.5 rounded-full bg-primary-50 px-3 py-1 text-xs font-bold uppercase tracking-wider text-primary-700">
               <i class="ri-coupon-3-line text-sm" aria-hidden="true"></i>Nhập mã ưu đãi mới
@@ -79,7 +81,7 @@ function () use ($active, $upcoming, $best) {
           </p>
         </div>
 
-        <form id="promo-checker-form" class="w-full max-w-md" novalidate>
+        <form id="promo-checker-form" class="w-full max-w-md lg:shrink-0" novalidate>
           <div class="flex flex-col gap-2.5 sm:flex-row">
             <div class="relative flex-1">
               <i class="ri-ticket-2-line absolute left-3.5 top-1/2 -translate-y-1/2 text-base text-foreground-400" aria-hidden="true"></i>
@@ -116,7 +118,7 @@ function () use ($active, $upcoming, $best) {
       <div id="promo-checker-result" class="mt-4 hidden"></div>
     </section>
 
-    <div class="flex flex-col gap-3 rounded-lg border border-background-200 bg-white p-4 md:flex-row md:items-center md:justify-between">
+    <div class="flex flex-col gap-3 rounded-lg border border-background-200 bg-white p-3 md:flex-row md:items-center md:justify-between">
       <div class="flex flex-wrap items-center gap-1 rounded-full bg-background-100 p-1" id="promo-filters"></div>
       <div class="flex w-full items-center gap-2 rounded-md border border-background-200 px-3 py-2.5 md:w-[320px]">
         <i class="ri-search-line shrink-0 text-sm text-foreground-400" aria-hidden="true"></i>
@@ -146,9 +148,9 @@ function () use ($active, $upcoming, $best) {
       .promo-prize-item.is-winner { border-color: #10b981 !important; box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.28); transform: translateY(-1px); }
       .promo-wheel-hub.is-locked { background: radial-gradient(circle at 35% 30%, #374151, #1f2937 75%); border-color: rgba(255, 255, 255, 0.25); box-shadow: 0 6px 14px rgba(0, 0, 0, 0.4); }
       .promo-cd-card { width: 100%; max-width: 312px; border-radius: 10px; padding: 10px 12px; text-align: center; }
-      .promo-cd-grid { display: flex; align-items: center; justify-content: center; gap: 6px; margin-top: 6px; }
-      .promo-cd-unit { min-width: 60px; border-radius: 8px; padding: 6px 8px; background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.3); }
-      .promo-cd-num { display: block; font-family: 'Plus Jakarta Sans', Inter, sans-serif; font-size: 20px; font-weight: 800; line-height: 1.1; font-variant-numeric: tabular-nums; }
+      .promo-cd-grid { display: flex; align-items: center; justify-content: center; gap: 4px; margin-top: 6px; }
+      .promo-cd-unit { min-width: 52px; border-radius: 8px; padding: 6px 6px; background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.3); }
+      .promo-cd-num { display: block; font-family: 'Plus Jakarta Sans', Inter, sans-serif; font-size: 18px; font-weight: 800; line-height: 1.1; font-variant-numeric: tabular-nums; }
       .promo-cd-lbl { display: block; font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; opacity: 0.75; margin-top: 2px; }
       .promo-cd-sep { font-size: 18px; font-weight: 800; opacity: 0.55; padding-bottom: 12px; }
     </style>
@@ -157,10 +159,10 @@ function () use ($active, $upcoming, $best) {
         <div>
           <div class="flex flex-wrap items-center gap-2">
             <span class="inline-flex items-center gap-1.5 rounded-full bg-accent-50 px-3 py-1 text-xs font-bold uppercase tracking-wider text-accent-800"><i class="ri-gift-line" aria-hidden="true"></i>Vòng quay ưu đãi</span>
-            <span id="promo-wheel-status" class="inline-flex items-center gap-1.5 rounded-full bg-primary-50 px-3 py-1 text-xs font-bold text-primary-700"><i class="ri-time-line" aria-hidden="true"></i>1 lượt quay / 48 giờ</span>
+            <span id="promo-wheel-status" class="inline-flex items-center gap-1.5 rounded-full bg-primary-50 px-3 py-1 text-xs font-bold text-primary-700"><i class="ri-time-line" aria-hidden="true"></i>1 lượt quay / tuần</span>
           </div>
           <h2 class="mt-2.5 font-heading text-xl font-extrabold text-foreground-950 md:text-2xl">Quay may mắn nhận voucher giảm giá vào ví</h2>
-          <p class="mt-1.5 max-w-2xl text-sm leading-relaxed text-foreground-600">Mỗi <b>48 giờ</b> bạn nhận 1 lượt quay miễn phí để trúng mã giảm 10%, 15%, 20.000đ, 50.000đ hoặc tặng nước uống. Nếu đã đăng nhập, phần thưởng tự động lưu vào <b>Tài khoản → Ví voucher</b>.</p>
+          <p class="mt-1.5 max-w-4xl text-sm leading-relaxed text-foreground-600">Mỗi <b>tuần (1 lượt / 7 ngày)</b> bạn nhận 1 lượt quay miễn phí để trúng mã giảm 10%, 15%, 20.000đ, 50.000đ hoặc tặng nước uống. Nếu đã đăng nhập, phần thưởng tự động lưu vào <b>Tài khoản → Ví voucher</b>.</p>
         </div>
         <a href="<?= url('/tai-khoan?tab=vouchers') ?>" class="inline-flex items-center gap-1.5 rounded-md border border-primary-300 bg-primary-50 px-3.5 py-2 text-xs font-bold text-primary-700 hover:bg-primary-100"><i class="ri-wallet-3-line"></i>Xem ví voucher</a>
       </div>
@@ -187,7 +189,9 @@ function () use ($active, $upcoming, $best) {
           <div id="promo-wheel-countdown" class="hidden promo-cd-card border border-background-200 bg-background-50">
             <p class="text-[11px] font-bold uppercase tracking-wide text-foreground-500"><i class="ri-hourglass-2-line mr-1 text-accent-600" aria-hidden="true"></i>Lượt quay tiếp theo sau</p>
             <div class="promo-cd-grid">
-              <div class="promo-cd-unit"><span id="cd-hours" class="promo-cd-num text-foreground-950">48</span><span class="promo-cd-lbl text-foreground-500">Giờ</span></div>
+              <div class="promo-cd-unit"><span id="cd-days" class="promo-cd-num text-foreground-950">07</span><span class="promo-cd-lbl text-foreground-500">Ngày</span></div>
+              <span class="promo-cd-sep text-foreground-400">:</span>
+              <div class="promo-cd-unit"><span id="cd-hours" class="promo-cd-num text-foreground-950">00</span><span class="promo-cd-lbl text-foreground-500">Giờ</span></div>
               <span class="promo-cd-sep text-foreground-400">:</span>
               <div class="promo-cd-unit"><span id="cd-mins" class="promo-cd-num text-foreground-950">00</span><span class="promo-cd-lbl text-foreground-500">Phút</span></div>
               <span class="promo-cd-sep text-foreground-400">:</span>
@@ -235,7 +239,7 @@ function () use ($active, $upcoming, $best) {
       </div>
     </section>
     <section class="mt-6 flex flex-col items-start justify-between gap-4 rounded-lg border border-primary-200 bg-primary-50 p-5 md:flex-row md:items-center md:p-6">
-      <div class="max-w-2xl">
+      <div class="min-w-0 flex-1">
         <h2 class="font-heading text-base font-extrabold text-primary-900 md:text-lg">Bạn là chủ sân và muốn kéo khách vào khung giờ thấp điểm?</h2>
         <p class="mt-1.5 text-sm leading-relaxed text-primary-800/80">Tạo mã giảm giá theo phần trăm hoặc số tiền, giới hạn ngày và khung giờ áp dụng ngay trong kênh chủ sân.</p>
       </div>

@@ -375,15 +375,22 @@ run_api([
 
     'wheel_spin' => function () {
         $u = api_require_login();
-        $cooldown = 48 * 3600;
+        $cooldownHours = defined('WHEEL_COOLDOWN_HOURS') ? (int) WHEEL_COOLDOWN_HOURS : 168;
+        $cooldown = $cooldownHours * 3600;
         $last = q_one('SELECT * FROM wheel_spins WHERE user_id = ? ORDER BY spun_at DESC LIMIT 1', [$u['id']]);
         if ($last) {
             $nextTs = strtotime($last['spun_at']) + $cooldown;
             if ($nextTs > time()) {
                 $rem = $nextTs - time();
-                $h = floor($rem / 3600);
+                $d = floor($rem / 86400);
+                $h = floor(($rem % 86400) / 3600);
                 $m = floor(($rem % 3600) / 60);
-                fail("Bạn vừa quay lượt gần nhất. Vui lòng quay lại sau {$h} giờ {$m} phút.", 429);
+                $waitText = $d > 0 ? "{$d} ngày {$h} giờ {$m} phút" : "{$h} giờ {$m} phút";
+                json_error(
+                    "Bạn vừa quay lượt trong tuần này. Vui lòng quay lại sau {$waitText}.",
+                    429,
+                    ['nextSpinAt' => $nextTs * 1000, 'remainingSec' => $rem]
+                );
             }
         }
         $code = strtoupper(trim(in_str('code')));
@@ -410,6 +417,8 @@ run_api([
         );
         return [
             'nextSpinAt' => (time() + $cooldown) * 1000,
+            'remainingSec' => $cooldown,
+            'cooldownHours' => $cooldownHours,
             'code' => $code,
             'title' => $title,
             'desc' => $desc,

@@ -122,7 +122,8 @@ h6 {
 
 /* Cac mat the/khung truoc day dung bg-white: dua ve mat the toi cua he mau */
 .bg-white,
-.bg-white\/95 {
+.bg-white\/95,
+.focus\:bg-white:focus {
   background-color: oklch(var(--background-50) / 0.95) !important;
 }
 

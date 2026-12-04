@@ -40,6 +40,8 @@ define('HOLD_MINUTES', 15);
 define('AUTO_CONFIRM_SECONDS', 5);
 /** Chỉ cho hủy khi còn cách giờ chơi từ số giờ này trở lên */
 define('CANCEL_CUTOFF_HOURS', 4);
+/** Thời gian chờ giữa 2 lượt quay vòng quay ưu đãi (giờ - 168h = 1 tuần 1 lần) */
+define('WHEEL_COOLDOWN_HOURS', 168);
 
 // ---- Key API (điền trong .env) ----
 define('GOOGLE_CLIENT_ID', trim((string) (getenv('GOOGLE_CLIENT_ID') ?: '')));

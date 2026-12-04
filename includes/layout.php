@@ -717,7 +717,7 @@ function page_hero(array $crumbs, string $title, string $description = '', ?call
       <?php endforeach; ?>
     </nav>
     <h1 class="mt-3 font-heading text-2xl font-extrabold leading-tight text-foreground-950 md:text-3xl"><?= e($title) ?></h1>
-    <?php if ($description): ?><p class="mt-2.5 max-w-2xl text-sm leading-relaxed text-foreground-600"><?= e($description) ?></p><?php endif; ?>
+    <?php if ($description): ?><p class="mt-2.5 text-sm leading-relaxed text-foreground-600"><?= e($description) ?></p><?php endif; ?>
     <?php if ($children): ?><div class="mt-6"><?php $children(); ?></div><?php endif; ?>
   </div>
 </section>

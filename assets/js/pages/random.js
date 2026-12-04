@@ -1,5 +1,6 @@
-/** Ngẫu nhiên: chia đội (Fisher–Yates), chọn sân còn trống ngẫu nhiên, vòng quay ưu đãi. */
-import { $, APP, PAGE, esc, url, formatVnd } from '../core/ui.js';
+/** Ngẫu nhiên: chia đội (Fisher–Yates), chọn sân còn trống ngẫu nhiên, ghép đôi giao lưu. */
+import { $, PAGE, esc, url, formatVnd, toast } from '../core/ui.js';
+import { parseImportedFile } from '../lib/playerImport.js';
 
 const shuffle = (items) => {
   const a = [...items];
@@ -21,6 +22,8 @@ function paintSplit() {
     .join('');
   $('#split-btn span').textContent = split.count ? 'Chia lại' : 'Chia đội';
   $('#split-count').textContent = split.count ? `Đã chia ${split.count} lần trong phiên này` : '';
+  const clearTextBtn = $('#team-clear-text');
+  if (clearTextBtn) clearTextBtn.disabled = !$('#team-names').value.trim();
 }
 function setSplitError(msg) {
   const el = $('#split-error');
@@ -68,25 +71,104 @@ $('#split-clear').addEventListener('click', () => {
   split.count = 0;
   paintSplit();
 });
+$('#team-clear-text')?.addEventListener('click', () => {
+  const input = $('#team-names');
+  if (!input || !input.value) return;
+  input.value = '';
+  $('#split-result').innerHTML = '';
+  setSplitError('');
+  split.count = 0;
+  paintSplit();
+  input.focus();
+});
+$('#team-import-btn')?.addEventListener('click', () => {
+  $('#team-import-file')?.click();
+});
+
+$('#team-import-file')?.addEventListener('change', async (e) => {
+  const file = e.target.files && e.target.files[0];
+  if (!file) return;
+  try {
+    if (file.size > 5 * 1024 * 1024) {
+      setSplitError('File quá lớn. Vui lòng chọn file dưới 5MB.');
+      toast('File quá lớn (tối đa 5MB).', 'error');
+      return;
+    }
+    const imported = await parseImportedFile(file);
+    if (!imported.length) {
+      setSplitError('Không trích xuất được tên thành viên từ file này. Bạn hãy thử lưu lại dưới dạng .docx, .csv hoặc .txt.');
+      toast('Không tìm thấy danh sách thành viên trong file.', 'error');
+      return;
+    }
+    $('#team-names').value = imported.join('\n');
+    $('#split-result').innerHTML = '';
+    setSplitError('');
+    paintSplit();
+    toast(`Đã nhập ${imported.length} thành viên từ ${file.name}`);
+  } catch (err) {
+    setSplitError((err && err.message) || 'Không đọc được file. Vui lòng thử file Word (.docx), Excel (.xlsx, .csv) hoặc Text (.txt).');
+    toast('Không đọc được nội dung file.', 'error');
+  } finally {
+    e.target.value = '';
+  }
+});
+
+$('#team-sample-btn')?.addEventListener('click', () => {
+  const sampleCsv = '\uFEFFSTT,Họ tên\n1,Nguyễn Minh Quân\n2,Trần Hoàng Long\n3,Lê Thu Hà\n4,Phạm Quang Minh\n5,Võ Thảo Trang\n6,Đặng Anh Đức\n7,Bùi Khánh Vy\n8,Hoàng Gia Khánh\n';
+  const blob = new Blob([sampleCsv], { type: 'text/csv;charset=utf-8;' });
+  const href = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = href;
+  a.download = 'danh-sach-thanh-vien.csv';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(href);
+  toast('Đã tải file mẫu danh-sach-thanh-vien.csv');
+});
+
 paintSplit();
 
 // ===================== CHỌN SÂN GIÚP =====================
+const matchesRatingFilter = (court, ratingFilter) => {
+  if (!ratingFilter || ratingFilter === 'all') return true;
+  const rating = Number(court.rating || 0);
+  const reviews = Number(court.reviewCount || 0);
+  if (ratingFilter === 'has-review') return rating > 0 && reviews > 0;
+  const minRating = Number(ratingFilter);
+  return Number.isFinite(minRating) ? rating >= minRating : true;
+};
+
+const renderRatingBadge = (court) => {
+  const rating = Number(court.rating || 0);
+  const reviews = Number(court.reviewCount || 0);
+  if (rating > 0) {
+    return `<span class="inline-flex items-center gap-1 text-xs font-semibold text-accent-600"><i class="ri-star-fill" aria-hidden="true"></i>${rating.toFixed(1)}<span class="font-normal text-foreground-500">(${reviews})</span></span>`;
+  }
+  return '<span class="text-[11px] text-foreground-500">Chưa có đánh giá</span>';
+};
+
 const candidates = () => {
   const sport = $('#random-sport').value;
   const area = $('#random-area').value;
   const time = $('#random-time').value;
+  const rating = $('#random-rating')?.value || 'all';
   return (PAGE.courts || []).filter(
-    (c) => (sport === 'all' || c.sport === sport) && (area === 'all' || c.area === area) && !((PAGE.taken || {})[c.id] || []).includes(time),
+    (c) =>
+      (sport === 'all' || c.sport === sport)
+      && (area === 'all' || c.area === area)
+      && matchesRatingFilter(c, rating)
+      && !((PAGE.taken || {})[c.id] || []).includes(time),
   );
 };
 const paintCount = () => ($('#pick-count').textContent = `${candidates().length} sân còn trống lúc ${$('#random-time').value}`);
-['#random-sport', '#random-area', '#random-time'].forEach((s) => $(s).addEventListener('change', paintCount));
+['#random-sport', '#random-area', '#random-time', '#random-rating'].forEach((s) => $(s)?.addEventListener('change', paintCount));
 paintCount();
 $('#pick-btn').addEventListener('click', () => {
   const list = candidates();
   const box = $('#pick-result');
   if (!list.length) {
-    box.innerHTML = `<p class="mt-3 flex items-start gap-1.5 rounded-md border border-accent-200 bg-accent-50 px-3 py-2 text-xs font-medium text-accent-900"><i class="ri-error-warning-line mt-0.5" aria-hidden="true"></i>Không còn sân phù hợp với lựa chọn này. Bạn thử đổi khung giờ hoặc khu vực khác nhé.</p>`;
+    box.innerHTML = `<p class="mt-3 flex items-start gap-1.5 rounded-md border border-accent-200 bg-accent-50 px-3 py-2 text-xs font-medium text-accent-900"><i class="ri-error-warning-line mt-0.5" aria-hidden="true"></i>Không còn sân phù hợp với tiêu chí đã chọn. Bạn thử hạ mức đánh giá hoặc đổi khung giờ/khu vực nhé.</p>`;
     return;
   }
   const btn = $('#pick-btn');
@@ -94,18 +176,46 @@ $('#pick-btn').addEventListener('click', () => {
   btn.innerHTML = '<i class="ri-loader-4-line animate-spin" aria-hidden="true"></i><span>Đang chọn...</span>';
   box.innerHTML = `<div class="mt-4 flex items-center gap-2 rounded-md border border-dashed border-background-300 bg-background-50 px-3.5 py-4"><i class="ri-dice-line animate-spin text-xl text-primary-600" aria-hidden="true"></i><p class="text-sm text-foreground-600">Đang xáo trộn danh sách sân còn trống...</p></div>`;
   setTimeout(() => {
-    const c = list[Math.floor(Math.random() * list.length)];
+    const picks = shuffle(list)
+      .slice(0, 3)
+      .sort((a, b) => Number(b.rating || 0) - Number(a.rating || 0) || Number(b.reviewCount || 0) - Number(a.reviewCount || 0));
     const time = $('#random-time').value;
-    box.innerHTML = `<div class="mt-4 overflow-hidden rounded-lg border border-primary-300 bg-background-50 animate-fade-up"><div class="grid grid-cols-1 sm:grid-cols-[200px_1fr]">
-      <div class="h-[150px] w-full overflow-hidden sm:h-full"><img src="${esc(c.images[0])}" alt="${esc(c.name)} được chọn ngẫu nhiên" class="h-full w-full object-cover object-top"></div>
-      <div class="p-4"><div class="flex flex-wrap items-center gap-2"><span class="inline-flex items-center gap-1 rounded-full bg-primary-500 px-2.5 py-1 text-[11px] font-bold text-white"><i class="ri-shuffle-line" aria-hidden="true"></i>Sân bạn được chọn</span><span class="rounded-full bg-secondary-50 px-2.5 py-1 text-[11px] font-semibold text-secondary-900">P. ${esc(c.area)}</span></div>
-        <h3 class="mt-2 font-heading text-base font-bold text-foreground-950">${esc(c.name)}</h3>
-        <p class="mt-1 flex items-start gap-1.5 text-xs text-foreground-600"><i class="ri-map-pin-line mt-0.5" aria-hidden="true"></i>${esc(c.address)}</p>
-        <p class="mt-2 text-sm text-foreground-700"><span class="font-heading text-base font-bold text-primary-600">${formatVnd(c.pricePerHour)}</span><span class="text-xs text-foreground-500">/giờ • còn trống lúc ${time}</span></p>
-        <div class="mt-3 flex flex-wrap gap-2"><a href="${url(`/dat-san/${c.slug}?slot=${time}`)}" class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-primary-500 px-3.5 py-2 text-xs font-bold text-white transition-colors hover:bg-primary-600"><i class="ri-calendar-check-line" aria-hidden="true"></i>Đặt sân này</a><a href="${url(`/san/${c.slug}`)}" class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-background-300 bg-background-200 px-3.5 py-2 text-xs font-semibold text-foreground-950 transition-colors hover:border-primary-400 hover:text-primary-800">Xem chi tiết</a></div>
-      </div></div></div>`;
+    const extraCount = Math.max(0, list.length - picks.length);
+    box.innerHTML = `<div class="mt-4 animate-fade-up">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <p class="text-xs font-bold uppercase tracking-wide text-primary-700"><i class="ri-sparkling-2-line mr-1" aria-hidden="true"></i>Đề xuất ${picks.length} sân còn trống lúc ${esc(time)}</p>
+        ${extraCount > 0 ? `<span class="text-xs text-foreground-500">Còn ${extraCount} sân khác phù hợp — bấm nút trên để đổi gợi ý</span>` : ''}
+      </div>
+      <div class="mt-3 grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
+        ${picks
+          .map(
+            (c, i) => `<article class="flex h-full flex-col overflow-hidden rounded-lg border ${i === 0 ? 'border-primary-400 shadow-sm' : 'border-background-200'} bg-background-50">
+              <div class="relative h-36 w-full overflow-hidden">
+                <img src="${esc(c.images[0])}" alt="${esc(c.name)} được đề xuất" class="h-full w-full object-cover object-top">
+                <span class="absolute left-2.5 top-2.5 inline-flex items-center gap-1 rounded-full ${i === 0 ? 'bg-primary-500 text-white' : 'bg-foreground-950/80 text-white'} px-2.5 py-0.5 text-[10px] font-bold">
+                  <i class="${i === 0 ? 'ri-star-fill' : 'ri-shuffle-line'}" aria-hidden="true"></i>${i === 0 ? 'Đề xuất nổi bật' : `Gợi ý #${i + 1}`}
+                </span>
+                <span class="absolute right-2.5 top-2.5 rounded-full bg-background-50/95 px-2 py-0.5 text-[10px] font-semibold text-foreground-900">P. ${esc(c.area)}</span>
+              </div>
+              <div class="flex flex-1 flex-col p-3.5">
+                <h3 class="font-heading text-sm font-bold text-foreground-950 line-clamp-1" title="${esc(c.name)}">${esc(c.name)}</h3>
+                <p class="mt-1 flex items-start gap-1 text-xs text-foreground-600 line-clamp-1" title="${esc(c.address)}"><i class="ri-map-pin-line mt-0.5 shrink-0" aria-hidden="true"></i><span>${esc(c.address)}</span></p>
+                <div class="mt-2 flex items-center justify-between gap-2">
+                  <p class="text-xs text-foreground-700"><span class="font-heading text-sm font-extrabold text-primary-600">${formatVnd(c.pricePerHour)}</span><span class="text-[11px] text-foreground-500">/giờ</span></p>
+                  ${renderRatingBadge(c)}
+                </div>
+                <div class="mt-auto flex flex-wrap gap-2 pt-3">
+                  <a href="${url(`/dat-san/${c.slug}?slot=${time}`)}" class="inline-flex flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-md bg-primary-500 px-3 py-1.5 text-xs font-bold text-white transition-colors hover:bg-primary-600"><i class="ri-calendar-check-line" aria-hidden="true"></i>Đặt sân này</a>
+                  <a href="${url(`/san/${c.slug}`)}" class="inline-flex items-center justify-center gap-1 whitespace-nowrap rounded-md border border-background-300 bg-background-200 px-3 py-1.5 text-xs font-semibold text-foreground-950 transition-colors hover:border-primary-400 hover:text-primary-800">Chi tiết</a>
+                </div>
+              </div>
+            </article>`,
+          )
+          .join('')}
+      </div>
+    </div>`;
     btn.disabled = false;
-    btn.innerHTML = '<i class="ri-dice-line" aria-hidden="true"></i><span>Chọn sân khác</span>';
+    btn.innerHTML = '<i class="ri-dice-line" aria-hidden="true"></i><span>Đề xuất nhóm sân khác</span>';
   }, 900);
 });
 
@@ -185,14 +295,43 @@ function renderLobby() {
     .join('');
 }
 
+function pickSuggestedCourts(sport, preferredArea, limit = 3) {
+  const all = (PAGE.courts || []).filter((c) => c.sport === sport);
+  const normArea = String(preferredArea || '').trim().toLowerCase();
+  const priority = normArea ? shuffle(all.filter((c) => String(c.area || '').trim().toLowerCase() === normArea)) : [];
+  const rest = shuffle(all.filter((c) => !normArea || String(c.area || '').trim().toLowerCase() !== normArea));
+  const combined = [...priority, ...rest];
+  const picks = [];
+  const seenIds = new Set();
+  const seenNames = new Set();
+
+  for (const c of combined) {
+    if (seenIds.has(c.id)) continue;
+    const nameKey = String(c.name || '').trim().toLowerCase();
+    if (seenNames.has(nameKey)) continue;
+    seenIds.add(c.id);
+    seenNames.add(nameKey);
+    picks.push(c);
+    if (picks.length >= limit) break;
+  }
+  if (picks.length < limit) {
+    for (const c of combined) {
+      if (seenIds.has(c.id)) continue;
+      seenIds.add(c.id);
+      picks.push(c);
+      if (picks.length >= limit) break;
+    }
+  }
+  return picks;
+}
+
 function renderMatchResult(myTeam, oppTeam) {
   const box = $('#match-result');
   if (!box) return;
   box.classList.remove('hidden');
 
-  // Gợi ý sân trung gian
-  const courts = (PAGE.courts || []).filter((c) => c.sport === myTeam.sport);
-  const randomCourt = courts.length ? courts[Math.floor(Math.random() * courts.length)] : null;
+  // Gợi ý nhiều sân trung gian
+  const suggestedCourts = pickSuggestedCourts(myTeam.sport, oppTeam.area, 3);
 
   box.innerHTML = `
     <div class="rounded-xl border-2 border-primary-500/40 bg-gradient-to-br from-primary-50/60 via-background-50 to-white p-5 shadow-sm transition-all duration-300 animate-fade-up">
@@ -217,7 +356,7 @@ function renderMatchResult(myTeam, oppTeam) {
             <span class="text-xs font-semibold text-foreground-600">${myTeam.playerCount} người</span>
           </div>
           <h3 class="mt-2.5 font-heading text-base font-extrabold text-foreground-950">${esc(myTeam.name)}</h3>
-          <p class="mt-1 text-xs text-foreground-600">${sportLabels[myTeam.sport] || 'Thể thao'} • ${levelLabels[myTeam.level] || 'Giao lưu'}</p>
+          <p class="mt-1 text-xs text-foreground-600">${sportLabels[myTeam.sport] || 'Thể thao'} • ${esc(levelLabels[myTeam.level] || myTeam.level || 'Giao lưu')}</p>
           <div class="mt-3 flex items-center gap-1.5 text-xs text-primary-700 font-medium">
             <i class="ri-shield-user-line"></i><span>Sẵn sàng ra sân</span>
           </div>
@@ -246,23 +385,48 @@ function renderMatchResult(myTeam, oppTeam) {
         </div>
       </div>
 
-      <!-- Gợi ý sân trung gian & Đặt sân -->
+      <!-- Gợi ý nhiều sân trung gian & Đặt sân -->
       ${
-        randomCourt
+        suggestedCourts.length
           ? `
-      <div class="mt-5 rounded-lg border border-background-200 bg-white p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div class="flex items-center gap-3 min-w-0">
-          <img src="${esc(randomCourt.images[0])}" alt="${esc(randomCourt.name)}" class="h-12 w-16 rounded object-cover shrink-0">
-          <div class="min-w-0">
-            <p class="text-[11px] font-bold uppercase tracking-wide text-primary-700">Gợi ý sân trung gian lý tưởng</p>
-            <h4 class="truncate font-heading text-sm font-bold text-foreground-950">${esc(randomCourt.name)}</h4>
-            <p class="text-xs text-foreground-500">${esc(randomCourt.address)}</p>
-          </div>
+      <div class="mt-5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <p class="text-xs font-bold uppercase tracking-wide text-primary-700"><i class="ri-map-pin-2-line mr-1" aria-hidden="true"></i>Gợi ý ${suggestedCourts.length} sân trung gian lý tưởng</p>
+          <span class="text-[11px] text-foreground-500">Chọn 1 sân phù hợp để đặt ngay cho trận đấu</span>
         </div>
-        <div class="flex shrink-0 items-center gap-2">
-          <a href="${url(`/dat-san/${randomCourt.slug}`)}" class="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md bg-primary-500 px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-primary-600">
-            <i class="ri-calendar-check-line"></i>Đặt sân này ngay
-          </a>
+        <div class="mt-2.5 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          ${suggestedCourts
+            .map(
+              (c, idx) => `
+          <div class="flex flex-col justify-between rounded-lg border ${idx === 0 ? 'border-primary-300' : 'border-background-200'} bg-white p-3 shadow-sm">
+            <div>
+              <div class="flex items-start gap-2.5">
+                <img src="${esc(c.images[0])}" alt="${esc(c.name)}" class="h-14 w-16 rounded object-cover shrink-0">
+                <div class="min-w-0 flex-1">
+                  <div class="flex items-center justify-between gap-1">
+                    <span class="rounded bg-primary-50 px-1.5 py-0.5 text-[10px] font-bold text-primary-700">${idx === 0 ? 'Phù hợp nhất' : `Đề xuất #${idx + 1}`}</span>
+                    <span class="text-[10px] text-foreground-500">P. ${esc(c.area)}</span>
+                  </div>
+                  <h4 class="mt-1 truncate font-heading text-sm font-bold text-foreground-950" title="${esc(c.name)}">${esc(c.name)}</h4>
+                  <p class="truncate text-[11px] text-foreground-500" title="${esc(c.address)}">${esc(c.address)}</p>
+                </div>
+              </div>
+              <div class="mt-2 flex items-center justify-between gap-2">
+                <p class="text-xs text-foreground-700"><span class="font-heading font-bold text-primary-600">${formatVnd(c.pricePerHour)}</span><span class="text-[11px] text-foreground-500">/giờ</span></p>
+                ${renderRatingBadge(c)}
+              </div>
+            </div>
+            <div class="mt-2.5 flex items-center gap-2">
+              <a href="${url(`/dat-san/${c.slug}`)}" class="inline-flex flex-1 cursor-pointer items-center justify-center gap-1 whitespace-nowrap rounded-md bg-primary-500 px-3 py-1.5 text-xs font-bold text-white transition-colors hover:bg-primary-600">
+                <i class="ri-calendar-check-line"></i>Đặt sân này
+              </a>
+              <a href="${url(`/san/${c.slug}`)}" class="inline-flex items-center justify-center whitespace-nowrap rounded-md border border-background-300 bg-background-100 px-2.5 py-1.5 text-xs font-semibold text-foreground-800 transition-colors hover:border-primary-400 hover:text-primary-700">
+                Chi tiết
+              </a>
+            </div>
+          </div>`,
+            )
+            .join('')}
         </div>
       </div>
       `
@@ -330,13 +494,62 @@ function doRandomMatch(myTeam) {
 function initMatchmaking() {
   const form = $('#match-form');
   const queueBtn = $('#match-queue-btn');
+  const sportSel = $('#match-sport');
+  const countSel = $('#match-player-count');
+  const levelInput = $('#match-level');
+  const levelWrap = $('#match-level-wrap');
+  const levelToggle = $('#match-level-toggle');
+  const levelMenu = $('#match-level-menu');
   if (!form) return;
+
+  const setLevelMenu = (open) => {
+    if (!levelMenu || !levelToggle) return;
+    levelMenu.classList.toggle('hidden', !open);
+    levelToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+  };
+
+  levelToggle?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const isClosed = levelMenu?.classList.contains('hidden');
+    setLevelMenu(Boolean(isClosed));
+  });
+
+  levelMenu?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-level-preset]');
+    if (!btn || !levelInput) return;
+    levelInput.value = btn.dataset.levelPreset || '';
+    setLevelMenu(false);
+    levelInput.focus();
+  });
+
+  document.addEventListener('click', (e) => {
+    if (levelWrap && !levelWrap.contains(e.target)) {
+      setLevelMenu(false);
+    }
+  });
+
+  levelInput?.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') setLevelMenu(false);
+    if (e.key === 'ArrowDown') setLevelMenu(true);
+  });
+
+  sportSel?.addEventListener('change', () => {
+    if (!countSel) return;
+    const cur = countSel.value;
+    if (sportSel.value === 'badminton' && ['5', '7', '11'].includes(cur)) {
+      countSel.value = '2';
+    } else if (sportSel.value === 'football' && ['2', '4', '6'].includes(cur)) {
+      countSel.value = '7';
+    }
+  });
+
+  const getStyleValue = () => (levelInput?.value || '').trim() || 'Giao lưu vui vẻ';
 
   form.addEventListener('submit', (e) => {
     e.preventDefault();
     const name = $('#match-team-name').value.trim();
     if (name.length < 2) {
-      alert('Vui lòng nhập tên đội của bạn (ít nhất 2 ký tự).');
+      toast('Vui lòng nhập tên đội của bạn (ít nhất 2 ký tự).', 'error');
       $('#match-team-name').focus();
       return;
     }
@@ -346,7 +559,7 @@ function initMatchmaking() {
       name,
       playerCount: Number($('#match-player-count').value) || 7,
       sport: $('#match-sport').value,
-      level: $('#match-level').value,
+      level: getStyleValue(),
     };
 
     doRandomMatch(myTeam);
@@ -355,25 +568,26 @@ function initMatchmaking() {
   queueBtn?.addEventListener('click', () => {
     const name = $('#match-team-name').value.trim();
     if (name.length < 2) {
-      alert('Vui lòng nhập tên đội của bạn trước khi đưa vào hàng chờ.');
+      toast('Vui lòng nhập tên đội của bạn trước khi đưa vào hàng chờ.', 'error');
       $('#match-team-name').focus();
       return;
     }
 
+    const styleText = getStyleValue();
     const newTeam = {
       id: 'user-' + Date.now(),
       name,
       sport: $('#match-sport').value,
       playerCount: Number($('#match-player-count').value) || 7,
       area: 'Tự do BMT',
-      level: $('#match-level').value,
+      level: styleText,
       contact: 'Chờ liên hệ tại sân',
-      style: 'Vừa đăng ký hàng chờ',
+      style: styleText,
     };
 
     saveCustomLobbyTeam(newTeam);
     renderLobby();
-    alert(`Đã đưa đội "${name}" vào hàng chờ tìm đối thủ giao lưu thành công!`);
+    toast(`Đã đưa đội "${name}" vào hàng chờ tìm đối thủ giao lưu!`);
   });
 
   document.addEventListener('click', (e) => {
@@ -383,13 +597,13 @@ function initMatchmaking() {
     const opp = getAllOpponents().find((t) => t.id === oppId);
     if (!opp) return;
 
-    let myName = $('#match-team-name').value.trim() || 'Đội của bạn';
+    const myName = $('#match-team-name').value.trim() || 'Đội của bạn';
     const myTeam = {
       id: 'my-' + Date.now(),
       name: myName,
       playerCount: opp.playerCount,
       sport: opp.sport,
-      level: opp.level,
+      level: getStyleValue(),
     };
 
     renderMatchResult(myTeam, opp);
