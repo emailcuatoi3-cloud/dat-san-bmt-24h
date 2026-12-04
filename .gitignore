@@ -3,3 +3,8 @@ node_modules/
 *.log
 .DS_Store
 Thumbs.db
+uploads/courts/*
+!uploads/courts/.gitkeep
+cloudflared.exe
+uploads/emails/
+*.exe

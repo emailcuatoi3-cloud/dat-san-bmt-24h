@@ -8,7 +8,7 @@ function e($value): string
 /** Thư mục gốc của website trên URL (vd: "" hoặc "/dat_san_24h_php"). */
 function base_path(): string
 {
-    static $base = null;
+    static $base = null; 
     if ($base === null) {
         $root = realpath(__DIR__ . '/..');
         $doc = realpath($_SERVER['DOCUMENT_ROOT'] ?? '') ?: '';
@@ -29,12 +29,30 @@ function url(string $path = '/'): string
     return base_path() . ($path === '' ? '/' : $path);
 }
 
+/** Tạo URL tuyệt đối đầy đủ (dùng trong email, liên kết chia sẻ): https://domain/base/path */
+function full_url(string $path = '/'): string
+{
+    if (preg_match('#^https?://#i', $path)) return $path;
+    $isHttps = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
+        || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https')
+        || ((int) ($_SERVER['SERVER_PORT'] ?? 0) === 443);
+    $scheme = $isHttps ? 'https' : 'http';
+    $host = $_SERVER['HTTP_HOST'] ?? 'localhost';
+    return $scheme . '://' . $host . url($path);
+}
+
 /** URL tài nguyên tĩnh kèm phiên bản để tránh cache cũ. */
 function asset(string $path): string
 {
     $file = __DIR__ . '/../assets/' . ltrim($path, '/');
     $ver = is_file($file) ? filemtime($file) : 1;
     return url('/assets/' . ltrim($path, '/')) . '?v=' . $ver;
+}
+
+/** Đường dẫn logo chính của website */
+function site_logo(): string
+{
+    return asset('img/logo_new.png');
 }
 
 function redirect(string $path): void
@@ -117,6 +135,14 @@ function slugify(string $text): string
     foreach ($map as $pattern => $replace) $text = preg_replace('/' . $pattern . '/u', $replace, $text);
     $text = preg_replace('/[^a-z0-9]+/', '-', $text);
     return trim($text, '-');
+}
+
+/** Kiểm tra định dạng email hợp lệ */
+function valid_email(string $email): bool
+{
+    $email = trim($email);
+    if ($email === '') return false;
+    return (bool) filter_var($email, FILTER_VALIDATE_EMAIL) || (bool) preg_match('/^[^\s@]+@[^\s@]+\.[^\s@]+$/', $email);
 }
 
 // ---------------- API helpers ----------------

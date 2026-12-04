@@ -7,7 +7,19 @@ function current_user(): ?array
         $loaded = true;
         $id = $_SESSION['user_id'] ?? null;
         if ($id) {
-            $user = q_one('SELECT id, email, full_name, phone, address, role, business_name, status, favorites, created_at FROM users WHERE id = ?', [$id]);
+            $user = q_one('SELECT id, email, full_name, phone, address, role, business_name, status, oauth_provider, avatar, favorites, created_at FROM users WHERE id = ?', [$id]);
+            if ($user && $user['role'] === 'customer') {
+                // Tự động đồng bộ quyền chủ sân nếu người dùng đã có yêu cầu đăng ký chủ sân được duyệt
+                $approvedReq = q_one("SELECT business_name FROM owner_requests WHERE user_id = ? AND status = 'approved' ORDER BY reviewed_at DESC, id DESC LIMIT 1", [$id]);
+                if ($approvedReq) {
+                    q("UPDATE users SET role = 'owner', business_name = IF(business_name = '' OR business_name IS NULL, ?, business_name) WHERE id = ?",
+                        [$approvedReq['business_name'], $id]);
+                    $user['role'] = 'owner';
+                    if (empty($user['business_name'])) {
+                        $user['business_name'] = $approvedReq['business_name'];
+                    }
+                }
+            }
             if (!$user) unset($_SESSION['user_id']);
         }
     }
@@ -33,8 +45,85 @@ function is_owner(): bool
 
 function login_user(int $id): void
 {
-    session_regenerate_id(true);
+    if (!headers_sent()) session_regenerate_id(true);
     $_SESSION['user_id'] = $id;
+    unset($_SESSION['staff_id'], $_SESSION['staff_owner_id'], $_SESSION['staff_court_id'], $_SESSION['staff_name'], $_SESSION['staff_email'], $_SESSION['staff_phone'], $_SESSION['staff_role_name'], $_SESSION['staff_permissions']);
+}
+
+/** Lấy thông tin tài khoản nhân viên cơ sở đang đăng nhập (hoặc null nếu là chủ sân / khách / admin). */
+function current_staff(): ?array
+{
+    if (empty($_SESSION['staff_id'])) return null;
+    static $cached = null;
+    if ($cached !== null) return $cached;
+    // Tự động đồng bộ quyền, sân phụ trách và chức vụ mới nhất từ CSDL
+    $st = q_one('SELECT * FROM owner_staff WHERE id = ?', [$_SESSION['staff_id']]);
+    if ($st) {
+        $_SESSION['staff_name'] = (string) $st['full_name'];
+        $_SESSION['staff_role_name'] = (string) $st['role_name'];
+        $_SESSION['staff_court_id'] = !empty($st['court_id']) ? (string) $st['court_id'] : null;
+        $_SESSION['staff_permissions'] = is_array($st['permissions']) ? $st['permissions'] : jd($st['permissions'] ?? '[]');
+    }
+    $courtId = $_SESSION['staff_court_id'] ?? null;
+    $courtName = '';
+    if ($courtId) {
+        $courtName = (string) (q_val('SELECT name FROM courts WHERE id = ?', [$courtId]) ?: '');
+    }
+    $cached = [
+        'id' => (string) $_SESSION['staff_id'],
+        'ownerId' => (int) ($_SESSION['staff_owner_id'] ?? 0),
+        'courtId' => $courtId,
+        'courtName' => $courtName,
+        'name' => (string) ($_SESSION['staff_name'] ?? 'Nhân viên'),
+        'email' => (string) ($_SESSION['staff_email'] ?? ''),
+        'phone' => (string) ($_SESSION['staff_phone'] ?? ''),
+        'roleName' => (string) ($_SESSION['staff_role_name'] ?? 'Nhân viên'),
+        'permissions' => is_array($_SESSION['staff_permissions'] ?? null) ? $_SESSION['staff_permissions'] : jd($_SESSION['staff_permissions'] ?? '[]'),
+    ];
+    return $cached;
+}
+
+/** Kiểm tra người đang thao tác có phải là nhân viên được ủy quyền hay không. */
+function is_staff(): bool
+{
+    return !empty($_SESSION['staff_id']);
+}
+
+/**
+ * Kiểm tra nhân viên có quyền với module cụ thể hay không.
+ * Nếu là Chủ sân hoặc Quản trị viên: luôn trả về true.
+ * Nếu là Nhân viên: cấm tuyệt đối cài đặt nhạy cảm (settings, account), kiểm tra các quyền còn lại.
+ */
+function staff_can(string $module): bool
+{
+    if (!is_staff()) return true;
+    if (in_array($module, ['settings', 'account', 'staff'], true)) return false;
+    $perms = current_staff()['permissions'] ?? [];
+    if (in_array('all', $perms, true)) return true;
+    return in_array($module, $perms, true);
+}
+
+/** Chặn thao tác nếu nhân viên không có quyền. */
+function staff_need(string $module): void
+{
+    if (!staff_can($module)) {
+        json_error('Tài khoản nhân viên của bạn chưa được cấp quyền thao tác mục này.', 403);
+    }
+}
+
+/** Đăng nhập phiên nhân viên cơ sở. */
+function login_staff(array $st): void
+{
+    if (!headers_sent()) session_regenerate_id(true);
+    $_SESSION['user_id'] = (int) $st['owner_id'];
+    $_SESSION['staff_id'] = (string) $st['id'];
+    $_SESSION['staff_owner_id'] = (int) $st['owner_id'];
+    $_SESSION['staff_court_id'] = !empty($st['court_id']) ? (string) $st['court_id'] : null;
+    $_SESSION['staff_name'] = (string) $st['full_name'];
+    $_SESSION['staff_email'] = (string) $st['email'];
+    $_SESSION['staff_phone'] = (string) ($st['phone'] ?? '');
+    $_SESSION['staff_role_name'] = (string) ($st['role_name'] ?? 'Nhân viên');
+    $_SESSION['staff_permissions'] = is_array($st['permissions']) ? $st['permissions'] : jd($st['permissions'] ?? '[]');
 }
 
 function logout_user(): void
@@ -110,11 +199,83 @@ function activate_sudo(int $seconds = 900): void
     $_SESSION['admin_sudo_until'] = time() + $seconds;
 }
 
+/**
+ * Lấy URL đích hợp lệ sau khi đăng nhập / đăng ký:
+ * Ưu tiên: tham số truyền vào -> $_GET['redirect'] -> HTTP_REFERER -> session -> điều hướng theo vai trò (role) -> '/'.
+ * Đảm bảo mọi vai trò khi login đều quay lại đúng trang người dùng đang xem dở (ví dụ trang đặt sân, chi tiết sân, thanh toán).
+ */
+function get_auth_redirect_target(?string $explicit = null, ?string $role = null): string
+{
+    $authPages = ['/dang-nhap', '/dang-ky', '/dang-ky-chu-san', '/quen-mat-khau', '/dat-lai-mat-khau', '/dang-xuat', '/auth/google', '/auth/google/callback', '/auth/facebook', '/auth/facebook/callback'];
+    $cleanPath = function (?string $target) use ($authPages): ?string {
+        if (!$target) return null;
+        $target = trim(rawurldecode($target));
+        if ($target === '') return null;
+
+        // Nếu là full URL (http://... hoặc https://...)
+        if (preg_match('#^https?://#i', $target)) {
+            $p = parse_url($target);
+            $reqHost = explode(':', $_SERVER['HTTP_HOST'] ?? 'localhost')[0];
+            $targetHost = explode(':', $p['host'] ?? '')[0];
+            if ($targetHost && $targetHost !== $reqHost && $targetHost !== 'localhost' && $targetHost !== '127.0.0.1') {
+                return null; // Reject external domain
+            }
+            $target = ($p['path'] ?? '/') . (!empty($p['query']) ? '?' . $p['query'] : '');
+        }
+
+        if ($target === '' || $target[0] !== '/' || strpos($target, '//') === 0) return null;
+        $base = base_path();
+        if ($base && strpos($target, $base) === 0) {
+            $target = substr($target, strlen($base));
+            if ($target === '' || $target[0] !== '/') $target = '/' . $target;
+        }
+
+        $pathOnly = parse_url($target, PHP_URL_PATH) ?: '/';
+        if (in_array($pathOnly, $authPages, true)) return null;
+        return $target;
+    };
+
+    // 1. Tham số tường minh truyền vào
+    if ($explicit !== null && $explicit !== '') {
+        $valid = $cleanPath($explicit);
+        if ($valid !== null && $valid !== '/') return $valid;
+    }
+
+    // 2. Tham số query ?redirect= trên URL
+    $getRedirect = $_GET['redirect'] ?? '';
+    if ($getRedirect !== '') {
+        $valid = $cleanPath($getRedirect);
+        if ($valid !== null && $valid !== '/') return $valid;
+    }
+
+    // 3. Kiểm tra HTTP_REFERER nếu người dùng điều hướng từ trang nội bộ
+    $referer = $_SERVER['HTTP_REFERER'] ?? '';
+    if ($referer) {
+        $valid = $cleanPath($referer);
+        if ($valid !== null && $valid !== '/') return $valid;
+    }
+
+    // 4. Kiểm tra session
+    if (!empty($_SESSION['auth_redirect'])) {
+        $valid = $cleanPath($_SESSION['auth_redirect']);
+        if ($valid !== null && $valid !== '/') return $valid;
+    }
+
+    // 5. Nếu explicit là '/', ưu tiên trả về '/'
+    if ($explicit === '/') return '/';
+
+    // 6. Nếu không có trang xem dở cụ thể, tự động mở đúng trang chủ theo vai trò (Role Home)
+    if ($role === 'admin') return '/quan-tri';
+    if ($role === 'owner' || $role === 'staff') return '/chu-san';
+
+    // Mặc định về trang chủ
+    return '/';
+}
 /** Thông tin hồ sơ gọn để gửi cho JavaScript. */
 function public_profile(?array $u): ?array
 {
     if (!$u) return null;
-    return [
+    $p = [
         'id' => (int) $u['id'],
         'email' => $u['email'],
         'fullName' => $u['full_name'],
@@ -123,25 +284,31 @@ function public_profile(?array $u): ?array
         'role' => $u['role'],
         'businessName' => $u['business_name'],
         'status' => $u['status'],
+        'oauthProvider' => $u['oauth_provider'] ?? null,
+        'avatar' => $u['avatar'] ?? '',
         'favorites' => jd($u['favorites']),
         'createdAt' => iso($u['created_at']),
     ];
+    if (is_staff()) {
+        $p['staff'] = current_staff();
+    }
+    return $p;
 }
 
 // ---------------- Phân quyền quản trị ----------------
 
 const ADMIN_MODULES = [
-    ['key' => 'overview', 'label' => 'Tổng quan', 'description' => 'Xem bảng điều khiển và số liệu toàn hệ thống.', 'icon' => 'ri-dashboard-3-line'],
-    ['key' => 'accounts', 'label' => 'Tài khoản', 'description' => 'Xem, đổi vai trò và tạm khóa tài khoản.', 'icon' => 'ri-group-line'],
-    ['key' => 'owners', 'label' => 'Chủ sân', 'description' => 'Duyệt yêu cầu đăng ký, quản lý cơ sở và sân của chủ sân.', 'icon' => 'ri-store-2-line'],
-    ['key' => 'courts', 'label' => 'Sân & cơ sở', 'description' => 'Tạm dừng hoặc gỡ sân khỏi nền tảng.', 'icon' => 'ri-football-line', 'danger' => true],
-    ['key' => 'bookings', 'label' => 'Đơn đặt sân', 'description' => 'Duyệt hoặc từ chối đơn đặt sân.', 'icon' => 'ri-calendar-check-line'],
-    ['key' => 'invoices', 'label' => 'Hóa đơn & công nợ', 'description' => 'Đối soát doanh thu, công nợ và xuất Excel.', 'icon' => 'ri-receipt-line'],
-    ['key' => 'categories', 'label' => 'Danh mục', 'description' => 'Quản lý môn thể thao và khu vực hiển thị.', 'icon' => 'ri-price-tag-3-line'],
-    ['key' => 'content', 'label' => 'Nội dung', 'description' => 'Banner, tin tức, FAQ và chính sách.', 'icon' => 'ri-article-line'],
-    ['key' => 'moderation', 'label' => 'Kiểm duyệt & báo cáo', 'description' => 'Ẩn đánh giá vi phạm và xử lý báo cáo.', 'icon' => 'ri-shield-check-line', 'danger' => true],
-    ['key' => 'promotions', 'label' => 'Khuyến mãi & mã giảm giá', 'description' => 'Theo dõi hiệu quả mã giảm giá toàn hệ thống.', 'icon' => 'ri-coupon-3-line'],
-    ['key' => 'audit', 'label' => 'Nhật ký thao tác', 'description' => 'Xem lịch sử thao tác của quản trị viên.', 'icon' => 'ri-history-line'],
+    ['key' => 'overview', 'label' => 'Tổng quan', 'description' => 'Số người dùng, số sân, số đơn, doanh thu và yêu cầu chờ duyệt.', 'icon' => 'ri-dashboard-3-line'],
+    ['key' => 'accounts', 'label' => 'Quản lý tài khoản', 'description' => 'Khách hàng, chủ sân, duyệt đăng ký chủ sân và phân quyền quản trị.', 'icon' => 'ri-group-line'],
+    ['key' => 'courts', 'label' => 'Quản lý sân', 'description' => 'Danh sách sân, duyệt sân mới và tạm ngưng sân vi phạm.', 'icon' => 'ri-football-line', 'danger' => true],
+    ['key' => 'bookings', 'label' => 'Quản lý đơn đặt sân', 'description' => 'Theo dõi, duyệt hoặc từ chối đơn đặt sân.', 'icon' => 'ri-calendar-check-line'],
+    ['key' => 'payments', 'label' => 'Thanh toán & đối soát', 'description' => 'Giao dịch toàn hệ thống, đối soát chuyển tiền chủ sân và yêu cầu hoàn tiền.', 'icon' => 'ri-bank-card-line'],
+    ['key' => 'moderation', 'label' => 'Đánh giá & khiếu nại', 'description' => 'Kiểm duyệt đánh giá và xử lý khiếu nại vi phạm.', 'icon' => 'ri-shield-check-line', 'danger' => true],
+    ['key' => 'content', 'label' => 'Nội dung & khuyến mãi', 'description' => 'Quản lý banner, tin tức, FAQ và mã giảm giá.', 'icon' => 'ri-article-line'],
+    ['key' => 'categories', 'label' => 'Danh mục', 'description' => 'Quản lý loại sân, tiện ích và khu vực.', 'icon' => 'ri-price-tag-3-line'],
+    ['key' => 'reports', 'label' => 'Báo cáo', 'description' => 'Thống kê doanh thu toàn hệ thống và xuất Excel.', 'icon' => 'ri-bar-chart-2-line'],
+    ['key' => 'ai', 'label' => 'Quản lý AI', 'description' => 'Cấu hình trợ lý chatbot AI và kịch bản trả lời tự động.', 'icon' => 'ri-robot-2-line'],
+    ['key' => 'settings', 'label' => 'Cấu hình hệ thống', 'description' => 'Thông tin website, cổng thanh toán, chính sách chung và nhật ký thao tác.', 'icon' => 'ri-settings-3-line'],
 ];
 
 /** Vai trò quản trị + danh sách module được phép của người đang đăng nhập. */
@@ -155,10 +322,12 @@ function admin_access(): array
     if (!$u) return $access;
     $row = q_one('SELECT r.`key`, r.name, r.permissions FROM admin_role_assignments a JOIN admin_roles r ON r.`key` = a.role_key WHERE a.user_id = ?', [$u['id']]);
     if ($row) {
-        $perms = array_values(array_intersect(jd($row['permissions']), $all));
-        if (in_array('accounts', $perms, true) && !in_array('owners', $perms, true)) {
-            $perms[] = 'owners';
+        $rawPerms = jd($row['permissions']);
+        $legacyMap = ['invoices' => 'payments', 'promotions' => 'content', 'audit' => 'settings', 'owners' => 'accounts'];
+        foreach ($legacyMap as $old => $new) {
+            if (in_array($old, $rawPerms, true) && !in_array($new, $rawPerms, true)) $rawPerms[] = $new;
         }
+        $perms = array_values(array_intersect($rawPerms, $all));
         $access['roleKey'] = $row['key'];
         $access['roleName'] = $row['name'];
         $access['allowed'] = ($row['key'] === 'super_admin' || !$perms) ? $all : $perms;

@@ -1,542 +1,408 @@
 <?php
 /**
- * Xác thực OAuth 2.0 cho Google và Facebook (PHP thuần, không cần Composer).
- * Hỗ trợ 2 chế độ:
- *  1. Chế độ Thật (OAuth 2.0 chuẩn): Khi đã cấu hình Client ID / App ID trong .env.
- *  2. Chế độ Giả lập 1-chạm (Simulation Demo): Khi chưa có key trong .env, người dùng
- *     vẫn đăng nhập thử nghiệm được ngay lập tức chỉ với 1 click, không cần tạo tài
- *     khoản Google Cloud hay Meta Developer phức tạp.
+ * Xác thực OAuth 2.0 cho Google và Facebook.
+ * Đọc cấu hình từ .env (qua database/config.php), xử lý chuyển hướng đăng nhập,
+ * callback đổi mã lấy token, lấy thông tin người dùng và tạo/liên kết tài khoản.
  */
 
-const OAUTH_PROVIDERS = ['google', 'facebook'];
-const FACEBOOK_GRAPH_VERSION = 'v20.0';
+function oauth_provider_config(string $provider): ?array
+{
+    $provider = strtolower(trim($provider));
+    if ($provider === 'google') {
+        return [
+            'id' => 'google',
+            'label' => 'Google',
+            'client_id' => defined('GOOGLE_CLIENT_ID') ? GOOGLE_CLIENT_ID : '',
+            'client_secret' => defined('GOOGLE_CLIENT_SECRET') ? GOOGLE_CLIENT_SECRET : '',
+            'redirect_uri' => oauth_redirect_uri('google'),
+            'auth_url' => 'https://accounts.google.com/o/oauth2/v2/auth',
+            'token_url' => 'https://oauth2.googleapis.com/token',
+            'userinfo_url' => 'https://openidconnect.googleapis.com/v1/userinfo',
+            'scope' => 'openid email profile',
+        ];
+    }
 
-/** URL gốc đầy đủ của website, ví dụ: http://localhost/dat-san-bmt-24h */
-function oauth_app_url(): string
+    if ($provider === 'facebook') {
+        $graphVer = defined('FACEBOOK_GRAPH_VERSION') && FACEBOOK_GRAPH_VERSION !== '' ? FACEBOOK_GRAPH_VERSION : 'v19.0';
+        return [
+            'id' => 'facebook',
+            'label' => 'Facebook',
+            'client_id' => defined('FACEBOOK_APP_ID') ? FACEBOOK_APP_ID : '',
+            'client_secret' => defined('FACEBOOK_APP_SECRET') ? FACEBOOK_APP_SECRET : '',
+            'redirect_uri' => oauth_redirect_uri('facebook'),
+            'auth_url' => "https://www.facebook.com/{$graphVer}/dialog/oauth",
+            'token_url' => "https://graph.facebook.com/{$graphVer}/oauth/access_token",
+            'userinfo_url' => "https://graph.facebook.com/{$graphVer}/me",
+            'scope' => 'email,public_profile',
+        ];
+    }
+
+    return null;
+}
+
+function oauth_is_configured(string $provider): bool
+{
+    $cfg = oauth_provider_config($provider);
+    return $cfg !== null && $cfg['client_id'] !== '' && $cfg['client_secret'] !== '';
+}
+
+function oauth_providers_status(): array
+{
+    return [
+        'google' => oauth_is_configured('google'),
+        'facebook' => oauth_is_configured('facebook'),
+    ];
+}
+
+function oauth_app_origin(): string
 {
     if (defined('APP_URL') && APP_URL !== '') {
         return rtrim(APP_URL, '/');
     }
-    $https = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
+    $isHttps = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
         || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https')
         || ((int) ($_SERVER['SERVER_PORT'] ?? 80) === 443);
-    $scheme = $https ? 'https' : 'http';
+    $scheme = $isHttps ? 'https' : 'http';
     $host = $_SERVER['HTTP_HOST'] ?? 'localhost';
     return $scheme . '://' . $host . base_path();
 }
 
-/** Callback Redirect URI đăng ký trên Google Cloud Console / Meta for Developers. */
 function oauth_redirect_uri(string $provider): string
 {
+    $provider = strtolower(trim($provider));
     if ($provider === 'google' && defined('GOOGLE_REDIRECT_URI') && GOOGLE_REDIRECT_URI !== '') {
         return GOOGLE_REDIRECT_URI;
     }
     if ($provider === 'facebook' && defined('FACEBOOK_REDIRECT_URI') && FACEBOOK_REDIRECT_URI !== '') {
         return FACEBOOK_REDIRECT_URI;
     }
-    return oauth_app_url() . '/auth/' . $provider . '/callback';
+    return oauth_app_origin() . '/auth/' . $provider . '/callback';
 }
 
-/** Kiểm tra nhà cung cấp đã được điền đủ key thật trong .env chưa. */
-function oauth_is_configured(string $provider): bool
+function oauth_authorize_url(string $provider, string $state): string
 {
-    if ($provider === 'google') {
-        return defined('GOOGLE_CLIENT_ID') && GOOGLE_CLIENT_ID !== ''
-            && defined('GOOGLE_CLIENT_SECRET') && GOOGLE_CLIENT_SECRET !== '';
+    $cfg = oauth_provider_config($provider);
+    if (!$cfg || $cfg['client_id'] === '' || $cfg['client_secret'] === '') {
+        throw new RuntimeException('Cấu hình đăng nhập mạng xã hội chưa đầy đủ.');
     }
-    if ($provider === 'facebook') {
-        return defined('FACEBOOK_APP_ID') && FACEBOOK_APP_ID !== ''
-            && defined('FACEBOOK_APP_SECRET') && FACEBOOK_APP_SECRET !== '';
+
+    $params = [
+        'client_id' => $cfg['client_id'],
+        'redirect_uri' => $cfg['redirect_uri'],
+        'response_type' => 'code',
+        'scope' => $cfg['scope'],
+        'state' => $state,
+    ];
+
+    if ($cfg['id'] === 'google') {
+        $params['access_type'] = 'online';
+        $params['prompt'] = 'select_account';
     }
-    return false;
+
+    return $cfg['auth_url'] . '?' . http_build_query($params, '', '&', PHP_QUERY_RFC3986);
 }
 
-/** Lọc đường dẫn redirect nội bộ an toàn. */
-function oauth_safe_redirect(string $path): string
+function oauth_http_request(string $url, string $method = 'GET', array $params = [], array $headers = []): array
 {
-    $path = trim($path);
-    if ($path !== '' && $path[0] === '/' && strpos($path, '//') !== 0) {
-        return $path;
+    if (!function_exists('curl_init')) {
+        throw new RuntimeException('Máy chủ chưa bật extension PHP cURL để kết nối OAuth.');
     }
-    return '';
-}
 
-/** Lưu thông báo lỗi vào session và quay lại trang đăng nhập / đăng ký. */
-function oauth_fail_redirect(string $message, string $mode = 'login', string $redirect = ''): void
-{
-    $_SESSION['oauth_error'] = $message;
-    $target = $mode === 'register' ? '/dang-ky' : '/dang-nhap';
-    $safe = oauth_safe_redirect($redirect);
-    if ($target === '/dang-nhap' && $safe !== '') {
-        $target .= '?redirect=' . rawurlencode($safe);
-    }
-    redirect($target);
-}
-
-/** Lấy và xóa thông báo lỗi OAuth (dùng một lần trên giao diện đăng nhập / đăng ký). */
-function oauth_consume_error(): string
-{
-    $msg = (string) ($_SESSION['oauth_error'] ?? '');
-    unset($_SESSION['oauth_error']);
-    return $msg;
-}
-
-/** Tự bổ sung các cột OAuth vào bảng users nếu CSDL cũ chưa có. */
-function oauth_ensure_schema(): void
-{
-    static $checked = false;
-    if ($checked) return;
-    $checked = true;
-
-    try {
-        $cols = array_column(q_all('SHOW COLUMNS FROM users'), 'Field');
-        if (!in_array('google_id', $cols, true)) {
-            q('ALTER TABLE users ADD COLUMN google_id VARCHAR(120) NULL UNIQUE AFTER email');
-        }
-        if (!in_array('facebook_id', $cols, true)) {
-            q('ALTER TABLE users ADD COLUMN facebook_id VARCHAR(120) NULL UNIQUE AFTER google_id');
-        }
-        if (!in_array('avatar', $cols, true)) {
-            q("ALTER TABLE users ADD COLUMN avatar VARCHAR(500) NOT NULL DEFAULT '' AFTER full_name");
-        }
-    } catch (PDOException $ex) {
-        throw new RuntimeException('Chưa thể kết nối CSDL MySQL. Vui lòng mở Laragon và bấm nút "Start All" để khởi động MySQL.');
-    }
-}
-
-/** Gửi HTTP GET/POST và giải mã JSON trả về. */
-function oauth_http_json(string $method, string $url, array $params = [], array $headers = []): array
-{
     $method = strtoupper($method);
-    if ($method === 'GET' && $params) {
-        $url .= (str_contains($url, '?') ? '&' : '?') . http_build_query($params);
+    if ($method === 'GET' && !empty($params)) {
+        $sep = str_contains($url, '?') ? '&' : '?';
+        $url .= $sep . http_build_query($params, '', '&', PHP_QUERY_RFC3986);
     }
 
-    if (function_exists('curl_init')) {
-        $ch = curl_init($url);
-        $opts = [
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_TIMEOUT => 15,
-            CURLOPT_CONNECTTIMEOUT => 10,
-            CURLOPT_SSL_VERIFYPEER => true,
-            CURLOPT_HTTPHEADER => array_merge(['Accept: application/json'], $headers),
-        ];
-        if ($method === 'POST') {
-            $opts[CURLOPT_POST] = true;
-            $opts[CURLOPT_POSTFIELDS] = http_build_query($params);
-        }
-        curl_setopt_array($ch, $opts);
-        $raw = curl_exec($ch);
-        $err = curl_error($ch);
-        $status = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        curl_close($ch);
-        if ($raw === false) {
-            throw new RuntimeException('Không thể kết nối máy chủ xác thực: ' . $err);
-        }
-    } else {
-        $headerLines = array_merge(['Accept: application/json'], $headers);
-        $httpOpts = ['method' => $method, 'timeout' => 15, 'ignore_errors' => true];
-        if ($method === 'POST') {
-            $headerLines[] = 'Content-Type: application/x-www-form-urlencoded';
-            $httpOpts['content'] = http_build_query($params);
-        }
-        $httpOpts['header'] = implode("\r\n", $headerLines);
-        $ctx = stream_context_create(['http' => $httpOpts]);
-        $raw = @file_get_contents($url, false, $ctx);
-        if ($raw === false) {
-            throw new RuntimeException('Không thể kết nối máy chủ xác thực. Hãy bật extension cURL trong PHP.');
-        }
-        $status = 200;
-        if (!empty($http_response_header[0]) && preg_match('/\s(\d{3})\s/', $http_response_header[0], $m)) {
-            $status = (int) $m[1];
-        }
+    $ch = curl_init($url);
+    if (!$ch) {
+        throw new RuntimeException('Không thể khởi tạo kết nối HTTP.');
     }
 
-    $data = json_decode($raw, true);
-    if (!is_array($data)) {
-        throw new RuntimeException('Phản hồi từ nhà cung cấp không hợp lệ (HTTP ' . $status . ').');
-    }
-    return ['status' => $status, 'data' => $data];
-}
-
-/** Chế độ giả lập 1-chạm: Đăng nhập Google/Facebook không cần đăng ký Developer */
-function oauth_handle_simulation(string $provider, string $mode, string $redirect): void
-{
-    $label = $provider === 'google' ? 'Google' : 'Facebook';
-    $cancelUrl = url($mode === 'register' ? '/dang-ky' : '/dang-nhap');
-    if ($mode !== 'register' && $redirect !== '') {
-        $cancelUrl .= '?redirect=' . rawurlencode($redirect);
-    }
-
-    // Nếu người dùng chọn 1 tài khoản hoặc submit form giả lập
-    if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' || isset($_GET['confirm_demo'])) {
-        $name = trim((string) ($_POST['name'] ?? ($_GET['demo_name'] ?? '')));
-        $email = mb_strtolower(trim((string) ($_POST['email'] ?? ($_GET['demo_email'] ?? ''))));
-        if ($email === '') {
-            $email = $provider === 'google' ? 'minhquan.bmt@gmail.com' : 'minhquan.fb@gmail.com';
-        }
-        if ($name === '') {
-            $name = 'Nguyễn Minh Quân';
-        }
-
-        $avatar = $provider === 'google'
-            ? 'https://lh3.googleusercontent.com/a/default-user=s96-c'
-            : 'https://graph.facebook.com/4/picture?type=large';
-
-        $simId = 'sim_' . $provider . '_' . substr(md5($email), 0, 16);
-
-        $profile = [
-            'id' => $simId,
-            'email' => $email,
-            'email_verified' => true,
-            'name' => $name,
-            'avatar' => $avatar,
-        ];
-
-        try {
-            $user = oauth_find_or_create_user($provider, $profile);
-            if (($user['status'] ?? '') === 'suspended') {
-                oauth_fail_redirect('Tài khoản này đang bị tạm khóa.', $mode, $redirect);
-            }
-            login_user((int) $user['id']);
-            $defaultHome = $user['role'] === 'admin' ? '/quan-tri' : ($user['role'] === 'owner' ? '/chu-san' : '/tai-khoan');
-            redirect($redirect !== '' ? $redirect : $defaultHome);
-        } catch (Throwable $ex) {
-            oauth_fail_redirect('Lỗi đăng nhập: ' . $ex->getMessage(), $mode, $redirect);
-        }
-    }
-
-    // Hiển thị giao diện giả lập trực quan
-    $isGoogle = $provider === 'google';
-    $bgHeader = $isGoogle ? 'bg-white text-gray-800' : 'bg-[#1877F2] text-white';
-    ?>
-<!doctype html>
-<html lang="vi">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Đăng nhập bằng <?= e($label) ?> — Đặt Sân BMT 24H</title>
-  <link rel="icon" href="<?= asset('img/favicon.svg') ?>" type="image/svg+xml">
-  <link rel="stylesheet" href="<?= asset('vendor/remixicon/remixicon.css') ?>">
-  <link rel="stylesheet" href="<?= asset('css/app.css') ?>">
-</head>
-<body class="bg-gray-100 flex min-h-screen items-center justify-center p-4 font-sans text-gray-900">
-  <div class="w-full max-w-md rounded-2xl bg-white shadow-xl overflow-hidden border border-gray-200">
-    <!-- Header -->
-    <div class="px-6 py-5 border-b border-gray-100 flex items-center gap-3 <?= $bgHeader ?>">
-      <?php if ($isGoogle): ?>
-        <svg class="w-7 h-7" viewBox="0 0 24 24">
-          <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/>
-          <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/>
-          <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z"/>
-          <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"/>
-        </svg>
-        <div>
-          <h1 class="text-base font-bold leading-tight">Đăng nhập bằng Google</h1>
-          <p class="text-xs text-gray-500">Tiếp tục tới Đặt Sân BMT 24H</p>
-        </div>
-      <?php else: ?>
-        <i class="ri-facebook-circle-fill text-3xl"></i>
-        <div>
-          <h1 class="text-base font-bold leading-tight">Đăng nhập bằng Facebook</h1>
-          <p class="text-xs text-blue-100">Tiếp tục tới Đặt Sân BMT 24H</p>
-        </div>
-      <?php endif; ?>
-    </div>
-
-    <!-- Hộp thông báo chế độ nhanh -->
-    <div class="px-6 py-3 bg-emerald-50 border-b border-emerald-100 text-xs text-emerald-800 flex items-start gap-2">
-      <i class="ri-checkbox-circle-fill text-emerald-600 mt-0.5 text-sm"></i>
-      <div>
-        <p class="font-semibold">Chế độ Thử Nghiệm Nhanh (1-Chạm)</p>
-        <p class="text-emerald-700">Chưa cần cài đặt Google Cloud hay Facebook Developer. Chọn tài khoản bên dưới để đăng nhập ngay!</p>
-      </div>
-    </div>
-
-    <div class="p-6">
-      <p class="text-xs font-semibold uppercase tracking-wider text-gray-400 mb-3">Chọn tài khoản mẫu</p>
-
-      <!-- Danh sách tài khoản mẫu bấm 1 chạm -->
-      <div class="space-y-2.5">
-        <?php
-        $demos = [
-            [
-                'name' => 'Nguyễn Minh Quân',
-                'email' => $isGoogle ? 'minhquan.bmt@gmail.com' : 'minhquan.fb@gmail.com',
-                'desc' => 'Khách hàng cá nhân (TP. Buôn Ma Thuột)',
-                'avatar' => 'NQ',
-            ],
-            [
-                'name' => 'Lê Hoàng Nam',
-                'email' => $isGoogle ? 'hoangnam.sport@gmail.com' : 'hoangnam.fb@gmail.com',
-                'desc' => 'Người chơi bóng đá & cầu lông',
-                'avatar' => 'HN',
-            ],
-        ];
-        foreach ($demos as $dm):
-            $loginLink = '?confirm_demo=1&demo_name=' . urlencode($dm['name']) . '&demo_email=' . urlencode($dm['email']) . '&mode=' . urlencode($mode) . ($redirect ? '&redirect=' . urlencode($redirect) : '');
-        ?>
-          <a href="<?= e($loginLink) ?>" class="flex items-center gap-3.5 p-3 rounded-xl border border-gray-200 hover:border-emerald-500 hover:bg-emerald-50/40 transition-all group cursor-pointer">
-            <span class="w-10 h-10 rounded-full bg-emerald-600 text-white font-bold flex items-center justify-center text-sm shadow-sm group-hover:scale-105 transition-transform"><?= $dm['avatar'] ?></span>
-            <div class="flex-1 min-w-0">
-              <p class="text-sm font-semibold text-gray-900 group-hover:text-emerald-700"><?= e($dm['name']) ?></p>
-              <p class="text-xs text-gray-500 truncate"><?= e($dm['email']) ?></p>
-            </div>
-            <i class="ri-arrow-right-s-line text-gray-400 group-hover:text-emerald-600 text-lg"></i>
-          </a>
-        <?php endforeach; ?>
-      </div>
-
-      <!-- Hoặc tự gõ tên & email -->
-      <details class="mt-5 border-t border-gray-100 pt-4">
-        <summary class="text-xs font-semibold text-gray-600 hover:text-emerald-700 cursor-pointer flex items-center gap-1.5 py-1">
-          <i class="ri-edit-line"></i> Hoặc tự nhập Họ tên & Email của bạn
-        </summary>
-        <form method="POST" action="?mode=<?= e($mode) ?><?= $redirect ? '&redirect=' . urlencode($redirect) : '' ?>" class="mt-3 space-y-3">
-          <div>
-            <label class="block text-xs font-medium text-gray-700 mb-1">Họ và tên</label>
-            <input type="text" name="name" placeholder="Nguyễn Văn A" class="w-full text-sm px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:border-emerald-500" required>
-          </div>
-          <div>
-            <label class="block text-xs font-medium text-gray-700 mb-1">Email <?= e($label) ?></label>
-            <input type="email" name="email" placeholder="email@gmail.com" class="w-full text-sm px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:border-emerald-500" required>
-          </div>
-          <button type="submit" class="w-full py-2.5 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition-colors shadow">Đăng nhập với thông tin này</button>
-        </form>
-      </details>
-
-      <!-- Hủy bỏ -->
-      <div class="mt-5 text-center">
-        <a href="<?= e($cancelUrl) ?>" class="text-xs text-gray-500 hover:text-gray-800 transition-colors">
-          <i class="ri-close-line"></i> Hủy bỏ và quay lại trang đăng nhập
-        </a>
-      </div>
-    </div>
-  </div>
-</body>
-</html>
-<?php
-    exit;
-}
-
-/** Bước 1: Chuyển hướng người dùng tới trang đăng nhập Google hoặc Facebook. */
-function oauth_start(string $provider): void
-{
-    $mode = ($_GET['mode'] ?? '') === 'register' ? 'register' : 'login';
-    $redirect = oauth_safe_redirect((string) ($_GET['redirect'] ?? ''));
-
-    if (!in_array($provider, OAUTH_PROVIDERS, true)) {
-        oauth_fail_redirect('Nhà cung cấp đăng nhập không được hỗ trợ.', $mode, $redirect);
-    }
-
-    // Nếu chưa cấu hình Key trong .env -> Tự chuyển sang chế độ Giả lập 1-chạm cực kỳ tiện lợi
-    if (!oauth_is_configured($provider)) {
-        oauth_handle_simulation($provider, $mode, $redirect);
-        return;
-    }
-
-    $state = bin2hex(random_bytes(24));
-    $_SESSION['oauth_state'] = [
-        'token' => $state,
-        'provider' => $provider,
-        'mode' => $mode,
-        'redirect' => $redirect,
-        'expires' => time() + 600,
+    $opts = [
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_CONNECTTIMEOUT => 5,
+        CURLOPT_TIMEOUT => 12,
+        CURLOPT_SSL_VERIFYPEER => true,
+        CURLOPT_HTTPHEADER => array_merge(['Accept: application/json'], $headers),
     ];
 
-    if ($provider === 'google') {
-        $authUrl = 'https://accounts.google.com/o/oauth2/v2/auth?' . http_build_query([
-            'client_id' => GOOGLE_CLIENT_ID,
-            'redirect_uri' => oauth_redirect_uri('google'),
-            'response_type' => 'code',
-            'scope' => 'openid email profile',
-            'state' => $state,
-            'prompt' => 'select_account',
-        ]);
-    } else {
-        $authUrl = 'https://www.facebook.com/' . FACEBOOK_GRAPH_VERSION . '/dialog/oauth?' . http_build_query([
-            'client_id' => FACEBOOK_APP_ID,
-            'redirect_uri' => oauth_redirect_uri('facebook'),
-            'response_type' => 'code',
-            'scope' => 'email,public_profile',
-            'state' => $state,
-        ]);
+    if ($method === 'POST') {
+        $opts[CURLOPT_POST] = true;
+        $opts[CURLOPT_POSTFIELDS] = http_build_query($params, '', '&', PHP_QUERY_RFC3986);
     }
 
-    header('Location: ' . $authUrl);
-    exit;
-}
+    curl_setopt_array($ch, $opts);
+    $raw = curl_exec($ch);
+    $status = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    $curlErr = curl_error($ch);
+    curl_close($ch);
 
-/** Đổi authorization code lấy hồ sơ người dùng từ Google (chế độ thật). */
-function oauth_fetch_google_profile(string $code): array
-{
-    $tokenRes = oauth_http_json('POST', 'https://oauth2.googleapis.com/token', [
-        'code' => $code,
-        'client_id' => GOOGLE_CLIENT_ID,
-        'client_secret' => GOOGLE_CLIENT_SECRET,
-        'redirect_uri' => oauth_redirect_uri('google'),
-        'grant_type' => 'authorization_code',
-    ]);
-    $accessToken = (string) ($tokenRes['data']['access_token'] ?? '');
-    if ($tokenRes['status'] >= 400 || $accessToken === '') {
-        $err = $tokenRes['data']['error_description'] ?? $tokenRes['data']['error'] ?? 'Không lấy được access token từ Google.';
-        throw new RuntimeException((string) $err);
+    if ($raw === false) {
+        throw new RuntimeException('Lỗi kết nối tới máy chủ xác thực: ' . ($curlErr ?: 'không xác định'));
     }
 
-    $profileRes = oauth_http_json('GET', 'https://openidconnect.googleapis.com/v1/userinfo', [], [
-        'Authorization: Bearer ' . $accessToken,
-    ]);
-    $info = $profileRes['data'];
-    $id = trim((string) ($info['sub'] ?? ''));
-    if ($profileRes['status'] >= 400 || $id === '') {
-        throw new RuntimeException('Không lấy được thông tin tài khoản Google.');
-    }
-
+    $decoded = json_decode($raw, true);
     return [
-        'id' => $id,
-        'email' => mb_strtolower(trim((string) ($info['email'] ?? ''))),
-        'email_verified' => !empty($info['email_verified']),
-        'name' => trim((string) ($info['name'] ?? '')),
-        'avatar' => trim((string) ($info['picture'] ?? '')),
+        'status' => $status,
+        'data' => is_array($decoded) ? $decoded : [],
+        'raw' => $raw,
     ];
 }
 
-/** Đổi authorization code lấy hồ sơ người dùng từ Facebook (chế độ thật). */
-function oauth_fetch_facebook_profile(string $code): array
+function oauth_exchange_code(string $provider, string $code): string
 {
-    $tokenRes = oauth_http_json('GET', 'https://graph.facebook.com/' . FACEBOOK_GRAPH_VERSION . '/oauth/access_token', [
-        'client_id' => FACEBOOK_APP_ID,
-        'client_secret' => FACEBOOK_APP_SECRET,
-        'redirect_uri' => oauth_redirect_uri('facebook'),
-        'code' => $code,
-    ]);
-    $accessToken = (string) ($tokenRes['data']['access_token'] ?? '');
-    if ($tokenRes['status'] >= 400 || $accessToken === '') {
-        $err = $tokenRes['data']['error']['message'] ?? 'Không lấy được access token từ Facebook.';
-        throw new RuntimeException((string) $err);
+    $cfg = oauth_provider_config($provider);
+    if (!$cfg || !oauth_is_configured($provider)) {
+        throw new RuntimeException('Nhà cung cấp đăng nhập không hợp lệ hoặc chưa cấu hình.');
     }
 
-    $profileRes = oauth_http_json('GET', 'https://graph.facebook.com/' . FACEBOOK_GRAPH_VERSION . '/me', [
+    $params = [
+        'client_id' => $cfg['client_id'],
+        'client_secret' => $cfg['client_secret'],
+        'redirect_uri' => $cfg['redirect_uri'],
+        'code' => $code,
+    ];
+
+    if ($cfg['id'] === 'google') {
+        $params['grant_type'] = 'authorization_code';
+        $res = oauth_http_request($cfg['token_url'], 'POST', $params, [
+            'Content-Type: application/x-www-form-urlencoded',
+        ]);
+    } else {
+        $res = oauth_http_request($cfg['token_url'], 'GET', $params);
+    }
+
+    $token = (string) ($res['data']['access_token'] ?? '');
+    if ($res['status'] < 200 || $res['status'] >= 300 || $token === '') {
+        $apiErr = $res['data']['error']['message'] ?? ($res['data']['error_description'] ?? ($res['data']['error'] ?? 'HTTP ' . $res['status']));
+        error_log("OAuth token exchange failed ({$cfg['id']}): {$apiErr}");
+        throw new RuntimeException("Không thể xác thực mã đăng nhập với {$cfg['label']}. Vui lòng thử lại.");
+    }
+
+    return $token;
+}
+
+function oauth_fetch_profile(string $provider, string $accessToken): array
+{
+    $cfg = oauth_provider_config($provider);
+    if (!$cfg) {
+        throw new RuntimeException('Nhà cung cấp đăng nhập không hợp lệ.');
+    }
+
+    if ($cfg['id'] === 'google') {
+        $res = oauth_http_request($cfg['userinfo_url'], 'GET', [], [
+            'Authorization: Bearer ' . $accessToken,
+        ]);
+        $data = $res['data'];
+        if ($res['status'] < 200 || $res['status'] >= 300 || empty($data['sub'])) {
+            error_log('Google userinfo failed: HTTP ' . $res['status']);
+            throw new RuntimeException('Không lấy được thông tin tài khoản từ Google.');
+        }
+
+        return [
+            'id' => (string) $data['sub'],
+            'email' => mb_strtolower(trim((string) ($data['email'] ?? ''))),
+            'name' => trim((string) ($data['name'] ?? '')),
+            'avatar' => trim((string) ($data['picture'] ?? '')),
+            'email_verified' => !empty($data['email_verified']),
+        ];
+    }
+
+    $res = oauth_http_request($cfg['userinfo_url'], 'GET', [
         'fields' => 'id,name,email,picture.type(large)',
         'access_token' => $accessToken,
-        'appsecret_proof' => hash_hmac('sha256', $accessToken, FACEBOOK_APP_SECRET),
+        'appsecret_proof' => hash_hmac('sha256', $accessToken, $cfg['client_secret']),
     ]);
-    $info = $profileRes['data'];
-    $id = trim((string) ($info['id'] ?? ''));
-    if ($profileRes['status'] >= 400 || $id === '') {
-        $err = $info['error']['message'] ?? 'Không lấy được thông tin tài khoản Facebook.';
-        throw new RuntimeException((string) $err);
+    $data = $res['data'];
+    if ($res['status'] < 200 || $res['status'] >= 300 || empty($data['id'])) {
+        error_log('Facebook userinfo failed: HTTP ' . $res['status']);
+        throw new RuntimeException('Không lấy được thông tin tài khoản từ Facebook.');
     }
 
-    $email = mb_strtolower(trim((string) ($info['email'] ?? '')));
     return [
-        'id' => $id,
-        'email' => $email,
-        'email_verified' => $email !== '',
-        'name' => trim((string) ($info['name'] ?? '')),
-        'avatar' => trim((string) ($info['picture']['data']['url'] ?? '')),
+        'id' => (string) $data['id'],
+        'email' => mb_strtolower(trim((string) ($data['email'] ?? ''))),
+        'name' => trim((string) ($data['name'] ?? '')),
+        'avatar' => trim((string) ($data['picture']['data']['url'] ?? '')),
+        'email_verified' => !empty($data['email']),
     ];
 }
 
-/** Tìm tài khoản theo provider_id / email hoặc tự động đăng ký mới. */
 function oauth_find_or_create_user(string $provider, array $profile): array
 {
-    oauth_ensure_schema();
-
-    $col = $provider === 'google' ? 'google_id' : 'facebook_id';
-    $providerId = $profile['id'];
-    $email = $profile['email'];
-    $name = $profile['name'] !== '' ? mb_substr($profile['name'], 0, 120) : ('Người dùng ' . ucfirst($provider));
-    $avatar = mb_substr($profile['avatar'], 0, 500);
-
-    // 1. Ưu tiên tìm tài khoản đã liên kết sẵn với Google/Facebook ID
-    $user = q_one("SELECT id, email, full_name, role, status, avatar FROM users WHERE {$col} = ?", [$providerId]);
-
-    // 2. Nếu chưa liên kết nhưng trùng email đã xác minh → tự động liên kết
-    if (!$user && $email !== '' && !empty($profile['email_verified'])) {
-        $user = q_one('SELECT id, email, full_name, role, status, avatar FROM users WHERE email = ?', [$email]);
-        if ($user) {
-            q(
-                "UPDATE users SET {$col} = ?, full_name = IF(full_name = '', ?, full_name), avatar = IF(avatar = '', ?, avatar) WHERE id = ?",
-                [$providerId, $name, $avatar, $user['id']]
-            );
-        }
-    } elseif ($user && $avatar !== '' && empty($user['avatar'])) {
-        q('UPDATE users SET avatar = ? WHERE id = ?', [$avatar, $user['id']]);
+    $cfg = oauth_provider_config($provider);
+    if (!$cfg) {
+        throw new RuntimeException('Nhà cung cấp đăng nhập không hợp lệ.');
     }
 
-    // 3. Chưa có tài khoản → tự động tạo mới (vai trò khách hàng)
-    if (!$user) {
-        $finalEmail = $email !== '' ? $email : ($provider . '_' . $providerId . '@' . $provider . '.datsanbmt24h.local');
-        if (q_val('SELECT id FROM users WHERE email = ?', [$finalEmail])) {
-            $finalEmail = $provider . '_' . $providerId . '@' . $provider . '.datsanbmt24h.local';
+    $oauthId = trim((string) ($profile['id'] ?? ''));
+    $email = mb_strtolower(trim((string) ($profile['email'] ?? '')));
+    $name = trim((string) ($profile['name'] ?? ''));
+    $avatar = mb_substr(trim((string) ($profile['avatar'] ?? '')), 0, 500);
+
+    if ($oauthId === '') {
+        throw new RuntimeException("Không lấy được mã định danh từ {$cfg['label']}.");
+    }
+
+    // 1. Tìm theo liên kết OAuth đã lưu
+    $user = q_one('SELECT * FROM users WHERE oauth_provider = ? AND oauth_id = ? LIMIT 1', [$cfg['id'], $oauthId]);
+
+    // 2. Nếu chưa liên kết, đối chiếu theo email để gộp tài khoản an toàn
+    if (!$user && $email !== '') {
+        $user = q_one('SELECT * FROM users WHERE email = ? LIMIT 1', [$email]);
+        if ($user) {
+            if ($user['status'] === 'suspended') {
+                throw new RuntimeException('Tài khoản này đang bị tạm khóa. Vui lòng liên hệ quản trị viên để được hỗ trợ.');
+            }
+            $newName = trim((string) $user['full_name']) !== '' ? $user['full_name'] : $name;
+            $newAvatar = trim((string) ($user['avatar'] ?? '')) !== '' ? $user['avatar'] : $avatar;
+            q(
+                'UPDATE users SET oauth_provider = ?, oauth_id = ?, avatar = ?, full_name = ? WHERE id = ?',
+                [$cfg['id'], $oauthId, $newAvatar, $newName, $user['id']]
+            );
+            $user = q_one('SELECT * FROM users WHERE id = ?', [$user['id']]);
         }
-        $randomPassHash = password_hash(bin2hex(random_bytes(24)), PASSWORD_DEFAULT);
+    }
+
+    // 3. Nếu chưa có tài khoản, tự động tạo tài khoản khách hàng mới
+    if (!$user) {
+        if ($email === '') {
+            throw new RuntimeException("Tài khoản {$cfg['label']} của bạn chưa chia sẻ địa chỉ email. Vui lòng cấp quyền email hoặc đăng nhập bằng email.");
+        }
+        $displayName = $name !== '' ? mb_substr($name, 0, 120) : explode('@', $email)[0];
+        $randomPasswordHash = password_hash(bin2hex(random_bytes(32)), PASSWORD_DEFAULT);
         q(
-            "INSERT INTO users (email, {$col}, password_hash, full_name, avatar, phone, role, business_name, favorites) VALUES (?,?,?,?,?,?,?,?,?)",
-            [$finalEmail, $providerId, $randomPassHash, $name, $avatar, '', 'customer', '', '[]']
+            'INSERT INTO users (email, password_hash, full_name, phone, role, business_name, status, oauth_provider, oauth_id, avatar, favorites) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+            [$email, $randomPasswordHash, $displayName, '', 'customer', '', 'active', $cfg['id'], $oauthId, $avatar, '[]']
         );
-        $id = (int) db()->lastInsertId();
-        $user = q_one('SELECT id, email, full_name, role, status FROM users WHERE id = ?', [$id]);
+        $newId = (int) db()->lastInsertId();
+        $user = q_one('SELECT * FROM users WHERE id = ?', [$newId]);
+    } elseif ($avatar !== '' && trim((string) ($user['avatar'] ?? '')) === '') {
+        q('UPDATE users SET avatar = ? WHERE id = ?', [$avatar, $user['id']]);
+        $user['avatar'] = $avatar;
+    }
+
+    if (!$user) {
+        throw new RuntimeException('Không thể khởi tạo phiên đăng nhập.');
+    }
+
+    if ($user['status'] === 'suspended') {
+        throw new RuntimeException('Tài khoản này đang bị tạm khóa. Vui lòng liên hệ quản trị viên để được hỗ trợ.');
     }
 
     return $user;
 }
 
-/** Bước 2: Xử lý callback sau khi người dùng xác nhận trên Google hoặc Facebook (chế độ thật). */
+function oauth_resolve_post_login_redirect(array $user): string
+{
+    $explicit = $_SESSION['auth_redirect'] ?? null;
+    $target = get_auth_redirect_target($explicit, $user['role'] ?? 'customer');
+    if ($user['role'] === 'customer' && (str_starts_with($target, '/chu-san') || str_starts_with($target, '/quan-tri'))) {
+        $target = '/tai-khoan';
+    } elseif ($user['role'] === 'owner' && str_starts_with($target, '/quan-tri')) {
+        $target = '/chu-san';
+    }
+    unset($_SESSION['auth_redirect']);
+    return $target;
+}
+
+function oauth_flash_error(string $message, string $source = '/dang-nhap'): void
+{
+    $source = $source === '/dang-ky' ? '/dang-ky' : '/dang-nhap';
+    $_SESSION['oauth_flash_error'] = [
+        'message' => $message,
+        'source' => $source,
+    ];
+    redirect($source);
+}
+
+function oauth_consume_flash_error(): ?array
+{
+    $flash = $_SESSION['oauth_flash_error'] ?? null;
+    unset($_SESSION['oauth_flash_error']);
+    return is_array($flash) && !empty($flash['message']) ? $flash : null;
+}
+
+function oauth_handle_start(string $provider): void
+{
+    $cfg = oauth_provider_config($provider);
+    $source = ($_GET['source'] ?? '') === 'register' ? '/dang-ky' : '/dang-nhap';
+    if (!$cfg) {
+        oauth_flash_error('Phương thức đăng nhập không được hỗ trợ.', $source);
+    }
+
+    $redirectParam = trim((string) ($_GET['redirect'] ?? ''));
+    if ($redirectParam !== '') {
+        $clean = get_auth_redirect_target($redirectParam, null);
+        if ($clean !== '/') {
+            $_SESSION['auth_redirect'] = $clean;
+        }
+    }
+
+    if (!oauth_is_configured($provider)) {
+        $envHint = $cfg['id'] === 'google'
+            ? 'GOOGLE_CLIENT_ID và GOOGLE_CLIENT_SECRET'
+            : 'FACEBOOK_APP_ID và FACEBOOK_APP_SECRET';
+        oauth_flash_error("Đăng nhập bằng {$cfg['label']} chưa được kích hoạt. Vui lòng cấu hình {$envHint} trong file .env.", $source);
+    }
+
+    $state = bin2hex(random_bytes(24));
+    $_SESSION['oauth_state'] = [
+        'token' => $state,
+        'provider' => $cfg['id'],
+        'source' => $source,
+        'created_at' => time(),
+    ];
+
+    redirect(oauth_authorize_url($cfg['id'], $state));
+}
+
 function oauth_handle_callback(string $provider): void
 {
-    $saved = $_SESSION['oauth_state'] ?? null;
+    $cfg = oauth_provider_config($provider);
+    $savedState = $_SESSION['oauth_state'] ?? null;
     unset($_SESSION['oauth_state']);
 
-    $mode = (is_array($saved) && ($saved['mode'] ?? '') === 'register') ? 'register' : 'login';
-    $redirect = is_array($saved) ? oauth_safe_redirect((string) ($saved['redirect'] ?? '')) : '';
-    $label = $provider === 'google' ? 'Google' : 'Facebook';
-
-    if (!in_array($provider, OAUTH_PROVIDERS, true) || !oauth_is_configured($provider)) {
-        oauth_fail_redirect("Đăng nhập {$label} chưa sẵn sàng. Vui lòng thử lại sau.", $mode, $redirect);
+    $source = is_array($savedState) && (($savedState['source'] ?? '') === '/dang-ky') ? '/dang-ky' : '/dang-nhap';
+    if (!$cfg) {
+        oauth_flash_error('Phương thức đăng nhập không được hỗ trợ.', $source);
     }
 
     if (!empty($_GET['error'])) {
         $errCode = (string) $_GET['error'];
         if ($errCode === 'access_denied') {
-            oauth_fail_redirect("Bạn đã hủy thao tác với {$label}.", $mode, $redirect);
+            oauth_flash_error("Bạn đã hủy đăng nhập bằng {$cfg['label']}.", $source);
         }
-        oauth_fail_redirect("Không thể xác thực với {$label}. Vui lòng thử lại.", $mode, $redirect);
+        $desc = trim((string) ($_GET['error_description'] ?? ''));
+        oauth_flash_error($desc !== '' ? "Đăng nhập {$cfg['label']} thất bại: {$desc}" : "Đăng nhập {$cfg['label']} không thành công.", $source);
     }
 
-    $state = (string) ($_GET['state'] ?? '');
-    if (
-        !is_array($saved)
-        || ($saved['provider'] ?? '') !== $provider
-        || (int) ($saved['expires'] ?? 0) < time()
-        || $state === ''
-        || !hash_equals((string) ($saved['token'] ?? ''), $state)
-    ) {
-        oauth_fail_redirect('Phiên xác thực đã hết hạn hoặc không hợp lệ. Vui lòng bấm lại nút đăng nhập.', $mode, $redirect);
-    }
-
+    $incomingState = (string) ($_GET['state'] ?? '');
     $code = trim((string) ($_GET['code'] ?? ''));
+    $validState = is_array($savedState)
+        && ($savedState['provider'] ?? '') === $cfg['id']
+        && !empty($savedState['token'])
+        && $incomingState !== ''
+        && hash_equals((string) $savedState['token'], $incomingState)
+        && (time() - (int) ($savedState['created_at'] ?? 0)) <= 600;
+
+    if (!$validState) {
+        oauth_flash_error("Phiên đăng nhập {$cfg['label']} đã hết hạn hoặc không hợp lệ. Vui lòng thử lại.", $source);
+    }
+
     if ($code === '') {
-        oauth_fail_redirect("Không nhận được mã xác thực từ {$label}. Vui lòng thử lại.", $mode, $redirect);
+        oauth_flash_error("Không nhận được mã xác thực từ {$cfg['label']}.", $source);
     }
 
     try {
-        $profile = $provider === 'google'
-            ? oauth_fetch_google_profile($code)
-            : oauth_fetch_facebook_profile($code);
-        $user = oauth_find_or_create_user($provider, $profile);
+        $accessToken = oauth_exchange_code($cfg['id'], $code);
+        $profile = oauth_fetch_profile($cfg['id'], $accessToken);
+        $user = oauth_find_or_create_user($cfg['id'], $profile);
+        login_user((int) $user['id']);
+        redirect(oauth_resolve_post_login_redirect($user));
     } catch (Throwable $ex) {
-        error_log("OAuth {$provider} error: " . $ex->getMessage());
-        oauth_fail_redirect("Đăng nhập {$label} thất bại: " . $ex->getMessage(), $mode, $redirect);
+        error_log("OAuth callback error ({$cfg['id']}): " . $ex->getMessage());
+        oauth_flash_error($ex->getMessage(), $source);
     }
-
-    if (($user['status'] ?? '') === 'suspended') {
-        oauth_fail_redirect('Tài khoản này đang bị tạm khóa. Vui lòng liên hệ quản trị viên để được hỗ trợ.', $mode, $redirect);
-    }
-
-    login_user((int) $user['id']);
-
-    $defaultHome = $user['role'] === 'admin' ? '/quan-tri' : ($user['role'] === 'owner' ? '/chu-san' : '/tai-khoan');
-    redirect($redirect !== '' ? $redirect : $defaultHome);
 }
