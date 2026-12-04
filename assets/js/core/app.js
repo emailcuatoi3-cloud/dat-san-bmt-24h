@@ -358,4 +358,56 @@ if (ghostBanner) {
 
 mountSiteNotificationBell();
 
+// ---------------- Nút về đầu trang (kèm vòng tiến độ cuộn) ----------------
+function mountBackToTop() {
+  if (document.getElementById('bmt-back-to-top')) return;
+  const r = 20;
+  const circ = 2 * Math.PI * r;
+  const btn = document.createElement('button');
+  btn.id = 'bmt-back-to-top';
+  btn.type = 'button';
+  btn.className = 'bmt-back-top';
+  btn.setAttribute('data-back-top', '');
+  btn.setAttribute('aria-label', 'Lên đầu trang');
+  btn.title = 'Lên đầu trang';
+  btn.innerHTML = `
+    <svg class="bmt-back-top-ring" viewBox="0 0 44 44" aria-hidden="true">
+      <circle cx="22" cy="22" r="${r}" fill="none" stroke="currentColor" stroke-opacity="0.14" stroke-width="2"></circle>
+      <circle class="bmt-back-top-arc" cx="22" cy="22" r="${r}" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="${circ.toFixed(2)}" stroke-dashoffset="${circ.toFixed(2)}"></circle>
+    </svg>
+    <i class="ri-arrow-up-line relative z-10 text-lg leading-none" aria-hidden="true"></i>
+  `;
+  document.body.appendChild(btn);
+
+  const arc = btn.querySelector('.bmt-back-top-arc');
+  let rafId = 0;
+  const syncScrollState = () => {
+    rafId = 0;
+    const y = window.scrollY || document.documentElement.scrollTop || 0;
+    const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+    btn.classList.toggle('is-visible', y > 260 && maxScroll > 200);
+    if (arc) {
+      const ratio = maxScroll > 0 ? Math.min(1, Math.max(0, y / maxScroll)) : 0;
+      arc.style.strokeDashoffset = (circ * (1 - ratio)).toFixed(2);
+    }
+  };
+  const onScroll = () => {
+    if (!rafId) rafId = window.requestAnimationFrame(syncScrollState);
+  };
+
+  window.addEventListener('scroll', onScroll, { passive: true });
+  window.addEventListener('resize', onScroll, { passive: true });
+  syncScrollState();
+
+  const scrollToTop = () => {
+    const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    window.scrollTo({ top: 0, behavior: reduced ? 'auto' : 'smooth' });
+  };
+  document.addEventListener('click', (e) => {
+    if (e.target.closest('[data-back-top], [data-scroll-top]')) scrollToTop();
+  });
+}
+
+mountBackToTop();
+
 export { toast };

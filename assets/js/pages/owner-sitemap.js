@@ -16,9 +16,9 @@ import { hoursForDate } from '../lib/openingHours.js?v=20261123_04';
 import {
   S, PAGE, TODAY, main, actions, BTN, BTN_OUT, BTN_SM, BTN_SM_PRI, BTN_SM_DANGER, INPUT, LABEL, CARD,
   chip, statCard, sectionTitle, modal, slotText, dateText, money, isActive, courtById,
-} from './owner-shared.js?v=20261203_04';
-import { renderOverview, renderBookings, renderInvoices, renderCourts, renderSchedule, renderBlockedSlotsManager, openQuickBlockModal, renderReviews, openCounterBooking, openBookingDetail } from './owner-ops.js?v=20261203_04';
-import { renderReports, renderCustomers, renderServices, renderPromotions, renderDeposits } from './owner-biz.js?v=20261203_04';
+} from './owner-shared.js?v=20261204_01';
+import { renderOverview, renderBookings, renderInvoices, renderCourts, renderSchedule, renderBlockedSlotsManager, openQuickBlockModal, renderReviews, openCounterBooking, openBookingDetail } from './owner-ops.js?v=20261204_03';
+import { renderReports, renderCustomers, renderServices, renderPromotions, renderDeposits } from './owner-biz.js?v=20261204_04';
 
 const subState = {};
 const getSub = (tab, def) => {
@@ -681,12 +681,12 @@ export async function renderSitemapStaff() {
           return `
             <div class="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between transition-colors hover:bg-background-50/60">
               <div class="flex items-start gap-3 min-w-0">
-                <span class="flex h-11 w-11 shrink-0 items-center justify-center rounded-full ${s.status === 'active' ? 'bg-primary-600 text-white' : 'bg-background-300 text-foreground-600'} text-sm font-bold shadow-sm">
+                <button type="button" data-st-detail="${s.id}" title="Xem chi tiết nhân viên" class="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-full ${s.status === 'active' ? 'bg-primary-600 text-white' : 'bg-background-300 text-foreground-600'} text-sm font-bold shadow-sm transition-transform hover:scale-105">
                   ${esc(initials)}
-                </span>
+                </button>
                 <div class="min-w-0">
                   <div class="flex flex-wrap items-center gap-2">
-                    <p class="font-heading text-sm font-bold text-foreground-950">${esc(s.fullName)}</p>
+                    <button type="button" data-st-detail="${s.id}" class="cursor-pointer text-left font-heading text-sm font-bold text-foreground-950 transition-colors hover:text-primary-600">${esc(s.fullName)}</button>
                     <span class="rounded bg-background-100 px-2 py-0.5 text-[11px] font-semibold text-foreground-700">${esc(s.roleName)}</span>
                     <span class="inline-flex items-center gap-1 rounded bg-secondary-50 border border-secondary-200/60 px-2 py-0.5 text-[10px] font-bold text-secondary-800" title="Sân phụ trách">
                       <i class="ri-map-pin-2-line text-[11px] text-secondary-600"></i>${esc(s.courtName || 'Tất cả các sân')}
@@ -708,7 +708,8 @@ export async function renderSitemapStaff() {
                   </div>
                 </div>
               </div>
-              <div class="flex items-center gap-1.5 sm:self-center shrink-0">
+              <div class="flex flex-wrap items-center gap-1.5 sm:self-center shrink-0">
+                <button type="button" data-st-detail="${s.id}" class="${BTN_SM}" title="Xem hồ sơ, sân phụ trách & nhật ký thao tác"><i class="ri-eye-line text-primary-600"></i>Chi tiết</button>
                 <button type="button" data-st-edit="${s.id}" class="${BTN_SM}" title="Chỉnh sửa thông tin & phân quyền"><i class="ri-edit-line"></i>Sửa</button>
                 <button type="button" data-st-pwd="${s.id}" class="${BTN_SM}" title="Đổi hoặc cấp mật khẩu mới"><i class="ri-key-2-line text-primary-600"></i>Đổi pass</button>
                 ${s.status === 'active'
@@ -888,6 +889,172 @@ export async function renderSitemapStaff() {
     };
   };
 
+  const PERM_DESC = {
+    overview: 'Xem thống kê đơn hôm nay, doanh thu và công suất sân.',
+    bookings: 'Duyệt, tạo đơn tại quầy, đổi lịch, hủy và check-in khách.',
+    courts: 'Chỉnh sửa thông tin sân, khung giờ giá và khóa bảo trì.',
+    services: 'Quản lý nước uống, đồ thuê và nhập/xuất tồn kho.',
+    payments: 'Xem hóa đơn thanh toán, thu ngân và đối soát cọc.',
+    promotions: 'Tạo và điều chỉnh mã giảm giá, ưu đãi giờ vàng.',
+    customers: 'Xem danh sách khách hàng và phản hồi đánh giá sân.',
+  };
+
+  const toggleStaffStatus = async (s) => {
+    if (!s) return;
+    const newStatus = s.status === 'active' ? 'inactive' : 'active';
+    const actionLabel = newStatus === 'active' ? 'Mở khóa tài khoản' : 'Tạm khóa tài khoản';
+    if (await confirmBox({ title: `${actionLabel}?`, message: `Xác nhận ${actionLabel.toLowerCase()} của nhân viên <b>${esc(s.fullName)}</b>?`, danger: newStatus === 'inactive' })) {
+      try {
+        await api('owner', 'staff_save', { id: s.id, courtId: s.courtId || '', fullName: s.fullName, roleName: s.roleName, phone: s.phone, email: s.email, status: newStatus, permissions: s.permissions });
+        toast(`Đã ${actionLabel.toLowerCase()} thành công.`);
+        renderSitemapStaff();
+      } catch (err) { toast(err.message, 'error'); }
+    }
+  };
+
+  const openStaffDetailModal = async (s) => {
+    if (!s) return;
+    const footer = `
+      <button type="button" data-close class="${BTN_OUT}">Đóng</button>
+      <button type="button" id="st-det-pwd" class="${BTN_OUT}"><i class="ri-key-2-line text-primary-600"></i>Đổi mật khẩu</button>
+      <button type="button" id="st-det-toggle" class="${s.status === 'active' ? BTN_SM_DANGER + ' !px-4 !py-2.5 !text-sm' : BTN_OUT}">${s.status === 'active' ? '<i class="ri-lock-line"></i>Tạm khóa' : '<i class="ri-lock-unlock-line text-primary-600"></i>Mở khóa'}</button>
+      <button type="button" id="st-det-edit" class="${BTN}"><i class="ri-edit-line"></i>Chỉnh sửa</button>
+    `;
+    const m = modal(`Chi tiết nhân viên · ${esc(s.fullName)}`, `<div id="st-detail-body">${loadingBlock('Đang tải hồ sơ & nhật ký hoạt động...')}</div>`, footer, 'max-w-2xl');
+
+    m.el.querySelector('#st-det-edit').onclick = () => { m.close(); openStaffModal(s); };
+    m.el.querySelector('#st-det-pwd').onclick = () => { m.close(); openResetPasswordModal(s); };
+    m.el.querySelector('#st-det-toggle').onclick = () => { m.close(); toggleStaffStatus(s); };
+
+    const detail = await api('owner', 'staff_detail', { id: s.id }).catch(() => ({
+      ...s,
+      courts: s.courtId ? S.courts.filter((c) => c.id === s.courtId) : S.courts,
+      stats: {
+        scopeCourtsCount: s.courtId ? 1 : S.courts.length,
+        scopeBookingsCount: 0,
+        scopePendingCount: 0,
+        handledBookingsCount: 0,
+        handledActionsCount: 0,
+      },
+      recentLogs: [],
+    }));
+
+    const bodyEl = m.el.querySelector('#st-detail-body');
+    if (!bodyEl) return;
+
+    const initials = (detail.fullName || 'NV').split(' ').map((w) => w[0]).slice(-2).join('').toUpperCase();
+    const grantedSet = new Set(detail.permissions || []);
+    const stats = detail.stats || {};
+    const courts = detail.courts || [];
+    const logs = detail.recentLogs || [];
+
+    bodyEl.innerHTML = `<div class="space-y-4">
+      <div class="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-background-200 bg-background-50 p-4">
+        <div class="flex items-start gap-3 min-w-0">
+          <span class="flex h-12 w-12 shrink-0 items-center justify-center rounded-full ${detail.status === 'active' ? 'bg-primary-600 text-white' : 'bg-background-300 text-foreground-600'} text-base font-bold">${esc(initials)}</span>
+          <div class="min-w-0">
+            <div class="flex flex-wrap items-center gap-2">
+              <p class="font-heading text-base font-extrabold text-foreground-950">${esc(detail.fullName)}</p>
+              <span class="rounded bg-background-200/80 px-2 py-0.5 text-[11px] font-semibold text-foreground-800">${esc(detail.roleName)}</span>
+              ${detail.status === 'active'
+                ? '<span class="inline-flex items-center gap-1 rounded-full bg-primary-50 px-2 py-0.5 text-[11px] font-bold text-primary-700"><span class="h-1.5 w-1.5 rounded-full bg-primary-500"></span>Đang làm việc</span>'
+                : '<span class="rounded-full bg-accent-100 px-2 py-0.5 text-[11px] font-bold text-accent-800">Tạm khóa</span>'}
+            </div>
+            <div class="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-foreground-600">
+              <span><i class="ri-mail-line mr-1 text-foreground-400"></i>${esc(detail.email || '—')}</span>
+              <span><i class="ri-phone-line mr-1 text-foreground-400"></i>${detail.phone ? `<a href="tel:${esc(detail.phone)}" class="font-semibold text-primary-700 hover:underline">${esc(detail.phone)}</a>` : 'Chưa cập nhật'}</span>
+              <span><i class="ri-key-line mr-1 ${detail.hasPassword ? 'text-primary-600' : 'text-accent-600'}"></i>${detail.hasPassword ? 'Đã cấp mật khẩu' : 'Chưa có mật khẩu'}</span>
+            </div>
+            <p class="mt-1 text-[11px] text-foreground-400"><i class="ri-calendar-check-line mr-1"></i>Tạo tài khoản: ${detail.createdAt ? formatDateTime(detail.createdAt) : '—'} · Mã NV: <span class="font-mono">${esc(detail.id)}</span></p>
+          </div>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+        <div class="rounded-lg border border-background-200 bg-background-50 p-3">
+          <p class="text-[11px] text-foreground-500">Sân phụ trách</p>
+          <p class="mt-1 font-heading text-lg font-extrabold text-foreground-950">${stats.scopeCourtsCount ?? courts.length} sân</p>
+        </div>
+        <div class="rounded-lg border border-background-200 bg-background-50 p-3">
+          <p class="text-[11px] text-foreground-500">Đơn trong phạm vi</p>
+          <p class="mt-1 font-heading text-lg font-extrabold text-foreground-950">${stats.scopeBookingsCount ?? 0} <span class="text-xs font-medium text-accent-700">(${stats.scopePendingCount ?? 0} chờ)</span></p>
+        </div>
+        <div class="rounded-lg border border-background-200 bg-background-50 p-3">
+          <p class="text-[11px] text-foreground-500">Đơn đã xử lý</p>
+          <p class="mt-1 font-heading text-lg font-extrabold text-primary-600">${stats.handledBookingsCount ?? 0}</p>
+        </div>
+        <div class="rounded-lg border border-background-200 bg-background-50 p-3">
+          <p class="text-[11px] text-foreground-500">Lượt thao tác log</p>
+          <p class="mt-1 font-heading text-lg font-extrabold text-foreground-950">${stats.handledActionsCount ?? 0}</p>
+        </div>
+      </div>
+
+      <div>
+        <h4 class="mb-2 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-foreground-500">
+          <i class="ri-map-pin-2-line text-primary-600"></i>Phạm vi sân được giao (${esc(detail.courtName)})
+        </h4>
+        ${courts.length ? `<div class="grid grid-cols-1 gap-2 sm:grid-cols-2">${courts.map((c) => `
+          <div class="flex items-center justify-between gap-2 rounded-md border border-background-200 bg-background-50 px-3 py-2 text-xs">
+            <div class="min-w-0">
+              <p class="truncate font-semibold text-foreground-900">${esc(c.name)}</p>
+              <p class="truncate text-[11px] text-foreground-500">${esc(c.sportLabel || c.sport || '')}${c.area ? ` · ${esc(c.area)}` : ''}</p>
+            </div>
+            <span class="shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${c.status === 'active' ? 'bg-primary-50 text-primary-700' : 'bg-accent-100 text-accent-800'}">${c.status === 'active' ? 'Hoạt động' : 'Bảo trì'}</span>
+          </div>`).join('')}</div>` : '<p class="text-xs text-foreground-500">Chưa gán sân hoạt động nào.</p>'}
+      </div>
+
+      <div>
+        <h4 class="mb-2 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-foreground-500">
+          <i class="ri-shield-user-line text-primary-600"></i>Chi tiết phân quyền (${grantedSet.size}/${PERMS.length} quyền)
+        </h4>
+        <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          ${PERMS.map(([k, lbl, icon]) => {
+            const onPerm = grantedSet.has(k);
+            return `<div class="flex items-start gap-2.5 rounded-md border p-2.5 text-xs ${onPerm ? 'border-primary-200 bg-primary-50/40' : 'border-background-200 bg-background-50 opacity-60'}">
+              <span class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded ${onPerm ? 'bg-primary-500 text-white' : 'bg-background-200 text-foreground-500'}"><i class="${icon}"></i></span>
+              <div class="min-w-0 flex-1">
+                <div class="flex items-center justify-between gap-1">
+                  <p class="font-bold text-foreground-900">${lbl}</p>
+                  <span class="text-[10px] font-bold ${onPerm ? 'text-primary-700' : 'text-foreground-400'}">${onPerm ? 'Được phép' : 'Khóa'}</span>
+                </div>
+                <p class="mt-0.5 text-[11px] leading-snug text-foreground-600">${PERM_DESC[k] || ''}</p>
+              </div>
+            </div>`;
+          }).join('')}
+        </div>
+      </div>
+
+      <div>
+        <h4 class="mb-2 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-foreground-500">
+          <i class="ri-history-line text-primary-600"></i>Nhật ký thao tác đơn gần đây (${logs.length})
+        </h4>
+        ${logs.length ? `<div class="divide-y divide-background-200 rounded-lg border border-background-200 bg-background-50">${logs.map((lg) => `
+          <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 text-xs">
+            <div class="min-w-0">
+              <p class="font-semibold text-foreground-900">
+                ${esc(lg.action)} · <button type="button" data-det-bk="${esc(lg.bookingId)}" class="font-mono font-bold text-primary-600 hover:underline">#${esc(lg.bookingCode)}</button>
+                <span class="font-normal text-foreground-600">(${esc(lg.courtName)})</span>
+              </p>
+              ${lg.detail ? `<p class="mt-0.5 text-[11px] text-foreground-600">${esc(lg.detail)}</p>` : ''}
+            </div>
+            <span class="shrink-0 text-[11px] text-foreground-400">${lg.at ? formatDateTime(lg.at) : ''}</span>
+          </div>`).join('')}</div>` : '<p class="rounded-lg border border-background-200 bg-background-50 px-3 py-4 text-center text-xs text-foreground-500">Chưa ghi nhận thao tác xử lý đơn nào từ tài khoản nhân viên này.</p>'}
+      </div>
+    </div>`;
+
+    bodyEl.querySelectorAll('[data-det-bk]').forEach((btn) => {
+      btn.onclick = () => {
+        const bk = S.bookings.find((x) => x.id === btn.dataset.detBk);
+        if (bk) {
+          m.close();
+          openBookingDetail(bk);
+        } else {
+          toast('Không tìm thấy chi tiết đơn trong danh sách hiện tại.', 'info');
+        }
+      };
+    });
+  };
+
   renderList();
 
   actions().querySelector('#ow-staff-add').onclick = () => openStaffModal(null);
@@ -897,23 +1064,13 @@ export async function renderSitemapStaff() {
     renderList();
   });
 
+  on(main(), 'click', '[data-st-detail]', (e, el) => openStaffDetailModal(list.find((x) => x.id === el.dataset.stDetail)));
+
   on(main(), 'click', '[data-st-edit]', (e, el) => openStaffModal(list.find((x) => x.id === el.dataset.stEdit)));
 
   on(main(), 'click', '[data-st-pwd]', (e, el) => openResetPasswordModal(list.find((x) => x.id === el.dataset.stPwd)));
 
-  on(main(), 'click', '[data-st-toggle]', async (e, el) => {
-    const s = list.find((x) => x.id === el.dataset.stToggle);
-    if (!s) return;
-    const newStatus = s.status === 'active' ? 'inactive' : 'active';
-    const actionLabel = newStatus === 'active' ? 'Mở khóa tài khoản' : 'Tạm khóa tài khoản';
-    if (await confirmBox({ title: `${actionLabel}?`, message: `Xác nhận ${actionLabel.toLowerCase()} của nhân viên <b>${esc(s.fullName)}</b>?`, danger: newStatus === 'inactive' })) {
-      try {
-        await api('owner', 'staff_save', { id: s.id, fullName: s.fullName, roleName: s.roleName, phone: s.phone, email: s.email, status: newStatus, permissions: s.permissions });
-        toast(`Đã ${actionLabel.toLowerCase()} thành công.`);
-        renderSitemapStaff();
-      } catch (err) { toast(err.message, 'error'); }
-    }
-  });
+  on(main(), 'click', '[data-st-toggle]', (e, el) => toggleStaffStatus(list.find((x) => x.id === el.dataset.stToggle)));
 
   on(main(), 'click', '[data-st-del]', async (e, el) => {
     if (await confirmBox({ title: 'Xóa nhân viên?', message: 'Xác nhận xóa tài khoản nhân viên này khỏi cơ sở? Nhân viên sẽ không thể đăng nhập được nữa.', danger: true })) {

@@ -224,11 +224,55 @@ function ensure_sitemap_schema(): void
         }
     } catch (Throwable $e) {}
 
+    // Bổ sung cấu hình dịch vụ theo từng chủ sân (owner_settings) và phạm vi sân + hiển thị thanh toán (owner_services)
+    $hasSvcCourtIds = false;
+    $hasShowOnBooking = false;
+    $hasOwnerSvcPrefs = false;
+    try {
+        $hasSvcCourtIds = (bool) $pdo->query("SHOW COLUMNS FROM owner_services LIKE 'court_ids'")->fetchColumn();
+        if (!$hasSvcCourtIds) {
+            $pdo->exec("ALTER TABLE owner_services ADD COLUMN court_ids TEXT NULL AFTER sport");
+            $hasSvcCourtIds = true;
+        }
+        $hasShowOnBooking = (bool) $pdo->query("SHOW COLUMNS FROM owner_services LIKE 'show_on_booking'")->fetchColumn();
+        if (!$hasShowOnBooking) {
+            $pdo->exec("ALTER TABLE owner_services ADD COLUMN show_on_booking TINYINT(1) NOT NULL DEFAULT 1 AFTER active");
+            $hasShowOnBooking = true;
+        }
+        $hasOwnerSvcPrefs = (bool) $pdo->query("SHOW COLUMNS FROM owner_settings LIKE 'show_services_on_booking'")->fetchColumn();
+        if (!$hasOwnerSvcPrefs) {
+            $pdo->exec("ALTER TABLE owner_settings
+                ADD COLUMN show_services_on_booking TINYINT(1) NOT NULL DEFAULT 1 AFTER policy_note,
+                ADD COLUMN allow_service_variants TINYINT(1) NOT NULL DEFAULT 1 AFTER show_services_on_booking,
+                ADD COLUMN use_shared_services TINYINT(1) NOT NULL DEFAULT 1 AFTER allow_service_variants,
+                ADD COLUMN hidden_shared_services TEXT NULL AFTER use_shared_services");
+            $hasOwnerSvcPrefs = true;
+        }
+    } catch (Throwable $e) {}
+
+    // Bổ sung trạng thái 'refund_pending' & cột refund_info cho đơn khách hủy sau khi đã đặt cọc (chờ chủ sân hoàn cọc tay)
+    $hasRefundPendingEnum = false;
+    $hasRefundInfoCol = false;
+    try {
+        $payColType = (string) ($pdo->query("SHOW COLUMNS FROM bookings LIKE 'payment_status'")->fetchColumn(1) ?: '');
+        if (!str_contains($payColType, "'refund_pending'")) {
+            $pdo->exec("ALTER TABLE bookings MODIFY COLUMN payment_status ENUM('unpaid','deposit_claimed','deposit_paid','paid','refund_pending','refunded') NOT NULL DEFAULT 'unpaid'");
+            $pdo->exec("DELETE r FROM refunds r JOIN bookings b ON b.code = r.booking_code WHERE r.id LIKE 'ref-%' AND b.payment_status <> 'refunded'");
+            $pdo->exec("UPDATE bookings SET payment_status = 'refund_pending' WHERE status = 'cancelled' AND cancelled_by = 'customer' AND payment_status IN ('deposit_paid','paid','deposit_claimed')");
+        }
+        $hasRefundPendingEnum = true;
+        $hasRefundInfoCol = (bool) $pdo->query("SHOW COLUMNS FROM bookings LIKE 'refund_info'")->fetchColumn();
+        if (!$hasRefundInfoCol) {
+            $pdo->exec("ALTER TABLE bookings ADD COLUMN refund_info TEXT NULL AFTER payment_label");
+            $hasRefundInfoCol = true;
+        }
+    } catch (Throwable $e) {}
+
     // Kiểm tra nhanh nếu các cột mở rộng mới nhất đã tồn tại thì bỏ qua DDL nặng
     try {
         $hasSport = $pdo->query("SHOW COLUMNS FROM owner_services LIKE 'sport'")->fetchColumn();
         $hasShared = $pdo->query("SHOW COLUMNS FROM owner_services LIKE 'is_shared'")->fetchColumn();
-        if ($hasSport && $hasShared && $hasActionLog && $hasNotifDedup && $hasUserNotifyPrefs) return;
+        if ($hasSport && $hasShared && $hasSvcCourtIds && $hasShowOnBooking && $hasOwnerSvcPrefs && $hasRefundPendingEnum && $hasRefundInfoCol && $hasActionLog && $hasNotifDedup && $hasUserNotifyPrefs) return;
     } catch (Throwable $e) {
         return;
     }

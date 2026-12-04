@@ -12,7 +12,7 @@ import { TIME_OPTIONS, WEEKDAY_KEYS, WEEKDAY_LABELS, normalizeWeeklyHours, weekd
 import {
   S, PAGE, TODAY, main, actions, loadData, refreshBadges, BTN, BTN_OUT, BTN_DANGER, BTN_SM, BTN_SM_PRI, BTN_SM_DANGER, INPUT, LABEL, CARD,
   chip, statCard, sectionTitle, modal, slotText, dateText, longDate, money, isActive, courtById, addDays, sourceBadge, courtOptions,
-} from './owner-shared.js?v=20261203_04';
+} from './owner-shared.js?v=20261204_01';
 
 const rerender = () => window.__ownerRender && window.__ownerRender();
 
@@ -221,9 +221,26 @@ export function rejectBooking(b, cancelMode = false) {
   });
 }
 
+function matchBookingCode(bookingCode, rawInput) {
+  const parsed = parseTicketPayload(rawInput);
+  const candidate = String(parsed.code || rawInput || '').trim().toUpperCase().replace(/\s+/g, '');
+  const target = String(bookingCode || '').trim().toUpperCase();
+  if (!candidate || !target) return { state: 'empty', matched: false, typing: false, candidate };
+  const tail = target.includes('-') ? target.split('-').pop() : target.slice(-4);
+  const tail4 = tail.slice(-4);
+  if (candidate === target) return { state: 'exact', matched: true, typing: false, candidate };
+  if (candidate.length === 4 && tail4.length === 4 && candidate === tail4) {
+    return { state: 'suffix4', matched: true, typing: false, candidate };
+  }
+  const typing =
+    (candidate.length < 4 && tail4.startsWith(candidate)) ||
+    (candidate.length < target.length && target.startsWith(candidate));
+  return { state: typing ? 'typing' : 'mismatch', matched: false, typing, candidate };
+}
+
 export async function checkIn(b, code = '') {
   try {
-    const updated = await api('owner', 'checkin', b ? { id: b.id } : { code });
+    const updated = await api('owner', 'checkin', b ? { id: b.id, code } : { code });
     const i = S.bookings.findIndex((x) => x.id === updated.id);
     if (i >= 0) S.bookings[i] = updated;
     toast(`Đã check-in ${updated.code} – ${updated.customerName}.`);
@@ -235,11 +252,228 @@ export async function checkIn(b, code = '') {
   }
 }
 
+export function openCheckInModal(b) {
+  if (!b) return;
+  if (b.checkedInAt) {
+    toast(`Đơn ${b.code} đã check-in rồi.`);
+    return;
+  }
+  const maskedCode = b.code && b.code.length > 4 ? `${b.code.slice(0, -4)}••••` : '••••';
+  const total = Number(b.totalPrice) || 0;
+  const deposit = Number(b.depositAmount) || 0;
+  const isFullPaid = b.paymentStatus === 'paid';
+  const hasDepositPaid = b.paymentStatus === 'deposit_paid' || (deposit > 0 && String(b.payment || '').toLowerCase().includes('đã nhận cọc'));
+  const remain = isFullPaid ? 0 : Math.max(0, total - (hasDepositPaid ? deposit : 0));
+
+  let scanner = null;
+  const stopCamera = () => {
+    if (scanner) {
+      try { scanner.stop().catch(() => {}); } catch {}
+      scanner = null;
+    }
+  };
+
+  const m = modal(
+    '<span class="flex items-center gap-2"><i class="ri-qr-scan-2-line text-primary-600"></i>Xác thực Check-in nhận sân</span>',
+    `<div class="space-y-4">
+      <div class="rounded-lg border border-background-200 bg-white p-3.5 text-xs space-y-2">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <p class="text-sm font-bold text-foreground-950">${esc(b.customerName)} ${b.customerPhone ? `<span class="font-normal text-foreground-500">· ${esc(b.customerPhone)}</span>` : ''}</p>
+            <p class="mt-0.5 text-foreground-600">${esc(b.courtName)} · <b>${dateText(b.date)}</b> (${slotText(b)})</p>
+          </div>
+          <span id="ck-code-badge" class="rounded-md border border-background-200 bg-background-50 px-2.5 py-1 font-mono text-xs font-bold text-foreground-800" title="Nhập 4 số cuối hoặc quét QR để xác thực">${esc(maskedCode)}</span>
+        </div>
+        <div class="flex flex-wrap items-center justify-between gap-2 border-t border-background-200/80 pt-2">
+          ${isFullPaid
+            ? `<span class="inline-flex items-center gap-1 rounded-full bg-primary-50 px-2.5 py-0.5 font-semibold text-primary-700"><i class="ri-checkbox-circle-line"></i>Đã thanh toán đủ ${money(total)}</span>`
+            : hasDepositPaid
+              ? `<span class="inline-flex items-center gap-1 rounded-full bg-primary-50 px-2.5 py-0.5 font-semibold text-primary-700"><i class="ri-bank-card-line"></i>Đã nhận cọc ${money(deposit)}</span>`
+              : `<span class="inline-flex items-center gap-1 rounded-full bg-accent-50 px-2.5 py-0.5 font-semibold text-accent-800"><i class="ri-information-line"></i>${esc(b.payment || 'Thanh toán tại sân')}</span>`}
+          ${remain > 0
+            ? `<span class="font-semibold text-foreground-800">Còn lại: <b class="text-accent-700">${money(remain)}</b></span>`
+            : '<span class="font-semibold text-primary-700">Không cần thu thêm</span>'}
+        </div>
+      </div>
+
+      <form id="ck-verify-form" class="space-y-3">
+        <div>
+          <label for="ck-code-input" class="${LABEL}">Nhập 4 số cuối mã vé, đủ mã đơn hoặc quét QR của khách</label>
+          <div class="flex flex-wrap gap-2">
+            <input id="ck-code-input" name="code" autocomplete="off" class="${INPUT} flex-1 min-w-[180px] font-mono text-base font-bold uppercase tracking-wider placeholder:font-sans placeholder:text-xs placeholder:font-normal placeholder:normal-case placeholder:tracking-normal" placeholder="VD: 9538 hoặc ${esc(b.code ? b.code.slice(0, -4) + '9538' : 'BMT20261204-9538')}">
+            <button type="button" id="ck-btn-qr" class="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md bg-primary-600 px-3.5 py-2.5 text-xs font-bold text-white transition-colors hover:bg-primary-700 shadow-xs">
+              <i class="ri-camera-lens-line text-base"></i><span>Quét QR</span>
+            </button>
+          </div>
+        </div>
+
+        <div id="ck-status" class="rounded-lg border border-background-200 bg-background-50 px-3 py-2.5 text-xs text-foreground-600">
+          <i class="ri-shield-check-line text-primary-600"></i> Đối chiếu <b>4 ký tự cuối</b> hoặc <b>mã QR vé điện tử</b> trước khi xác nhận khách nhận sân.
+        </div>
+
+        <div id="ck-qr-wrap" class="hidden rounded-lg border border-primary-200 bg-background-950 p-3 text-center text-white">
+          <div id="ck-qr-box" class="min-h-[220px] overflow-hidden rounded-md flex items-center justify-center text-xs text-foreground-300">
+            <span><i class="ri-camera-lens-line text-2xl text-primary-400 animate-pulse block mb-1"></i>Đang mở camera quét QR...</span>
+          </div>
+          <div class="mt-2 flex items-center justify-between gap-2 text-[11px] text-foreground-300">
+            <span>Đưa mã QR vé của khách vào khung hình</span>
+            <button type="button" id="ck-qr-stop" class="cursor-pointer rounded bg-white/10 px-2.5 py-1 font-semibold text-white hover:bg-white/20">Đóng camera</button>
+          </div>
+        </div>
+      </form>
+    </div>`,
+    `<button type="button" data-close class="${BTN_OUT}">Hủy</button><button type="button" id="ck-submit-btn" class="${BTN}"><i class="ri-checkbox-circle-line"></i>Kiểm tra &amp; Check-in</button>`,
+    'max-w-lg',
+    stopCamera,
+  );
+
+  const formEl = m.el.querySelector('#ck-verify-form');
+  const inputEl = m.el.querySelector('#ck-code-input');
+  const statusEl = m.el.querySelector('#ck-status');
+  const badgeEl = m.el.querySelector('#ck-code-badge');
+  const submitBtn = m.el.querySelector('#ck-submit-btn');
+  const qrBtn = m.el.querySelector('#ck-btn-qr');
+  const qrWrap = m.el.querySelector('#ck-qr-wrap');
+  const qrBox = m.el.querySelector('#ck-qr-box');
+  const qrStopBtn = m.el.querySelector('#ck-qr-stop');
+  let submitting = false;
+
+  const paintStatus = (strict = false) => {
+    const res = matchBookingCode(b.code, inputEl.value);
+    if (res.matched) {
+      statusEl.className = 'rounded-lg border border-primary-300 bg-primary-50 px-3 py-2.5 text-xs font-semibold text-primary-800';
+      statusEl.innerHTML = `<i class="ri-checkbox-circle-fill text-primary-600"></i> Mã chính xác! Khớp vé <b>${esc(b.code)}</b> (${res.state === 'suffix4' ? 'khớp 4 số cuối' : 'khớp mã đầy đủ'}).`;
+      if (badgeEl) {
+        badgeEl.textContent = b.code;
+        badgeEl.className = 'rounded-md border border-primary-300 bg-primary-50 px-2.5 py-1 font-mono text-xs font-bold text-primary-700';
+      }
+    } else if (!res.candidate) {
+      statusEl.className = strict
+        ? 'rounded-lg border border-accent-300 bg-accent-50 px-3 py-2.5 text-xs font-semibold text-accent-800'
+        : 'rounded-lg border border-background-200 bg-background-50 px-3 py-2.5 text-xs text-foreground-600';
+      statusEl.innerHTML = strict
+        ? '<i class="ri-error-warning-fill text-accent-600"></i> Vui lòng nhập 4 số cuối mã vé hoặc quét QR để xác thực.'
+        : '<i class="ri-shield-check-line text-primary-600"></i> Đối chiếu <b>4 ký tự cuối</b> hoặc <b>mã QR vé điện tử</b> trước khi xác nhận khách nhận sân.';
+      if (badgeEl) {
+        badgeEl.textContent = maskedCode;
+        badgeEl.className = 'rounded-md border border-background-200 bg-background-50 px-2.5 py-1 font-mono text-xs font-bold text-foreground-800';
+      }
+    } else if (!strict && res.typing) {
+      statusEl.className = 'rounded-lg border border-background-200 bg-background-50 px-3 py-2.5 text-xs text-foreground-600';
+      statusEl.innerHTML = '<i class="ri-edit-line text-primary-600"></i> Nhập đủ 4 số cuối hoặc toàn bộ mã vé để kiểm tra...';
+    } else {
+      statusEl.className = 'rounded-lg border border-accent-300 bg-accent-50 px-3 py-2.5 text-xs font-semibold text-accent-800';
+      statusEl.innerHTML = `<i class="ri-close-circle-fill text-accent-600"></i> Mã <b>${esc(res.candidate)}</b> không khớp với đơn của ${esc(b.customerName)}. Vui lòng kiểm tra lại vé!`;
+      if (badgeEl) {
+        badgeEl.textContent = maskedCode;
+        badgeEl.className = 'rounded-md border border-background-200 bg-background-50 px-2.5 py-1 font-mono text-xs font-bold text-foreground-800';
+      }
+    }
+    return res;
+  };
+
+  const closeScannerUi = () => {
+    stopCamera();
+    qrWrap.classList.add('hidden');
+  };
+
+  const submitCheckIn = async () => {
+    if (submitting) return;
+    const res = paintStatus(true);
+    if (!res.matched) {
+      inputEl.focus();
+      inputEl.select();
+      return;
+    }
+    submitting = true;
+    setBusy(submitBtn, true, 'Đang xác nhận...');
+    try {
+      const updated = await checkIn(b, res.candidate);
+      if (updated) {
+        closeScannerUi();
+        m.close();
+      } else {
+        setBusy(submitBtn, false);
+      }
+    } finally {
+      submitting = false;
+    }
+  };
+
+  inputEl.addEventListener('input', () => paintStatus(false));
+  formEl.addEventListener('submit', (e) => {
+    e.preventDefault();
+    submitCheckIn();
+  });
+  submitBtn.addEventListener('click', submitCheckIn);
+  qrStopBtn.addEventListener('click', closeScannerUi);
+
+  qrBtn.addEventListener('click', () => {
+    if (!qrWrap.classList.contains('hidden')) {
+      closeScannerUi();
+      return;
+    }
+    qrWrap.classList.remove('hidden');
+    qrBox.innerHTML = '<span><i class="ri-camera-lens-line text-2xl text-primary-400 animate-pulse block mb-1"></i>Đang mở camera quét QR...</span>';
+    loadScript('https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js')
+      .then(() => {
+        if (!window.Html5Qrcode) throw new Error('Không tải được thư viện camera.');
+        scanner = new window.Html5Qrcode('ck-qr-box');
+        return scanner.start(
+          { facingMode: 'environment' },
+          { fps: 10, qrbox: { width: 200, height: 200 } },
+          (decodedText) => {
+            closeScannerUi();
+            const parsed = parseTicketPayload(decodedText);
+            const scannedCode = parsed.code || decodedText.trim();
+            inputEl.value = scannedCode;
+            const res = paintStatus(true);
+            if (res.matched) {
+              toast(`Mã QR hợp lệ (${b.code}), đang xác nhận nhận sân...`);
+              submitCheckIn();
+            } else {
+              toast(`Mã QR (${scannedCode || '?'}) không khớp với đơn này!`, 'error');
+              inputEl.focus();
+            }
+          },
+          () => {}
+        );
+      })
+      .catch(() => {
+        if (qrBox) {
+          qrBox.innerHTML = '<div class="p-4 text-accent-300 text-xs text-center"><i class="ri-error-warning-line text-2xl mb-1 block"></i><p class="font-bold">Không thể mở camera</p><p class="mt-1 text-foreground-300">Vui lòng cấp quyền camera hoặc nhập 4 số cuối mã vé ở ô bên trên.</p></div>';
+        }
+      });
+  });
+
+  setTimeout(() => inputEl.focus(), 40);
+}
+
 export function bookingStatusPill(b) {
   if ((b.status === 'pending' || b.status === 'confirmed') && b.source === 'online' && b.approvedAt && b.paymentStatus === 'unpaid' && b.holdExpiresAt) {
     return `<span class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold whitespace-nowrap st-hold"><span class="h-1.5 w-1.5 rounded-full st-dot-hold animate-pulse"></span>Đã duyệt · Chờ cọc 15p</span>`;
   }
+  if (b.status === 'cancelled' && b.cancelledBy === 'customer') {
+    return `<span class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold whitespace-nowrap st-cancelled"><span class="h-1.5 w-1.5 rounded-full bg-current"></span>Khách hủy sân</span>`;
+  }
   return statusBadge(b.status);
+}
+
+export function needsManualRefund(b) {
+  return b && b.status === 'cancelled'
+    && ['refund_pending', 'deposit_paid', 'paid', 'deposit_claimed'].includes(b.paymentStatus)
+    && ((Number(b.depositAmount) || 0) > 0 || b.paymentStatus === 'paid' || b.paymentStatus === 'refund_pending');
+}
+
+function refundStatusBadgeOwner(b) {
+  const amt = Number(b.refundInfo?.amount) || (b.paymentStatus === 'paid' ? Number(b.totalPrice) : Number(b.depositAmount)) || 0;
+  if (b.paymentStatus === 'refund_pending' || needsManualRefund(b)) {
+    return `<span class="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-800"><i class="ri-time-line"></i>Chờ hoàn tiền cọc${amt ? ` ${money(amt)}` : ''}</span>`;
+  }
+  if (b.paymentStatus === 'refunded') {
+    return `<span class="inline-flex items-center gap-1 rounded-full border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-800"><i class="ri-checkbox-circle-fill"></i>Đã hoàn cọc${amt ? ` ${money(amt)}` : ''}</span>`;
+  }
+  return '';
 }
 
 export function cancelActorText(b) {
@@ -247,7 +481,7 @@ export function cancelActorText(b) {
   if (b.cancelledBy === 'system') return 'Hệ thống hủy (quá hạn cọc 15p)';
   if (b.cancelledBy === 'owner' || (!b.cancelledBy && b.rejectReason)) return b.approvedAt ? 'Chủ sân đã hủy' : 'Chủ sân từ chối';
   if (b.cancelledBy && b.cancelledBy.startsWith('staff:')) return `Nhân viên hủy (${b.cancelledBy.slice(6)})`;
-  if (b.cancelledBy === 'customer' || (!b.cancelledBy && b.cancelReason)) return 'Khách tự hủy';
+  if (b.cancelledBy === 'customer' || (!b.cancelledBy && b.cancelReason)) return 'Khách hủy sân';
   return 'Đã hủy';
 }
 
@@ -424,11 +658,11 @@ export function openBookingDetail(b) {
   }
   // Nút xem hóa đơn trực tiếp cho thu ngân / quản lý
   btns.push(`<button type="button" data-act="invoice" class="${BTN_OUT}"><i class="ri-bill-line"></i>Hóa đơn</button>`);
-  if ((b.depositAmount > 0 || ['deposit_paid', 'paid', 'refunded'].includes(b.paymentStatus)) && (b.status === 'cancelled' || b.paymentStatus === 'refunded')) {
+  if ((b.depositAmount > 0 || ['deposit_paid', 'paid', 'deposit_claimed', 'refund_pending', 'refunded'].includes(b.paymentStatus)) && (b.status === 'cancelled' || b.paymentStatus === 'refunded')) {
     if (b.paymentStatus === 'refunded') {
-      btns.push(`<span class="inline-flex items-center gap-1 rounded bg-secondary-50 px-2.5 py-1 text-xs font-semibold text-secondary-800"><i class="ri-checkbox-circle-line"></i>Đã hoàn cọc</span>`);
+      btns.push(`<span class="inline-flex items-center gap-1 rounded border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-xs font-bold text-emerald-800"><i class="ri-checkbox-circle-fill"></i>Đã hoàn cọc</span>`);
     } else {
-      btns.push(`<button type="button" data-act="refund" class="${BTN_OUT} border-accent-300 text-accent-700 hover:bg-accent-50"><i class="ri-refund-2-line"></i>Hoàn cọc</button>`);
+      btns.push(`<button type="button" data-act="refund" class="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-amber-400 bg-amber-50 px-3.5 py-2 text-xs font-bold text-amber-900 hover:bg-amber-100"><i class="ri-hand-coin-line"></i>Hoàn cọc tay</button>`);
     }
   }
 
@@ -451,7 +685,8 @@ export function openBookingDetail(b) {
        ${b.promoCode ? row('Mã ưu đãi', `${esc(b.promoCode)} (-${money(b.discount)})`) : ''}
        ${row('Tổng tiền', `<b class="text-primary-700">${money(b.totalPrice)}</b>`)}
        ${b.depositAmount ? row('Tiền cọc', money(b.depositAmount)) : ''}
-       ${row('Thanh toán', esc(b.payment))}
+       ${row('Thanh toán', refundStatusBadgeOwner(b) || esc(b.payment))}
+       ${b.refundInfo && (b.refundInfo.bankName || b.refundInfo.bank || b.refundInfo.bankAccount || b.refundInfo.account) ? row('TK nhận hoàn cọc', `<span class="font-medium">${esc([b.refundInfo.bankName || b.refundInfo.bank, b.refundInfo.bankAccount || b.refundInfo.account, (b.refundInfo.bankHolder || b.refundInfo.name) ? `(${b.refundInfo.bankHolder || b.refundInfo.name})` : ''].filter(Boolean).join(' · '))}</span>`) : ''}
        ${b.note ? row('Ghi chú', `<span class="whitespace-pre-line">${esc(b.note)}</span>`) : ''}
        ${b.rejectReason ? row('Lý do từ chối / hủy', `<span class="text-rose-700">${esc(b.rejectReason)}</span>`) : ''}
        ${b.cancelReason ? row('Lý do hủy đơn', `<span class="text-rose-700">${esc(b.cancelReason)}</span>`) : ''}
@@ -476,7 +711,7 @@ export function openBookingDetail(b) {
     if (act === 'approve') approveBooking(b);
     if (act === 'reject') rejectBooking(b);
     if (act === 'cancel') rejectBooking(b, true);
-    if (act === 'checkin') checkIn(b);
+    if (act === 'checkin') openCheckInModal(b);
     if (act === 'edit') openEditBookingModal(b);
     if (act === 'reschedule') openRescheduleModal(b);
     if (act === 'refund') openRefundModal(b);
@@ -505,6 +740,7 @@ export function openEditBookingModal(b) {
           <option value="unpaid" ${b.paymentStatus === 'unpaid' ? 'selected' : ''}>Chưa thanh toán / Chờ cọc</option>
           <option value="deposit_paid" ${b.paymentStatus === 'deposit_paid' ? 'selected' : ''}>Đã nhận cọc</option>
           <option value="paid" ${b.paymentStatus === 'paid' ? 'selected' : ''}>Đã thu đủ</option>
+          <option value="refund_pending" ${b.paymentStatus === 'refund_pending' ? 'selected' : ''}>Chờ hoàn tiền cọc</option>
           <option value="refunded" ${b.paymentStatus === 'refunded' ? 'selected' : ''}>Đã hoàn cọc</option>
         </select>
       </div>
@@ -657,22 +893,25 @@ export function openRescheduleModal(b) {
 export function openRefundModal(b) {
   const rf = b.refundInfo || {};
   const dep = paidRefundBase(b);
+  const bankSummary = (rf.bankAccount || rf.bankName)
+    ? `${esc(rf.bankName || '—')} · STK <b>${esc(rf.bankAccount || '—')}</b>${rf.bankHolder ? ` (${esc(rf.bankHolder)})` : ''}`
+    : '';
   const m = modal(
-    `Hoàn cọc đơn ${esc(b.code)}`,
+    `Hoàn cọc tay đơn ${esc(b.code)}`,
     `<form id="refund-form" class="space-y-3">
-      <div class="rounded-md border border-accent-200 bg-accent-50 p-3 text-xs leading-relaxed text-accent-950">
+      <div class="rounded-md border border-amber-300 bg-amber-50 p-3 text-xs leading-relaxed text-amber-950">
         <p class="font-bold">Khách hàng: ${esc(b.customerName)} (${esc(b.customerPhone || '—')})</p>
         <p class="mt-0.5">Sân: ${esc(b.courtName)} · Ngày: ${longDate(b.date)}</p>
-        <p class="mt-0.5">Số tiền cần hoàn: <b class="text-accent-800">${money(dep)}</b></p>
-        ${(rf.bankAccount || rf.bankName) ? `<p class="mt-1 rounded bg-white/80 px-2 py-1 text-emerald-900"><b>TK khách cung cấp:</b> ${esc(rf.bankName || '—')} · STK <b>${esc(rf.bankAccount || '—')}</b>${rf.bankHolder ? ` (${esc(rf.bankHolder)})` : ''}</p>` : ''}
+        <p class="mt-0.5">Số tiền cần hoàn: <b class="text-amber-800">${money(dep)}</b></p>
+        ${bankSummary ? `<p class="mt-1.5 rounded border border-amber-200 bg-white px-2.5 py-1.5 text-emerald-900"><b><i class="ri-bank-card-line mr-1"></i>TK khách nhận hoàn:</b> ${bankSummary}</p>` : ''}
       </div>
       <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
         <div>
-          <label class="${LABEL}">Số tiền hoàn lại cho khách (đ)</label>
+          <label class="${LABEL}">Số tiền đã hoàn cho khách (đ)</label>
           <input type="number" name="amount" data-rf-amount min="1000" step="5000" value="${dep}" class="${INPUT}">
         </div>
         <div>
-          <label class="${LABEL}">Phương thức hoàn tiền</label>
+          <label class="${LABEL}">Hình thức hoàn tiền thủ công</label>
           <select name="method" data-rf-method class="${INPUT}">
             <option value="transfer">Chuyển khoản ngân hàng</option>
             <option value="vietqr">VietQR / Ví điện tử</option>
@@ -704,7 +943,7 @@ export function openRefundModal(b) {
         <p data-qr-meta class="mt-1.5 text-[11px] text-emerald-800"></p>
       </div>
     </form>`,
-    `<button type="button" data-close class="${BTN_OUT}">Hủy</button><button type="button" data-ok class="${BTN} !bg-accent-600 hover:!bg-accent-700"><i class="ri-check-line"></i>Xác nhận đã hoàn</button>`,
+    `<button type="button" data-close class="${BTN_OUT}">Hủy</button><button type="button" data-ok class="${BTN} !bg-emerald-600 hover:!bg-emerald-700"><i class="ri-checkbox-circle-line"></i>Xác nhận đã hoàn cọc</button>`,
     'max-w-lg',
   );
   bindVietQrPreview(m.el, b.code, () => m.el.querySelector('[data-rf-amount]')?.value || dep);
@@ -730,8 +969,9 @@ export function openRefundModal(b) {
       if (idx >= 0 && updated) S.bookings[idx] = updated;
       else b.paymentStatus = 'refunded';
       refreshBadges();
+      if (typeof window.__resetDeposits === 'function') window.__resetDeposits();
       m.close();
-      toast(`Đã ghi nhận hoàn ${money(amount)} cho đơn ${b.code}.`);
+      toast(`Đã chuyển đơn ${b.code} sang trạng thái Đã hoàn cọc (${money(amount)}).`);
       rerender();
     } catch (err) {
       setBusy(e.currentTarget, false);
@@ -997,7 +1237,7 @@ function bindBookingActions(root = main()) {
   });
   on(target, 'click', '[data-checkin]', (e, el) => {
     const b = find(el.dataset.checkin);
-    if (b) checkIn(b);
+    if (b) openCheckInModal(b);
   });
   on(target, 'click', '[data-edit]', (e, el) => {
     const b = find(el.dataset.edit);
@@ -1252,7 +1492,7 @@ export function renderBookings() {
     <div class="flex flex-col gap-3 md:flex-row md:items-end">
       <div class="flex-1"><label class="${LABEL}"><i class="ri-qr-scan-2-line text-primary-600"></i> Check-in nhanh bằng mã vé</label>
         <form id="quick-checkin" class="flex flex-wrap gap-2">
-          <input name="code" class="${INPUT} flex-1 min-w-[200px] font-mono uppercase placeholder:font-sans placeholder:normal-case" placeholder="Nhập mã vé hoặc dán nội dung QR (VD: BMT20261109-1234)">
+          <input name="code" class="${INPUT} flex-1 min-w-[200px] font-mono uppercase placeholder:font-sans placeholder:normal-case" placeholder="Nhập mã vé, 4 số cuối hoặc dán QR (VD: 9538 hoặc BMT20261109-1234)">
           <button class="${BTN}">Nhận sân</button>
           <button type="button" id="btn-scan-qr" class="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md bg-primary-600 px-3.5 py-2 text-xs font-bold text-white transition-colors hover:bg-primary-700 shadow-sm"><i class="ri-camera-lens-line text-base"></i> Quét QR Camera</button>
         </form>
@@ -1275,16 +1515,10 @@ export function renderBookings() {
         <td class="px-4 py-3"><button type="button" data-detail="${b.id}" class="font-mono text-xs font-bold text-primary-700 hover:underline">${esc(b.code)}</button><div class="mt-1">${sourceBadge(b)}</div></td>
         <td class="px-4 py-3"><p class="font-semibold text-foreground-950">${esc(b.customerName)}</p><p class="text-xs text-foreground-500">${esc(b.customerPhone || '—')}</p></td>
         <td class="px-4 py-3"><p class="font-medium text-foreground-900">${esc(b.courtName)}</p><p class="text-xs text-foreground-500">${dateText(b.date)} · ${slotText(b)}</p>${conflicts.has(b.id) ? '<p class="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-accent-700"><i class="ri-error-warning-line"></i>Trùng lịch</p>' : ''}</td>
-        <td class="px-4 py-3 text-right"><p class="font-semibold text-foreground-950">${money(b.totalPrice)}</p><p class="text-[11px] text-foreground-500">${esc(b.payment)}</p></td>
+        <td class="px-4 py-3 text-right"><p class="font-semibold text-foreground-950">${money(b.totalPrice)}</p>${refundStatusBadgeOwner(b) ? `<div class="mt-1 flex justify-end">${refundStatusBadgeOwner(b)}</div>` : `<p class="text-[11px] text-foreground-500">${esc(b.payment)}</p>`}</td>
         <td class="px-4 py-3">${bookingStatusPill(b)}${
           b.status === 'cancelled'
-            ? `<p class="mt-1 text-[11px] font-medium text-rose-700">${esc(cancelActorText(b))}</p>${
-              ['deposit_paid', 'paid'].includes(b.paymentStatus)
-                ? `<p class="mt-1 inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800"><i class="ri-time-line"></i>Chờ hoàn cọc (${money(paidRefundBase(b))})</p>`
-                : b.paymentStatus === 'refunded'
-                  ? '<p class="mt-1 inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700"><i class="ri-checkbox-circle-line"></i>Đã hoàn cọc</p>'
-                  : ''
-            }`
+            ? `<p class="mt-1 text-[11px] font-medium ${b.paymentStatus === 'refund_pending' || needsManualRefund(b) ? 'text-amber-700 font-semibold' : b.paymentStatus === 'refunded' ? 'text-emerald-700 font-semibold' : 'text-rose-700'}">${b.paymentStatus === 'refund_pending' || needsManualRefund(b) ? 'Chờ hoàn tiền cọc' : b.paymentStatus === 'refunded' ? 'Đã hoàn cọc' : esc(cancelActorText(b))}</p>`
             : b.checkedInAt
               ? '<p class="mt-1 text-[11px] font-semibold text-primary-700"><i class="ri-checkbox-circle-line"></i> Đã nhận sân</p>'
               : b.status === 'confirmed' && b.date <= TODAY
@@ -1298,8 +1532,8 @@ export function renderBookings() {
               : `<button type="button" data-detail="${b.id}" class="${BTN_SM}">Chi tiết</button><button type="button" data-edit="${b.id}" class="${BTN_SM}">Sửa</button><button type="button" data-cancel="${b.id}" class="${BTN_SM}">Hủy</button>`
             : b.status === 'confirmed'
               ? `<button type="button" data-detail="${b.id}" class="${BTN_SM}">Chi tiết</button><button type="button" data-edit="${b.id}" class="${BTN_SM}">Sửa</button>${!b.checkedInAt ? `<button type="button" data-checkin="${b.id}" class="${BTN_SM_PRI}">Check-in</button>` : ''}<button type="button" data-cancel="${b.id}" class="${BTN_SM}">Hủy</button>`
-              : b.status === 'cancelled' && ['deposit_paid', 'paid'].includes(b.paymentStatus)
-                ? `<button type="button" data-detail="${b.id}" class="${BTN_SM}">Chi tiết</button><button type="button" data-refund="${b.id}" class="${BTN_SM_PRI}">Hoàn cọc</button>`
+              : b.status === 'cancelled' && needsManualRefund(b)
+                ? `<button type="button" data-refund="${b.id}" class="inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-md border border-amber-400 bg-amber-50 px-2.5 py-1.5 text-xs font-bold text-amber-900 transition-colors hover:bg-amber-100"><i class="ri-hand-coin-line"></i>Hoàn cọc tay</button><button type="button" data-detail="${b.id}" class="${BTN_SM}">Chi tiết</button>`
                 : `<button type="button" data-detail="${b.id}" class="${BTN_SM}">Chi tiết</button>`
         }</div></td></tr>`).join('')}</tbody></table></div>`
       : `<div class="p-4">${emptyState('ri-calendar-close-line', 'Không có đơn phù hợp', 'Thử đổi bộ lọc hoặc xem tất cả đơn.')}</div>`}
@@ -1344,6 +1578,13 @@ function loadScript(src) {
 }
 
 function openCameraScanner(onScanned) {
+  let scanner = null;
+  const stop = () => {
+    if (scanner) {
+      try { scanner.stop().catch(() => {}); } catch {}
+      scanner = null;
+    }
+  };
   const m = modal(
     '<span class="flex items-center gap-2"><i class="ri-qr-scan-2-line text-primary-600"></i> Quét camera vé QR Check-in</span>',
     `
@@ -1359,16 +1600,9 @@ function openCameraScanner(onScanned) {
       </div>
     `,
     '<button type="button" data-close class="rounded-md border border-background-300 px-4 py-2 text-xs font-semibold text-foreground-800 hover:bg-background-100">Đóng</button>',
-    'max-w-md'
+    'max-w-md',
+    stop,
   );
-
-  let scanner = null;
-  const stop = () => {
-    if (scanner) {
-      try { scanner.stop().catch(() => {}); } catch {}
-      scanner = null;
-    }
-  };
   m.el.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', stop));
 
   loadScript('https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js')
@@ -1693,47 +1927,220 @@ export function openCourtForm(court = null) {
   });
 }
 
+const courtViewState = { mode: 'list', status: 'all', sport: 'all', q: '' };
+
 export function renderCourts() {
   actions().innerHTML = `<button type="button" id="court-add" class="${BTN}"><i class="ri-add-line"></i>Thêm sân</button>`;
   actions().querySelector('#court-add').onclick = () => openCourtForm();
   const count = (id) => S.bookings.filter((b) => b.courtId === id && isActive(b)).length;
+
+  const totalAll = S.courts.length;
+  const totalActive = S.courts.filter((c) => c.status === 'active').length;
+  const totalPaused = totalAll - totalActive;
+
   main().innerHTML = `
-  ${S.courts.length ? `<div class="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">${S.courts.map((c) => `
-    <article class="${CARD} overflow-hidden">
-      <div class="relative h-40 bg-background-200"><img src="${esc(c.image)}" alt="${esc(c.name)}" class="h-full w-full object-cover" loading="lazy"><span class="absolute left-3 top-3">${statusBadge(c.status)}</span></div>
-      <div class="p-4">
-        <h3 class="font-heading text-base font-bold text-foreground-950">${esc(c.name)}</h3>
-        <p class="mt-1 flex items-start gap-1 text-xs text-foreground-500"><i class="ri-map-pin-line mt-0.5"></i>${esc(c.address || c.area)}</p>
-        <div class="mt-3 grid grid-cols-2 gap-2 text-xs">
-          <div class="rounded-md bg-background-100 px-2.5 py-2"><p class="text-foreground-500">Giá / giờ</p><p class="font-bold text-foreground-950">${money(c.pricePerHour)}${c.peakPrice > c.pricePerHour ? ` – ${money(c.peakPrice)}` : ''}</p></div>
-          <div class="rounded-md bg-background-100 px-2.5 py-2"><p class="text-foreground-500">Giờ mở cửa</p><p class="font-bold text-foreground-950">${c.openTime} - ${c.closeTime}</p></div>
-          <div class="rounded-md bg-background-100 px-2.5 py-2"><p class="text-foreground-500">Đánh giá</p><p class="font-bold text-foreground-950"><i class="ri-star-fill text-accent-500"></i> ${c.rating.toFixed(1)} (${c.reviewCount})</p></div>
-          <div class="rounded-md bg-background-100 px-2.5 py-2"><p class="text-foreground-500">Tổng đơn</p><p class="font-bold text-foreground-950">${count(c.id)}</p></div>
+  ${totalAll ? `
+    <div id="ow-courts-toolbar" class="mb-4 flex flex-col gap-3 rounded-lg border border-background-200 bg-white p-3.5 lg:flex-row lg:items-center lg:justify-between">
+      <div class="flex flex-wrap items-center gap-1.5">
+        <button type="button" data-c-status="all" class="${chip(courtViewState.status === 'all')}">Tất cả (${totalAll})</button>
+        <button type="button" data-c-status="active" class="${chip(courtViewState.status === 'active')}">Đang hoạt động (${totalActive})</button>
+        <button type="button" data-c-status="paused_group" class="${chip(courtViewState.status === 'paused_group')}">Bảo trì / Dừng (${totalPaused})</button>
+      </div>
+      <div class="flex flex-wrap items-center gap-2">
+        <select id="ow-court-sport" aria-label="Lọc theo môn" class="rounded-md border border-background-300 bg-white px-2.5 py-2 text-xs font-semibold text-foreground-800 outline-none focus:border-primary-500">
+          <option value="all" ${courtViewState.sport === 'all' ? 'selected' : ''}>Tất cả môn</option>
+          <option value="football" ${courtViewState.sport === 'football' ? 'selected' : ''}>Bóng đá</option>
+          <option value="badminton" ${courtViewState.sport === 'badminton' ? 'selected' : ''}>Cầu lông</option>
+        </select>
+        <div class="relative min-w-[200px] flex-1 sm:w-60 sm:flex-none">
+          <i class="ri-search-line pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm text-foreground-400"></i>
+          <input type="search" id="ow-court-search" value="${esc(courtViewState.q)}" placeholder="Tìm tên sân, khu vực..." class="${INPUT} !py-2 !pl-9 !text-xs">
         </div>
-        ${isWeeklyCustomized(c) ? `<p class="mt-2 text-[11px] text-foreground-500">${esc(weekdaySummary(c.weeklyHours))}</p>` : ''}
-        ${(c.priceBands && c.priceBands.length > 1) ? `
-          <div class="mt-2.5 rounded-md border border-background-200 bg-background-50 p-2 text-xs">
-            <p class="mb-1 flex items-center gap-1 text-[11px] font-semibold text-foreground-700"><i class="ri-price-tag-3-line text-primary-600"></i> Bảng giá theo khung giờ:</p>
-            <div class="space-y-0.5">
-              ${c.priceBands.map((b) => `<div class="flex items-center justify-between text-[11px]"><span class="text-foreground-600">${esc(b.shortLabel || b.label)} (${b.start} - ${b.end})${b.peak ? ' <span class="rounded bg-accent-100 px-1 text-accent-800 font-semibold">Giờ vàng</span>' : ''}</span><b class="text-foreground-900">${money(b.price)}</b></div>`).join('')}
-            </div>
-          </div>` : ''}
-        <div class="mt-4 flex flex-wrap gap-1.5">
-          <button type="button" data-edit="${c.id}" class="${BTN_SM_PRI}"><i class="ri-edit-line"></i>Sửa</button>
-          <select data-status="${c.id}" class="rounded-md border border-background-300 bg-white px-2 py-1.5 text-xs font-semibold text-foreground-900">${[['active', 'Đang hoạt động'], ['maintenance', 'Bảo trì'], ['paused', 'Tạm dừng']].map(([v, l]) => `<option value="${v}" ${c.status === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
-          <a href="${esc((window.APP.base || '') + '/san/' + c.slug)}" target="_blank" class="${BTN_SM}"><i class="ri-external-link-line"></i>Xem</a>
-          <button type="button" data-trash="${c.id}" class="${BTN_SM_DANGER}"><i class="ri-delete-bin-line"></i>Xóa</button>
+        <div class="inline-flex rounded-md border border-background-200 bg-background-100 p-0.5" role="group" aria-label="Kiểu hiển thị">
+          <button type="button" data-c-mode="list" class="inline-flex cursor-pointer items-center gap-1 rounded px-2.5 py-1.5 text-xs font-semibold transition-colors ${courtViewState.mode === 'list' ? 'bg-white text-primary-700 shadow-sm' : 'text-foreground-600 hover:text-foreground-950'}"><i class="ri-list-check-2"></i>Danh sách</button>
+          <button type="button" data-c-mode="grid" class="inline-flex cursor-pointer items-center gap-1 rounded px-2.5 py-1.5 text-xs font-semibold transition-colors ${courtViewState.mode === 'grid' ? 'bg-white text-primary-700 shadow-sm' : 'text-foreground-600 hover:text-foreground-950'}"><i class="ri-layout-grid-line"></i>Dạng thẻ</button>
         </div>
       </div>
-    </article>`).join('')}</div>` : emptyState('ri-football-line', 'Bạn chưa có sân nào', 'Thêm sân đầu tiên để khách có thể tìm và đặt sân online.', `<button type="button" data-add class="${BTN}">Thêm sân</button>`)}
+    </div>
+  ` : ''}
+  <div id="ow-courts-body"></div>
   <section class="${CARD} mt-6">${sectionTitle(`<i class="ri-delete-bin-6-line text-foreground-500"></i> Thùng rác (${S.trash.length})`)}
     ${S.trash.length ? `<div class="divide-y divide-background-200">${S.trash.map((c) => `<div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3"><div><p class="text-sm font-semibold">${esc(c.name)}</p><p class="text-xs text-foreground-500">Đã xóa lúc ${formatDateTime(c.deletedAt)}</p></div><div class="flex gap-1.5"><button type="button" data-restore="${c.id}" class="${BTN_SM}"><i class="ri-arrow-go-back-line"></i>Khôi phục</button><button type="button" data-purge="${c.id}" class="${BTN_SM_DANGER}">Xóa vĩnh viễn</button></div></div>`).join('')}</div>` : '<p class="px-4 py-5 text-sm text-foreground-500">Thùng rác trống. Sân bị xóa sẽ nằm ở đây để bạn khôi phục khi cần.</p>'}
   </section>`;
 
   const root = main();
+  const bodyEl = root.querySelector('#ow-courts-body');
+
+  const renderCourtItems = () => {
+    if (!totalAll) {
+      bodyEl.innerHTML = emptyState('ri-football-line', 'Bạn chưa có sân nào', 'Thêm sân đầu tiên để khách có thể tìm và đặt sân online.', `<button type="button" data-add class="${BTN}">Thêm sân</button>`);
+      return;
+    }
+
+    const q = courtViewState.q.trim().toLowerCase();
+    const list = S.courts.filter((c) => {
+      if (courtViewState.status === 'active' && c.status !== 'active') return false;
+      if (courtViewState.status === 'paused_group' && c.status === 'active') return false;
+      if (courtViewState.sport !== 'all' && c.sport !== courtViewState.sport) return false;
+      if (q) {
+        const hay = `${c.name || ''} ${c.address || ''} ${c.area || ''} ${c.sportLabel || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    if (!list.length) {
+      bodyEl.innerHTML = `<div class="${CARD} p-8 text-center">${emptyState('ri-search-line', 'Không tìm thấy sân phù hợp', 'Thử xóa từ khóa tìm kiếm hoặc chọn lại bộ lọc.', `<button type="button" data-c-reset class="${BTN_SM}">Đặt lại bộ lọc</button>`)}</div>`;
+      return;
+    }
+
+    if (courtViewState.mode === 'list') {
+      bodyEl.innerHTML = `
+      <section class="${CARD} overflow-hidden">
+        ${sectionTitle(`Danh sách sân (${list.length}/${totalAll})`, '<span class="text-xs text-foreground-500">Hiển thị gọn giúp tra cứu nhanh nhiều sân</span>')}
+        <div class="overflow-x-auto">
+          <table class="w-full text-sm" style="min-width:860px">
+            <thead class="bg-background-100 text-left text-[11px] font-bold uppercase tracking-wider text-foreground-500">
+              <tr>
+                <th class="px-4 py-3">Sân thể thao &amp; Địa chỉ</th>
+                <th class="px-3 py-3">Môn</th>
+                <th class="px-3 py-3">Giá / giờ</th>
+                <th class="px-3 py-3">Giờ mở cửa</th>
+                <th class="px-3 py-3 text-right">Đánh giá · Đơn</th>
+                <th class="px-3 py-3">Trạng thái</th>
+                <th class="px-4 py-3 text-right">Thao tác</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-background-200">
+              ${list.map((c) => {
+                const sportLabel = c.sport === 'football' ? 'Bóng đá' : c.sport === 'badminton' ? 'Cầu lông' : (c.sportLabel || c.sport || '');
+                const priceSummary = `${money(c.pricePerHour)}${c.peakPrice > c.pricePerHour ? ` – ${money(c.peakPrice)}` : ''}`;
+                return `
+                <tr class="transition-colors hover:bg-background-50/70">
+                  <td class="px-4 py-3">
+                    <div class="flex items-center gap-3 min-w-0 max-w-[300px]">
+                      <img src="${esc(c.image)}" alt="${esc(c.name)}" class="h-11 w-14 shrink-0 rounded-md border border-background-200 object-cover bg-background-100" loading="lazy">
+                      <div class="min-w-0">
+                        <button type="button" data-edit="${c.id}" class="truncate text-left font-heading text-sm font-bold text-foreground-950 hover:text-primary-600 cursor-pointer block max-w-full" title="${esc(c.name)}">${esc(c.name)}</button>
+                        <p class="mt-0.5 truncate text-xs text-foreground-500" title="${esc(c.address || c.area)}"><i class="ri-map-pin-line mr-0.5 text-foreground-400"></i>${esc(c.address || c.area)}</p>
+                      </div>
+                    </div>
+                  </td>
+                  <td class="px-3 py-3 whitespace-nowrap">
+                    <span class="inline-flex items-center gap-1 rounded-full border border-background-200 bg-background-50 px-2.5 py-0.5 text-xs font-semibold text-foreground-700">${esc(sportLabel)}</span>
+                  </td>
+                  <td class="px-3 py-3 whitespace-nowrap">
+                    <p class="font-bold text-foreground-950">${priceSummary}</p>
+                    ${c.peakPrice > c.pricePerHour ? '<p class="text-[10px] font-medium text-accent-700">Có khung giờ vàng</p>' : ''}
+                  </td>
+                  <td class="px-3 py-3 whitespace-nowrap text-xs font-medium text-foreground-700">
+                    <span>${c.openTime} – ${c.closeTime}</span>
+                    ${isWeeklyCustomized(c) ? '<span class="block text-[10px] text-primary-600">Lịch theo thứ riêng</span>' : ''}
+                  </td>
+                  <td class="px-3 py-3 whitespace-nowrap text-right text-xs">
+                    <p class="font-bold text-foreground-950"><i class="ri-star-fill text-accent-500"></i> ${c.rating.toFixed(1)} <span class="font-normal text-foreground-500">(${c.reviewCount})</span></p>
+                    <p class="mt-0.5 text-foreground-500">${count(c.id)} đơn</p>
+                  </td>
+                  <td class="px-3 py-3 whitespace-nowrap">
+                    <select data-status="${c.id}" aria-label="Trạng thái ${esc(c.name)}" class="rounded-md border border-background-300 bg-white px-2 py-1 text-xs font-semibold text-foreground-900">
+                      ${[['active', 'Đang hoạt động'], ['maintenance', 'Bảo trì'], ['paused', 'Tạm dừng']].map(([v, l]) => `<option value="${v}" ${c.status === v ? 'selected' : ''}>${l}</option>`).join('')}
+                    </select>
+                  </td>
+                  <td class="px-4 py-3 whitespace-nowrap text-right">
+                    <div class="inline-flex items-center gap-1">
+                      <button type="button" data-edit="${c.id}" class="${BTN_SM_PRI}" title="Sửa thông tin sân & bảng giá"><i class="ri-edit-line"></i>Sửa</button>
+                      <a href="${esc((window.APP.base || '') + '/san/' + c.slug)}" target="_blank" class="${BTN_SM}" title="Mở trang công khai"><i class="ri-external-link-line"></i></a>
+                      <button type="button" data-trash="${c.id}" class="${BTN_SM_DANGER}" title="Chuyển vào thùng rác"><i class="ri-delete-bin-line"></i></button>
+                    </div>
+                  </td>
+                </tr>`;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>
+      </section>`;
+      return;
+    }
+
+    bodyEl.innerHTML = `<div class="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">${list.map((c) => `
+      <article class="${CARD} overflow-hidden">
+        <div class="relative h-36 bg-background-200"><img src="${esc(c.image)}" alt="${esc(c.name)}" class="h-full w-full object-cover" loading="lazy"><span class="absolute left-3 top-3">${statusBadge(c.status)}</span></div>
+        <div class="p-4">
+          <h3 class="font-heading text-base font-bold text-foreground-950">${esc(c.name)}</h3>
+          <p class="mt-1 flex items-start gap-1 text-xs text-foreground-500"><i class="ri-map-pin-line mt-0.5"></i>${esc(c.address || c.area)}</p>
+          <div class="mt-3 grid grid-cols-2 gap-2 text-xs">
+            <div class="rounded-md bg-background-100 px-2.5 py-2"><p class="text-foreground-500">Giá / giờ</p><p class="font-bold text-foreground-950">${money(c.pricePerHour)}${c.peakPrice > c.pricePerHour ? ` – ${money(c.peakPrice)}` : ''}</p></div>
+            <div class="rounded-md bg-background-100 px-2.5 py-2"><p class="text-foreground-500">Giờ mở cửa</p><p class="font-bold text-foreground-950">${c.openTime} - ${c.closeTime}</p></div>
+            <div class="rounded-md bg-background-100 px-2.5 py-2"><p class="text-foreground-500">Đánh giá</p><p class="font-bold text-foreground-950"><i class="ri-star-fill text-accent-500"></i> ${c.rating.toFixed(1)} (${c.reviewCount})</p></div>
+            <div class="rounded-md bg-background-100 px-2.5 py-2"><p class="text-foreground-500">Tổng đơn</p><p class="font-bold text-foreground-950">${count(c.id)}</p></div>
+          </div>
+          ${isWeeklyCustomized(c) ? `<p class="mt-2 text-[11px] text-foreground-500">${esc(weekdaySummary(c.weeklyHours))}</p>` : ''}
+          ${(c.priceBands && c.priceBands.length > 1) ? `
+            <div class="mt-2.5 rounded-md border border-background-200 bg-background-50 p-2 text-xs">
+              <p class="mb-1 flex items-center gap-1 text-[11px] font-semibold text-foreground-700"><i class="ri-price-tag-3-line text-primary-600"></i> Bảng giá theo khung giờ:</p>
+              <div class="space-y-0.5">
+                ${c.priceBands.map((b) => `<div class="flex items-center justify-between text-[11px]"><span class="text-foreground-600">${esc(b.shortLabel || b.label)} (${b.start} - ${b.end})${b.peak ? ' <span class="rounded bg-accent-100 px-1 text-accent-800 font-semibold">Giờ vàng</span>' : ''}</span><b class="text-foreground-900">${money(b.price)}</b></div>`).join('')}
+              </div>
+            </div>` : ''}
+          <div class="mt-4 flex flex-wrap gap-1.5">
+            <button type="button" data-edit="${c.id}" class="${BTN_SM_PRI}"><i class="ri-edit-line"></i>Sửa</button>
+            <select data-status="${c.id}" class="rounded-md border border-background-300 bg-white px-2 py-1.5 text-xs font-semibold text-foreground-900">${[['active', 'Đang hoạt động'], ['maintenance', 'Bảo trì'], ['paused', 'Tạm dừng']].map(([v, l]) => `<option value="${v}" ${c.status === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
+            <a href="${esc((window.APP.base || '') + '/san/' + c.slug)}" target="_blank" class="${BTN_SM}"><i class="ri-external-link-line"></i>Xem</a>
+            <button type="button" data-trash="${c.id}" class="${BTN_SM_DANGER}"><i class="ri-delete-bin-line"></i>Xóa</button>
+          </div>
+        </div>
+      </article>`).join('')}</div>`;
+  };
+
+  renderCourtItems();
+
+  const updateToolbarActive = () => {
+    root.querySelectorAll('[data-c-status]').forEach((btn) => {
+      btn.className = chip(courtViewState.status === btn.dataset.cStatus);
+    });
+    root.querySelectorAll('[data-c-mode]').forEach((btn) => {
+      const active = courtViewState.mode === btn.dataset.cMode;
+      btn.className = `inline-flex cursor-pointer items-center gap-1 rounded px-2.5 py-1.5 text-xs font-semibold transition-colors ${active ? 'bg-white text-primary-700 shadow-sm' : 'text-foreground-600 hover:text-foreground-950'}`;
+    });
+  };
+
+  const searchEl = root.querySelector('#ow-court-search');
+  if (searchEl) {
+    searchEl.oninput = (e) => {
+      courtViewState.q = e.target.value;
+      renderCourtItems();
+    };
+  }
+  const sportEl = root.querySelector('#ow-court-sport');
+  if (sportEl) {
+    sportEl.onchange = (e) => {
+      courtViewState.sport = e.target.value;
+      renderCourtItems();
+    };
+  }
+
   const act = async (action, id, msg) => {
     try { await api('owner', action, { id }); await loadData(); toast(msg); rerender(); } catch (e) { toast(e.message, 'error'); }
   };
+  on(root, 'click', '[data-c-status]', (e, el) => {
+    courtViewState.status = el.dataset.cStatus;
+    updateToolbarActive();
+    renderCourtItems();
+  });
+  on(root, 'click', '[data-c-mode]', (e, el) => {
+    courtViewState.mode = el.dataset.cMode;
+    updateToolbarActive();
+    renderCourtItems();
+  });
+  on(root, 'click', '[data-c-reset]', () => {
+    courtViewState.status = 'all';
+    courtViewState.sport = 'all';
+    courtViewState.q = '';
+    if (searchEl) searchEl.value = '';
+    if (sportEl) sportEl.value = 'all';
+    updateToolbarActive();
+    renderCourtItems();
+  });
   on(root, 'click', '[data-add]', () => openCourtForm());
   on(root, 'click', '[data-edit]', (e, el) => openCourtForm(courtById(el.dataset.edit)));
   on(root, 'click', '[data-restore]', (e, el) => act('court_restore', el.dataset.restore, 'Đã khôi phục sân (đang ở trạng thái tạm dừng).'));

@@ -9,7 +9,7 @@ import { describeDiscount, describeConditions, promotionState } from '../lib/pro
 import {
   PAGE, TODAY, main, actions, BTN, BTN_OUT, BTN_SM, BTN_SM_PRI, BTN_SM_DANGER, INPUT, LABEL, CARD,
   chip, statCard, sectionTitle, modal, slotText, dateText, longDate, money, sourceBadge,
-} from './owner-shared.js?v=20261203_04';
+} from './owner-shared.js?v=20261204_01';
 
 const ROLE = { customer: 'Khách hàng', owner: 'Chủ sân', admin: 'Quản trị viên' };
 const C = {}; // bộ nhớ đệm dữ liệu từng mục

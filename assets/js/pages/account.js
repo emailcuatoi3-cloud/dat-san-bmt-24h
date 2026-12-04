@@ -115,9 +115,21 @@ function cancelActorText(b) {
   return 'Khách hàng tự hủy';
 }
 
+function refundStatusBadge(b, compact = false) {
+  const amt = formatVnd(b.refundInfo?.amount || (b.paymentStatus === 'paid' ? b.totalPrice : (b.depositAmount || b.totalPrice)));
+  if (b.paymentStatus === 'refund_pending') {
+    return `<span class="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 ${compact ? 'px-2 py-0.5 text-[11px]' : 'px-2.5 py-1 text-xs'} font-bold text-amber-800"><i class="ri-time-line" aria-hidden="true"></i>Chờ hoàn tiền cọc (${amt})</span>`;
+  }
+  if (b.paymentStatus === 'refunded') {
+    return `<span class="inline-flex items-center gap-1 rounded-full border border-emerald-300 bg-emerald-50 ${compact ? 'px-2 py-0.5 text-[11px]' : 'px-2.5 py-1 text-xs'} font-bold text-emerald-800"><i class="ri-checkbox-circle-fill" aria-hidden="true"></i>Đã hoàn cọc (${amt})</span>`;
+  }
+  return '';
+}
+
 function bookingItem(b) {
   const isApprovedWaitingDeposit = Boolean(b.approvedAt && b.paymentStatus === 'unpaid' && b.status !== 'cancelled');
-  const isPaidOrDeposited = ['paid', 'deposit_paid'].includes(b.paymentStatus);
+  const isPaidOrDeposited = b.status !== 'cancelled' && ['paid', 'deposit_paid'].includes(b.paymentStatus);
+  const refundBadge = refundStatusBadge(b, true);
   const active = (b.status === 'pending' || b.status === 'confirmed') && !isApprovedWaitingDeposit;
   const canCancel = (active || isApprovedWaitingDeposit) && isBeforeCancelCutoff(b.date, b.slots);
   const locked = active && isTodayOrLater(b.date) && !canCancel;
@@ -138,7 +150,7 @@ function bookingItem(b) {
         <div class="flex items-center gap-1.5 text-xs text-foreground-700"><i class="ri-calendar-line text-foreground-400" aria-hidden="true"></i><dd class="font-medium">${formatLongDate(b.date)}</dd></div>
         <div class="flex items-center gap-1.5 text-xs text-foreground-700"><i class="ri-time-line text-foreground-400" aria-hidden="true"></i><dd class="font-medium">${bookingRangeText(b)} (${bookingDurationText(b)})</dd></div>
         <div class="flex items-center gap-1.5 text-xs text-foreground-700"><i class="ri-wallet-3-line text-foreground-400" aria-hidden="true"></i><dd class="font-semibold text-primary-700">${formatVnd(b.totalPrice)}</dd></div>
-        <div class="flex items-center gap-1.5 text-xs text-foreground-700"><i class="ri-bank-card-line text-foreground-400" aria-hidden="true"></i><dd>${esc(b.payment)}</dd></div>
+        <div class="flex items-center gap-1.5 text-xs text-foreground-700"><i class="ri-bank-card-line text-foreground-400" aria-hidden="true"></i><dd>${refundBadge || esc(b.payment)}</dd></div>
       </dl>
       ${isApprovedWaitingDeposit ? `
         <div class="rounded-lg border border-accent-300 bg-accent-50/90 p-3 text-xs text-accent-950 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
@@ -155,10 +167,8 @@ function bookingItem(b) {
           </div>
         </div>` : active && isTodayOrLater(b.date) ? `<p class="flex items-center gap-1.5 rounded-md bg-accent-50 px-2.5 py-1.5 text-[11px] font-semibold text-accent-800"><i class="ri-alarm-line" aria-hidden="true"></i>${formatRelativeDay(b.date)} • ${b.status === 'pending' ? 'Đang chờ chủ sân xác nhận' : 'Chủ sân đã xác nhận'}</p>` : ''}
       ${locked ? `<p class="flex items-start gap-1.5 rounded-md bg-background-100 px-2.5 py-1.5 text-[11px] font-medium text-foreground-600"><i class="ri-lock-2-line mt-0.5" aria-hidden="true"></i>${cancelLockedNotice}</p>` : ''}
-      ${isPaidOrDeposited && b.status !== 'cancelled' ? `<p class="flex items-center gap-1.5 rounded-md bg-emerald-50 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-700"><i class="ri-checkbox-circle-line" aria-hidden="true"></i>${b.paymentStatus === 'paid' ? `Đã thanh toán đủ ${formatVnd(b.totalPrice)}` : `Đã nhận cọc ${formatVnd(b.depositAmount)}`}</p>` : ''}
-      ${b.status === 'cancelled' && isPaidOrDeposited ? `<p class="flex items-start gap-1.5 rounded-md bg-amber-50 px-2.5 py-1.5 text-[11px] font-semibold text-amber-800 border border-amber-200"><i class="ri-time-line mt-0.5" aria-hidden="true"></i><span>Chờ chủ sân hoàn tiền (${formatVnd(b.refundInfo?.amount || (b.paymentStatus === 'paid' ? b.totalPrice : b.depositAmount))})${b.refundInfo?.bankName ? ` về ${esc(b.refundInfo.bankName)} · ${esc(b.refundInfo.bankAccount)}` : ''}</span></p>` : ''}
-      ${b.paymentStatus === 'refunded' ? `<p class="flex items-start gap-1.5 rounded-md bg-emerald-50 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-700 border border-emerald-200"><i class="ri-refund-2-line mt-0.5" aria-hidden="true"></i><span>Chủ sân đã hoàn tiền cọc (${formatVnd(b.refundInfo?.amount || b.depositAmount || b.totalPrice)})${b.refundInfo?.bankName ? ` · ${esc(b.refundInfo.bankName)}` : ''}</span></p>` : ''}
-      ${b.status === 'cancelled' && (b.rejectReason || b.cancelReason || b.cancelledBy) ? `<p class="flex items-start gap-1.5 rounded-md bg-rose-50 px-2.5 py-1.5 text-[11px] text-rose-700"><i class="ri-information-line mt-0.5" aria-hidden="true"></i><span><b>${esc(cancelActorText(b))}:</b> ${esc(b.rejectReason || b.cancelReason || 'Không có lý do chi tiết')}</span></p>` : ''}
+      ${isPaidOrDeposited ? `<p class="flex items-center gap-1.5 rounded-md bg-emerald-50 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-700"><i class="ri-checkbox-circle-line" aria-hidden="true"></i>${b.paymentStatus === 'paid' ? `Đã thanh toán đủ ${formatVnd(b.totalPrice)}` : `Đã nhận cọc ${formatVnd(b.depositAmount)}`}</p>` : ''}
+      ${b.status === 'cancelled' && (b.rejectReason || b.cancelReason || b.cancelledBy || b.paymentStatus === 'refund_pending' || b.paymentStatus === 'refunded') ? `<div class="flex flex-wrap items-center justify-between gap-2 rounded-md ${b.paymentStatus === 'refund_pending' ? 'border border-amber-200 bg-amber-50/80 px-3 py-2 text-[11px] text-amber-900' : b.paymentStatus === 'refunded' ? 'border border-emerald-200 bg-emerald-50/80 px-3 py-2 text-[11px] text-emerald-900' : 'bg-rose-50 px-2.5 py-1.5 text-[11px] text-rose-700'}"><span class="flex items-start gap-1.5"><i class="ri-information-line mt-0.5" aria-hidden="true"></i><span><b>${esc(cancelActorText(b))}:</b> ${esc(b.rejectReason || b.cancelReason || 'Không có lý do chi tiết')}${b.refundInfo?.bankAccount ? ` · TK nhận: <b>${esc(b.refundInfo.bankName || '')} ${esc(b.refundInfo.bankAccount)}</b>` : ''}</span></span>${refundBadge}</div>` : ''}
       <div class="mt-auto flex flex-wrap items-center gap-2 pt-1">
         ${isApprovedWaitingDeposit ? `<a href="${url(`/don-dat-san/${b.code}`)}" class="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md bg-accent-500 px-3.5 py-2 text-xs font-bold text-white shadow-sm transition-colors hover:bg-accent-600 animate-pulse"><i class="ri-bank-card-line text-sm"></i>Chuyển cọc ngay (<span data-countdown="${esc(b.holdExpiresAt || '')}">${formatCountdown(secondsLeft)}</span>)</a>` : ''}
         ${btn(`data-view="${b.id}"`, 'ri-file-list-3-line', 'Xem chi tiết', 'border border-background-300 bg-background-200 text-foreground-950 hover:border-primary-400')}
@@ -539,7 +549,6 @@ function renderNotifications() {
           <p class="text-sm font-bold text-foreground-950">Cài đặt nhận thông báo</p>
           <p class="text-xs text-foreground-500">Tùy chọn được lưu đồng bộ theo tài khoản của bạn.</p>
         </div>
-        <button type="button" id="acct-push-perm-btn" class="inline-flex cursor-pointer items-center gap-1 rounded-md border px-2.5 py-1.5 text-xs font-semibold"></button>
       </div>
       <div class="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
         ${[
@@ -740,10 +749,20 @@ function openDetail(b) {
   const confirmed = ['confirmed', 'completed'].includes(b.status) && ['paid', 'deposit_paid'].includes(b.paymentStatus);
   const active = (b.status === 'pending' || b.status === 'confirmed') && !isApprovedWaitingDeposit;
   const canCancel = (active || isApprovedWaitingDeposit) && isBeforeCancelCutoff(b.date, b.slots);
+  const refundStepTitle = b.paymentStatus === 'refunded'
+    ? 'Đã hoàn tiền cọc'
+    : b.paymentStatus === 'refund_pending'
+      ? 'Chờ chủ sân hoàn tiền cọc'
+      : cancelActorText(b);
+  const refundStepDesc = b.paymentStatus === 'refunded'
+    ? `Chủ sân đã hoàn ${formatVnd(b.refundInfo?.amount || b.depositAmount || b.totalPrice)}`
+    : b.paymentStatus === 'refund_pending'
+      ? `Chờ chủ sân hoàn ${formatVnd(b.refundInfo?.amount || b.depositAmount || b.totalPrice)} thủ công`
+      : (b.rejectReason || b.cancelReason || 'Đơn đã bị hủy');
   const steps = [
     ['Yêu cầu đặt sân đã gửi', `Tạo ngày ${formatShortDate((b.createdAt || b.date).slice(0, 10))}`, true],
     ['Chủ sân xác nhận', b.status === 'cancelled' && !b.approvedAt ? (b.rejectReason ? 'Chủ sân từ chối đơn' : 'Đơn đã hủy trước khi xác nhận') : b.status === 'pending' ? 'Đang chờ chủ sân phản hồi (trong 15 phút)' : 'Chủ sân đã xác nhận và duyệt đơn', Boolean(b.approvedAt || ['confirmed', 'completed'].includes(b.status))],
-    [b.status === 'cancelled' ? cancelActorText(b) : 'Hoàn thành lượt chơi', b.status === 'cancelled' ? (b.rejectReason || b.cancelReason || 'Đơn đã bị hủy') : b.status === 'completed' ? 'Buổi chơi đã kết thúc, cảm ơn bạn đã sử dụng dịch vụ' : `Dự kiến ${formatLongDate(b.date)}`, b.status === 'completed'],
+    [b.status === 'cancelled' ? refundStepTitle : 'Hoàn thành lượt chơi', b.status === 'cancelled' ? refundStepDesc : b.status === 'completed' ? 'Buổi chơi đã kết thúc, cảm ơn bạn đã sử dụng dịch vụ' : `Dự kiến ${formatLongDate(b.date)}`, b.status === 'completed' || b.paymentStatus === 'refunded'],
   ];
   const dd = (l, v) => `<div><dt class="text-xs text-foreground-500">${l}</dt><dd class="text-sm font-medium text-foreground-900">${v}</dd></div>`;
   const modal = openModal({
@@ -762,7 +781,7 @@ function openDetail(b) {
       <dl class="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3">${dd('Mã đơn', `<span class="font-mono text-xs">${esc(b.code)}</span>`)}${dd('Loại sân', esc(b.sportLabel))}${dd('Ngày chơi', formatLongDate(b.date))}${dd('Khung giờ', bookingRangeText(b))}${dd('Thời lượng', bookingDurationText(b))}${dd('Giá trung bình', `${formatVnd(Math.round(b.totalPrice / Math.max(0.5, bookingMinutes(b) / 60)))}/giờ`)}</dl>
       <div class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div class="rounded-md border border-background-200 bg-background-50 p-3.5"><p class="text-xs font-bold uppercase tracking-wide text-foreground-500">Thông tin liên hệ</p><p class="mt-2 text-sm font-semibold text-foreground-950">${esc(b.customerName)}</p><p class="text-xs text-foreground-600">${esc(b.customerPhone)}</p>${b.note ? `<p class="mt-2 border-t border-background-200 pt-2 text-xs text-foreground-600"><span class="font-semibold text-foreground-800">Ghi chú: </span>${esc(b.note)}</p>` : ''}<p class="mt-2 text-xs text-foreground-600"><span class="font-semibold text-foreground-800">Địa chỉ sân: </span>${esc(b.address)}</p></div>
-        <div class="rounded-md border border-background-200 bg-background-50 p-3.5"><p class="text-xs font-bold uppercase tracking-wide text-foreground-500">Thanh toán</p><div class="mt-2 space-y-1.5 text-sm"><div class="flex justify-between gap-3"><span class="text-foreground-600">Hình thức</span><span class="text-right font-medium text-foreground-900">${esc(b.payment)}</span></div><div class="flex justify-between gap-3 border-t border-background-200 pt-1.5"><span class="font-semibold text-foreground-700">Tổng cộng</span><span class="font-heading text-base font-extrabold text-primary-700">${formatVnd(b.totalPrice)}</span></div></div></div>
+        <div class="rounded-md border border-background-200 bg-background-50 p-3.5"><p class="text-xs font-bold uppercase tracking-wide text-foreground-500">Thanh toán</p><div class="mt-2 space-y-1.5 text-sm"><div class="flex justify-between gap-3"><span class="text-foreground-600">Trạng thái cọc</span><span class="text-right font-medium text-foreground-900">${refundStatusBadge(b, true) || esc(b.payment)}</span></div>${b.refundInfo && (b.refundInfo.bankAccount || b.refundInfo.account) ? `<div class="rounded border border-background-200 bg-white px-2.5 py-1.5 text-[11px] text-foreground-600">STK nhận hoàn: <b>${esc(b.refundInfo.bankName || b.refundInfo.bank || '')}</b> · <span class="font-mono font-semibold">${esc(b.refundInfo.bankAccount || b.refundInfo.account)}</span> (${esc(b.refundInfo.bankHolder || b.refundInfo.name || '')})</div>` : ''}<div class="flex justify-between gap-3 border-t border-background-200 pt-1.5"><span class="font-semibold text-foreground-700">Tổng cộng</span><span class="font-heading text-base font-extrabold text-primary-700">${formatVnd(b.totalPrice)}</span></div></div></div>
       </div>
       <p class="mt-4 text-xs font-bold uppercase tracking-wide text-foreground-500">Trạng thái đơn</p>
       <ol class="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-3">${steps.map(([t, n, done], i) => `<li class="flex gap-2.5"><span class="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full ${b.status === 'cancelled' && i === 2 ? 'bg-accent-100 text-accent-700' : done ? 'bg-primary-100 text-primary-700' : 'bg-background-200 text-foreground-400'}"><i class="text-[11px] ${b.status === 'cancelled' && i === 2 ? 'ri-close-line' : done ? 'ri-check-line' : 'ri-time-line'}" aria-hidden="true"></i></span><div class="min-w-0"><p class="text-sm font-semibold text-foreground-900">${t}</p><p class="text-xs leading-relaxed text-foreground-500">${esc(n)}</p></div></li>`).join('')}</ol>
@@ -900,7 +919,7 @@ function openCancel(b) {
       st.bookings = st.bookings.map((x) => (x.id === b.id ? updated : x));
       st.invoices = null;
       modal.close();
-      toast(isPaidOrDeposited ? `Đã hủy đơn ${b.code}. Yêu cầu hoàn cọc ${formatVnd(refundAmount)} đã gửi tới chủ sân.` : `Đã hủy đơn ${b.code}. Khung giờ vừa hủy đã được mở lại cho người chơi khác.`);
+      toast(isPaidOrDeposited ? `Đã hủy đơn ${b.code}. Trạng thái chuyển sang Chờ hoàn tiền cọc (${formatVnd(refundAmount)}) tới khi chủ sân xác nhận hoàn tiền.` : `Đã hủy đơn ${b.code}. Khung giờ vừa hủy đã được mở lại cho người chơi khác.`);
       render();
     } catch (error) {
       setBusy(e.currentTarget, false);

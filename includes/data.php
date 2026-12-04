@@ -116,7 +116,12 @@ function booking_payment_label(array $r): string
     if ($r['source'] === 'owner') return $r['payment_label'] ?: 'Thanh toán tại sân';
     $total = (int) $r['total_price'];
     $dep = (int) $r['deposit_amount'];
-    switch ($r['payment_status']) {
+    $st = (string) ($r['payment_status'] ?? 'unpaid');
+    if ($st === 'refund_pending' || (($r['status'] ?? '') === 'cancelled' && in_array($st, ['deposit_paid', 'paid', 'deposit_claimed'], true))) {
+        $amt = $st === 'paid' ? $total : ($dep ?: $total);
+        return 'Chờ hoàn tiền cọc ' . money($amt);
+    }
+    switch ($st) {
         case 'unpaid': return 'VietQR – chờ cọc ' . money($dep);
         case 'paid': return 'VietQR – đã thu đủ ' . money($total);
         case 'deposit_paid': return 'VietQR – đã nhận cọc ' . money($dep);
@@ -142,8 +147,31 @@ function map_booking(array $r): array
             $cancelledBy = 'customer';
         }
     }
+    $payStatus = (string) ($r['payment_status'] ?? 'unpaid');
+    if ($status === 'cancelled' && in_array($payStatus, ['deposit_paid', 'paid', 'deposit_claimed'], true)) {
+        $payStatus = 'refund_pending';
+    }
+
     $refundInfo = null;
-    if ($status === 'cancelled' && in_array($r['payment_status'] ?? '', ['deposit_paid', 'paid', 'refunded'], true)) {
+    if (!empty($r['refund_info'])) {
+        $riJson = jd($r['refund_info']);
+        if (is_array($riJson)) {
+            $refundInfo = [
+                'id' => null,
+                'amount' => (int) ($riJson['amount'] ?? 0),
+                'method' => (string) ($riJson['method'] ?? 'transfer'),
+                'status' => (string) ($riJson['status'] ?? ($payStatus === 'refunded' ? 'completed' : 'pending')),
+                'bankBin' => (string) ($riJson['bankBin'] ?? ''),
+                'bankName' => (string) ($riJson['bankName'] ?? ($riJson['bank'] ?? '')),
+                'bankAccount' => (string) ($riJson['bankAccount'] ?? ($riJson['account'] ?? '')),
+                'bankHolder' => (string) ($riJson['bankHolder'] ?? ($riJson['name'] ?? '')),
+                'note' => (string) ($riJson['note'] ?? ''),
+                'createdAt' => (string) ($riJson['requestedAt'] ?? ''),
+                'completedAt' => null,
+            ];
+        }
+    }
+    if ($status === 'cancelled' && in_array($payStatus, ['refund_pending', 'deposit_paid', 'paid', 'refunded'], true)) {
         try {
             $rf = q_one('SELECT id, amount, method, status, bank_bin, bank_name, bank_account, bank_holder, note, created_at, completed_at FROM refunds WHERE booking_code = ? ORDER BY created_at DESC LIMIT 1', [$r['code']]);
             if ($rf) {
@@ -151,11 +179,11 @@ function map_booking(array $r): array
                     'id' => $rf['id'],
                     'amount' => (int) $rf['amount'],
                     'method' => $rf['method'],
-                    'status' => $rf['status'] ?? ($r['payment_status'] === 'refunded' ? 'completed' : 'pending'),
-                    'bankBin' => (string) ($rf['bank_bin'] ?? ''),
-                    'bankName' => (string) ($rf['bank_name'] ?? ''),
-                    'bankAccount' => (string) ($rf['bank_account'] ?? ''),
-                    'bankHolder' => (string) ($rf['bank_holder'] ?? ''),
+                    'status' => $rf['status'] ?? ($payStatus === 'refunded' ? 'completed' : 'pending'),
+                    'bankBin' => (string) ($rf['bank_bin'] ?? ($refundInfo['bankBin'] ?? '')),
+                    'bankName' => (string) ($rf['bank_name'] ?? ($refundInfo['bankName'] ?? '')),
+                    'bankAccount' => (string) ($rf['bank_account'] ?? ($refundInfo['bankAccount'] ?? '')),
+                    'bankHolder' => (string) ($rf['bank_holder'] ?? ($refundInfo['bankHolder'] ?? '')),
                     'note' => (string) ($rf['note'] ?? ''),
                     'createdAt' => iso($rf['created_at'] ?? null),
                     'completedAt' => iso($rf['completed_at'] ?? null),
@@ -163,7 +191,6 @@ function map_booking(array $r): array
             }
         } catch (Throwable $e) {}
     }
-
     return [
         'id' => $r['id'],
         'code' => $r['code'],
@@ -192,7 +219,7 @@ function map_booking(array $r): array
         'depositAmount' => (int) $r['deposit_amount'],
         'extras' => jd($r['extras']),
         'paymentMethod' => $r['payment_method'],
-        'paymentStatus' => $r['payment_status'],
+        'paymentStatus' => $payStatus,
         'payment' => booking_payment_label($r),
         'status' => $status,
         'rawStatus' => $raw,
@@ -234,14 +261,48 @@ if (!defined('EXTRA_SERVICES')) {
 }
 
 /** Phân giải dịch vụ thêm & biến thể đa thuộc tính dùng chung (khách đặt + tạo tại quầy). */
-function resolve_booking_extras(array $rawExtras): array
+function resolve_booking_extras(array $rawExtras, ?array $court = null): array
 {
     $items = [];
     $total = 0;
+    $cfg = $court ? owner_service_settings((int) ($court['ownerId'] ?? 0)) : null;
+    if ($court && empty($cfg['showServicesOnBooking'])) {
+        if ($rawExtras && function_exists('fail')) {
+            fail('Cơ sở này hiện không mở đặt thêm dịch vụ/đồ thuê trên trang thanh toán online.');
+        }
+        return ['items' => [], 'total' => 0];
+    }
+
+    $assertAllowedOnline = function (array $svc, bool $isVariant = false) use ($court, $cfg): void {
+        if (!$court) return;
+        if (empty($svc['active']) || (isset($svc['show_on_booking']) && !(int) $svc['show_on_booking'])) {
+            if (function_exists('fail')) fail("Dịch vụ \"{$svc['name']}\" hiện không mở trên trang đặt sân.");
+        }
+        $courtOwner = (int) ($court['ownerId'] ?? 0);
+        if ($courtOwner > 0) {
+            $mine = (int) ($svc['owner_id'] ?? 0) === $courtOwner;
+            $sharedOk = !empty($svc['is_shared']) && !empty($cfg['useSharedServices']) && !in_array((string) $svc['id'], $cfg['hiddenSharedServices'] ?? [], true);
+            if (!$mine && !$sharedOk && function_exists('fail')) {
+                fail("Dịch vụ \"{$svc['name']}\" không thuộc cơ sở của sân này.");
+            }
+        }
+        $svcSport = (string) ($svc['sport'] ?? 'all');
+        if ($svcSport !== '' && $svcSport !== 'all' && $svcSport !== ($court['sport'] ?? '') && function_exists('fail')) {
+            fail("Dịch vụ \"{$svc['name']}\" không áp dụng cho môn thể thao của sân này.");
+        }
+        $cids = array_values(array_filter(array_map('strval', jd($svc['court_ids'] ?? '[]'))));
+        if ($cids && !in_array((string) ($court['id'] ?? ''), $cids, true) && function_exists('fail')) {
+            fail("Dịch vụ \"{$svc['name']}\" không áp dụng tại sân {$court['name']}.");
+        }
+        if ($isVariant && empty($cfg['allowServiceVariants']) && function_exists('fail')) {
+            fail('Cơ sở này hiện không bật chọn phân loại đa thuộc tính khi đặt online.');
+        }
+    };
+
     foreach ($rawExtras as $item) {
         if (is_string($item)) {
             $sid = trim($item);
-            if (isset(EXTRA_SERVICES[$sid])) {
+            if (!$court && isset(EXTRA_SERVICES[$sid])) {
                 $p = (int) EXTRA_SERVICES[$sid][1];
                 $items[] = [
                     'id' => $sid, 'variantId' => '', 'label' => EXTRA_SERVICES[$sid][0],
@@ -252,6 +313,7 @@ function resolve_booking_extras(array $rawExtras): array
             }
             $svc = q_one('SELECT * FROM owner_services WHERE id = ?', [$sid]);
             if ($svc) {
+                $assertAllowedOnline($svc, false);
                 $avail = (int) ($svc['stock'] ?? 0);
                 if ($avail < 1 && function_exists('fail')) {
                     fail("Dịch vụ \"{$svc['name']}\" hiện đã hết hàng.");
@@ -272,8 +334,21 @@ function resolve_booking_extras(array $rawExtras): array
             $qty = max(1, (int) ($item['quantity'] ?? 1));
 
             if ($vid) {
-                $var = q_one('SELECT v.*, s.name as service_name FROM service_variants v JOIN owner_services s ON v.service_id = s.id WHERE v.id = ?', [$vid]);
+                $var = q_one('SELECT v.*, s.name as service_name, s.owner_id, s.sport, s.court_ids, s.active AS svc_active, s.show_on_booking, s.is_shared FROM service_variants v JOIN owner_services s ON v.service_id = s.id WHERE v.id = ?', [$vid]);
                 if ($var) {
+                    $assertAllowedOnline([
+                        'id' => $var['service_id'],
+                        'name' => $var['service_name'],
+                        'owner_id' => $var['owner_id'],
+                        'sport' => $var['sport'],
+                        'court_ids' => $var['court_ids'],
+                        'active' => $var['svc_active'],
+                        'show_on_booking' => $var['show_on_booking'],
+                        'is_shared' => $var['is_shared'],
+                    ], true);
+                    if ($court && empty($var['active']) && function_exists('fail')) {
+                        fail("Phân loại \"{$var['service_name']} - {$var['name']}\" hiện đã tạm ngưng.");
+                    }
                     $avail = (int) ($var['stock'] ?? 0);
                     if ($qty > $avail && function_exists('fail')) {
                         fail("Dịch vụ \"{$var['service_name']} - {$var['name']}\" chỉ còn {$avail} trong kho.");
@@ -293,6 +368,7 @@ function resolve_booking_extras(array $rawExtras): array
             if ($sid) {
                 $svc = q_one('SELECT * FROM owner_services WHERE id = ?', [$sid]);
                 if ($svc) {
+                    $assertAllowedOnline($svc, false);
                     $avail = (int) ($svc['stock'] ?? 0);
                     if ($qty > $avail && function_exists('fail')) {
                         fail("Dịch vụ \"{$svc['name']}\" chỉ còn {$avail} trong kho.");
@@ -306,7 +382,7 @@ function resolve_booking_extras(array $rawExtras): array
                     $total += $t;
                     continue;
                 }
-                if (isset(EXTRA_SERVICES[$sid])) {
+                if (!$court && isset(EXTRA_SERVICES[$sid])) {
                     $p = (int) EXTRA_SERVICES[$sid][1];
                     $t = $p * $qty;
                     $items[] = [
@@ -1202,32 +1278,96 @@ function create_owner_request(array $user, array $d): array
 
 // ======================= DỊCH VỤ & BIẾN THỂ (ĐA THUỘC TÍNH) =======================
 
-/** Lấy danh sách dịch vụ kèm biến thể phục vụ đặt sân và quản lý (gồm dịch vụ chung Admin/Hệ thống + dịch vụ riêng của chủ sân) */
-function services_with_variants(int $ownerId = 0, string $sport = ''): array
+/** Cấu hình hiển thị dịch vụ & đa thuộc tính riêng theo từng chủ sân. */
+function owner_service_settings(int $ownerId): array
 {
     ensure_sitemap_schema();
+    if ($ownerId <= 0) {
+        return ['showServicesOnBooking' => true, 'allowServiceVariants' => true, 'useSharedServices' => true, 'hiddenSharedServices' => []];
+    }
+    $row = q_one('SELECT show_services_on_booking, allow_service_variants, use_shared_services, hidden_shared_services FROM owner_settings WHERE owner_id = ?', [$ownerId]);
+    return [
+        'showServicesOnBooking' => !isset($row['show_services_on_booking']) || (bool) $row['show_services_on_booking'],
+        'allowServiceVariants' => !isset($row['allow_service_variants']) || (bool) $row['allow_service_variants'],
+        'useSharedServices' => !isset($row['use_shared_services']) || (bool) $row['use_shared_services'],
+        'hiddenSharedServices' => array_values(array_filter(array_map('strval', jd($row['hidden_shared_services'] ?? '[]')))),
+    ];
+}
+
+/** Bản đồ cấu hình dịch vụ của mọi chủ sân để nhúng xuống trang Đặt sân. */
+function owner_service_settings_map(): array
+{
+    ensure_sitemap_schema();
+    $rows = q_all('SELECT owner_id, show_services_on_booking, allow_service_variants, use_shared_services, hidden_shared_services FROM owner_settings');
+    $map = [];
+    foreach ($rows as $row) {
+        $oid = (int) ($row['owner_id'] ?? 0);
+        if ($oid <= 0) continue;
+        $map[(string) $oid] = [
+            'showServicesOnBooking' => !isset($row['show_services_on_booking']) || (bool) $row['show_services_on_booking'],
+            'allowServiceVariants' => !isset($row['allow_service_variants']) || (bool) $row['allow_service_variants'],
+            'useSharedServices' => !isset($row['use_shared_services']) || (bool) $row['use_shared_services'],
+            'hiddenSharedServices' => array_values(array_filter(array_map('strval', jd($row['hidden_shared_services'] ?? '[]')))),
+        ];
+    }
+    return $map;
+}
+
+/** Lấy danh sách dịch vụ kèm biến thể phục vụ đặt sân và quản lý (gồm dịch vụ chung Admin/Hệ thống + dịch vụ riêng của chủ sân) */
+function services_with_variants(int $ownerId = 0, string $sport = '', string $courtId = '', bool $bookingOnly = false): array
+{
+    ensure_sitemap_schema();
+    $cfg = $ownerId > 0 ? owner_service_settings($ownerId) : null;
+    if ($bookingOnly && $cfg && !$cfg['showServicesOnBooking']) {
+        return [];
+    }
+
     $sql = 'SELECT * FROM owner_services WHERE active = 1';
     $params = [];
+    if ($bookingOnly) {
+        $sql .= ' AND show_on_booking = 1';
+    }
     if ($ownerId > 0) {
-        $sql .= ' AND (owner_id = ? OR is_shared = 1)';
-        $params[] = $ownerId;
+        if ($cfg && !$cfg['useSharedServices']) {
+            $sql .= ' AND owner_id = ?';
+            $params[] = $ownerId;
+        } else {
+            $sql .= ' AND (owner_id = ? OR is_shared = 1)';
+            $params[] = $ownerId;
+        }
     }
     if ($sport !== '' && in_array($sport, ['football', 'badminton'], true)) {
         $sql .= " AND (sport = ? OR sport = 'all')";
         $params[] = $sport;
     }
-    $sql .= ' ORDER BY is_shared DESC, sort_order, name';
+    $sql .= ' ORDER BY is_shared ASC, sort_order, name';
     $services = q_all($sql, $params);
-    if (!$services && $ownerId > 0) {
+    if (!$services && $ownerId > 0 && !$bookingOnly) {
         $fbSql = 'SELECT * FROM owner_services WHERE active = 1';
         $fbParams = [];
         if ($sport !== '' && in_array($sport, ['football', 'badminton'], true)) {
             $fbSql .= " AND (sport = ? OR sport = 'all')";
             $fbParams[] = $sport;
         }
-        $fbSql .= ' ORDER BY is_shared DESC, sort_order, name';
+        $fbSql .= ' ORDER BY is_shared ASC, sort_order, name';
         $services = q_all($fbSql, $fbParams);
     }
+    $hiddenSet = ($cfg && !empty($cfg['hiddenSharedServices'])) ? array_flip($cfg['hiddenSharedServices']) : [];
+    if ($bookingOnly || $ownerId > 0) {
+        $services = array_values(array_filter($services, function ($s) use ($ownerId, $courtId, $hiddenSet, $bookingOnly) {
+            if ($hiddenSet && !empty($s['is_shared']) && isset($hiddenSet[(string) $s['id']])) {
+                return false;
+            }
+            if ($bookingOnly && $courtId !== '') {
+                $cids = array_values(array_filter(array_map('strval', jd($s['court_ids'] ?? '[]'))));
+                if ($cids && !in_array($courtId, $cids, true)) {
+                    return false;
+                }
+            }
+            return true;
+        }));
+    }
+
     $sIds = array_column($services, 'id');
     $variantsMap = [];
     if ($sIds) {
@@ -1252,10 +1392,12 @@ function services_with_variants(int $ownerId = 0, string $sport = ''): array
             'name' => $s['name'],
             'category' => $s['category'],
             'sport' => $s['sport'] ?? 'all',
+            'courtIds' => array_values(array_filter(array_map('strval', jd($s['court_ids'] ?? '[]')))),
             'unit' => $s['unit'],
             'price' => (int) $s['price'],
             'stock' => (int) $s['stock'],
             'hasVariants' => (bool) ($s['has_variants'] ?? 0),
+            'showOnBooking' => !isset($s['show_on_booking']) || (bool) $s['show_on_booking'],
             'attributesSchema' => jd($s['attributes_schema'] ?? '[]'),
             'variants' => $variantsMap[$s['id']] ?? [],
         ];

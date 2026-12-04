@@ -560,7 +560,6 @@ export function mountSiteNotificationBell() {
       <div class="border-b border-background-200 bg-background-100/90 px-3.5 py-2.5 text-xs">
         <div class="mb-2 flex items-center justify-between">
           <span class="font-bold text-foreground-900">Tùy chọn thông báo</span>
-          <button type="button" data-nt-push-perm class="inline-flex cursor-pointer items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-semibold"></button>
         </div>
         <div class="grid grid-cols-2 gap-1.5">
           ${[
@@ -612,9 +611,6 @@ export function mountSiteNotificationBell() {
       </div>
     `;
 
-    if (ui.showPrefs) {
-      updatePushBtnElement(panel.querySelector('[data-nt-push-perm]'));
-    }
     tickHoldCountdowns(panel);
   }
 
@@ -774,7 +770,7 @@ export function mountDashboardNotificationBell({
 
   function render() {
     const pushBtn = document.getElementById(pushBtnId);
-    updatePushBtnElement(pushBtn);
+    if (pushBtn) pushBtn.classList.add('hidden');
 
     const listEl = document.getElementById(listId);
     const subEl = document.getElementById(subId);
