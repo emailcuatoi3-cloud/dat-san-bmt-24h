@@ -117,136 +117,15 @@ function i18n_ai_enabled(): bool
     return !defined('I18N_AI_TRANSLATE') || I18N_AI_TRANSLATE;
 }
 
-/* =====================================================================
- *  TẦNG FILE: database/i18n/<lang>.json
- *  Đây là nơi lưu bản dịch DÙNG CHUNG CẢ NHÓM, commit lên git được.
- *  Ai chạy web có khóa AI thì bản dịch mới tự ghi vào file này; commit file đó
- *  là cả nhóm pull về có ngay bản dịch, không cần khóa AI, không cần sửa CSDL.
- *  Muốn sửa một câu dịch sai: mở file sửa tay rồi commit (file luôn thắng CSDL).
- * ===================================================================== */
-
-function i18n_file_path(string $lang): string
-{
-    $safe = preg_replace('/[^a-z0-9_-]/', '', strtolower($lang)) ?: 'en';
-    return __DIR__ . '/../database/i18n/' . $safe . '.json';
-}
-
-/** Đọc file bản dịch (cache trong 1 request). */
-function i18n_file_load(string $lang, bool $fresh = false): array
-{
-    static $cache = [];
-    if (!$fresh && isset($cache[$lang])) return $cache[$lang];
-
-    $path = i18n_file_path($lang);
-    $map = [];
-    if (is_file($path)) {
-        $raw = @file_get_contents($path);
-        $decoded = $raw ? json_decode($raw, true) : null;
-        if (is_array($decoded)) {
-            foreach ($decoded as $k => $v) {
-                if (is_string($k) && is_string($v) && $k !== '' && $v !== '') $map[$k] = $v;
-            }
-        }
-    }
-    $cache[$lang] = $map;
-    return $map;
-}
-
-/**
- * Ghi thêm bản dịch vào file. Có khoá file + đọc lại trước khi ghi nên nhiều
- * người chạy cùng lúc không ghi đè lên nhau. Sắp xếp theo khoá để git diff gọn.
- */
-function i18n_file_save_many(array $pairs, string $lang, bool $overwrite = false): void
-{
-    $pairs = array_filter($pairs, fn($v) => is_string($v) && trim($v) !== '');
-    if (!$pairs) return;
-
-    $path = i18n_file_path($lang);
-    $dir = dirname($path);
-    if (!is_dir($dir) && !@mkdir($dir, 0775, true) && !is_dir($dir)) {
-        error_log('i18n: không tạo được thư mục ' . $dir);
-        return;
-    }
-
-    $handle = @fopen($path, 'c+');
-    if (!$handle) {
-        error_log('i18n: không mở được file ' . $path);
-        return;
-    }
-    try {
-        if (!flock($handle, LOCK_EX)) return;
-
-        $existing = [];
-        $raw = stream_get_contents($handle);
-        if ($raw !== false && trim($raw) !== '') {
-            $decoded = json_decode($raw, true);
-            if (is_array($decoded)) $existing = $decoded;
-        }
-
-        foreach ($pairs as $src => $dst) {
-            if (!$overwrite && isset($existing[$src])) continue; // không đè bản sửa tay
-            $existing[$src] = trim($dst);
-        }
-        ksort($existing, SORT_NATURAL | SORT_FLAG_CASE);
-
-        $json = json_encode($existing, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-        if ($json === false) return;
-
-        ftruncate($handle, 0);
-        rewind($handle);
-        fwrite($handle, $json . "\n");
-        fflush($handle);
-        i18n_file_load($lang, true); // làm mới cache trong request
-    } finally {
-        flock($handle, LOCK_UN);
-        fclose($handle);
-    }
-}
-
-/** Xoá bản dịch khỏi file (dùng khi cần dịch lại). */
-function i18n_file_forget(string $lang, ?string $source = null): void
-{
-    $path = i18n_file_path($lang);
-    if (!is_file($path)) return;
-
-    $handle = @fopen($path, 'c+');
-    if (!$handle) return;
-    try {
-        if (!flock($handle, LOCK_EX)) return;
-        $map = [];
-        if ($source !== null) {
-            $raw = stream_get_contents($handle);
-            $decoded = $raw ? json_decode($raw, true) : null;
-            if (is_array($decoded)) {
-                $map = $decoded;
-                unset($map[i18n_normalize_text($source)]);
-            }
-        }
-        $json = json_encode($map, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-        ftruncate($handle, 0);
-        rewind($handle);
-        fwrite($handle, ($json === false ? '{}' : $json) . "\n");
-        fflush($handle);
-        i18n_file_load($lang, true);
-    } finally {
-        flock($handle, LOCK_UN);
-        fclose($handle);
-    }
-}
-
 /** Tra cache CSDL cho một danh sách chuỗi. Trả về map [chuỗi gốc => bản dịch]. */
 function i18n_cache_get(array $texts, string $lang): array
 {
     ensure_i18n_schema();
     $map = [];
-
-    // Tầng file (dùng chung cả nhóm) được ưu tiên trước CSDL cục bộ
-    $fileMap = i18n_file_load($lang);
     $byHash = [];
     foreach ($texts as $raw) {
         $t = i18n_normalize_text((string) $raw);
         if ($t === '') continue;
-        if (isset($fileMap[$t])) { $map[$t] = $fileMap[$t]; continue; }
         $byHash[i18n_hash($t)] = $t;
     }
     if (!$byHash) return $map;
@@ -301,8 +180,7 @@ function i18n_dump(string $lang, int $limit = 4000): array
     foreach ($rows as $r) {
         $map[$r['source_text']] = $r['target_text'];
     }
-    // File dùng chung ghi đè CSDL cục bộ
-    return array_merge($map, i18n_file_load($lang));
+    return $map;
 }
 
 /** Phiên bản cache (để client biết khi nào cần tải lại bản dump). */
@@ -310,9 +188,7 @@ function i18n_revision(string $lang): string
 {
     ensure_i18n_schema();
     $row = q_one("SELECT COUNT(*) AS total, COALESCE(MAX(updated_at), '') AS last FROM i18n_translations WHERE lang = ?", [$lang]);
-    $path = i18n_file_path($lang);
-    $fileStamp = is_file($path) ? (string) filemtime($path) . ':' . (string) filesize($path) : '0';
-    return substr(md5(($row['total'] ?? '0') . '|' . ($row['last'] ?? '') . '|' . $fileStamp), 0, 12);
+    return substr(md5(($row['total'] ?? '0') . '|' . ($row['last'] ?? '')), 0, 12);
 }
 
 /** Thuật ngữ bắt buộc, giữ cho bản dịch máy nhất quán với từ điển tay. */
@@ -533,7 +409,6 @@ function i18n_translate(array $texts, string $lang): array
     $limited = $allowed < count($missing);
 
     $batchSize = defined('I18N_AI_BATCH_SIZE') ? max(5, (int) I18N_AI_BATCH_SIZE) : 40;
-    $fresh = [];
     $hadAiFailure = false;
     foreach (array_chunk($todo, $batchSize) as $chunk) {
         $translated = i18n_ai_translate($chunk, $lang);
@@ -543,11 +418,8 @@ function i18n_translate(array $texts, string $lang): array
         foreach ($translated as $src => $dst) {
             i18n_cache_put($src, $dst, $lang, 'ai');
             $map[$src] = $dst;
-            $fresh[$src] = $dst;
         }
     }
-    // Ghi vào file dùng chung để commit lên git cho cả nhóm
-    i18n_file_save_many($fresh, $lang);
 
     return [
         'map' => $map,

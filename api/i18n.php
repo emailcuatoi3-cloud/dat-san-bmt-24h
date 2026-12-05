@@ -66,8 +66,6 @@ run_api([
         if ($lang === '' || $source === '' || $target === '') fail('Thiếu lang, source hoặc target.');
 
         i18n_cache_put($source, $target, $lang, 'manual');
-        // Ghi đè vào file dùng chung để bản sửa tay theo git về cho cả nhóm
-        i18n_file_save_many([i18n_normalize_text($source) => $target], $lang, true);
         return ['ok' => true, 'rev' => i18n_revision($lang)];
     },
 
@@ -81,10 +79,8 @@ run_api([
 
         if ($source === '') {
             q('DELETE FROM i18n_translations WHERE lang = ? AND origin = ?', [$lang, 'ai']);
-            i18n_file_forget($lang);
         } else {
             q('DELETE FROM i18n_translations WHERE lang = ? AND source_hash = ?', [$lang, i18n_hash(i18n_normalize_text($source))]);
-            i18n_file_forget($lang, $source);
         }
         return ['ok' => true, 'rev' => i18n_revision($lang)];
     },

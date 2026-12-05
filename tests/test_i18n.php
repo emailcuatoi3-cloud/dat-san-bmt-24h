@@ -98,7 +98,6 @@ echo "\n[4] KIỂM TRA DỊCH TỰ ĐỘNG CHUỖI MỚI (LIVE AI + CACHE)...\n"
 $testPhrase = 'Kiểm tra nút đặt sân nhanh trong tuần';
 // Đảm bảo chuỗi chưa tồn tại trước khi test
 q('DELETE FROM i18n_translations WHERE lang = ? AND source_hash = ?', ['en', i18n_hash($testPhrase)]);
-i18n_file_forget('en', $testPhrase);
 
 $cfg = chatbot_status();
 if (!empty($cfg['configured']) && i18n_auto_enabled() && i18n_ai_enabled()) {
@@ -106,9 +105,9 @@ if (!empty($cfg['configured']) && i18n_auto_enabled() && i18n_ai_enabled()) {
     $translatedText = $resLive['map'][$testPhrase] ?? '';
     assert_i18n("Chuỗi mới được AI tự động dịch sang tiếng Anh", $translatedText !== '' && mb_strtolower($translatedText, 'UTF-8') !== mb_strtolower($testPhrase, 'UTF-8'));
 
-    // Xác nhận đã được ghi vào file dùng chung + CSDL
-    $fileMap = i18n_file_load('en', true);
-    assert_i18n("Bản dịch mới được tự lưu vào database/i18n/en.json", isset($fileMap[$testPhrase]));
+    // Xác nhận đã được ghi vào bảng CSDL i18n_translations
+    $dbCached = i18n_cache_get([$testPhrase], 'en');
+    assert_i18n("Bản dịch mới được tự lưu vào bảng i18n_translations", ($dbCached[$testPhrase] ?? '') === $translatedText);
 
     // Lần gọi thứ 2 lấy ngay từ cache (nhanh, không phụ thuộc AI)
     $t0 = microtime(true);
@@ -116,9 +115,8 @@ if (!empty($cfg['configured']) && i18n_auto_enabled() && i18n_ai_enabled()) {
     $msCached = (int) round((microtime(true) - $t0) * 1000);
     assert_i18n("Lần gọi thứ 2 lấy từ cache (<100ms)", ($resCached['map'][$testPhrase] ?? '') === $translatedText && $msCached < 100);
 
-    // Dọn dẹp key test để không làm bẩn file en.json và CSDL
+    // Dọn dẹp key test để không làm bẩn CSDL
     q('DELETE FROM i18n_translations WHERE lang = ? AND source_hash = ?', ['en', i18n_hash($testPhrase)]);
-    i18n_file_forget('en', $testPhrase);
 } else {
     echo "  [SKIP] Bỏ qua test AI trực tiếp do chưa cấu hình API key hoặc đang tắt auto i18n.\n";
 }
