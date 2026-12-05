@@ -263,7 +263,7 @@ run_api([
         $promo = find_active_promo($code);
         if (!$promo) fail('Mã không tồn tại hoặc đã ngừng áp dụng.');
         if ($promo['ownerId'] && $court['ownerId'] && $promo['ownerId'] !== $court['ownerId']) fail('Mã này chỉ áp dụng cho sân của ' . $promo['ownerName'] . '.');
-        $parsedExtras = resolve_booking_extras(in_arr('extras'));
+        $parsedExtras = resolve_booking_extras(in_arr('extras'), $court);
         $courtFee = court_price($court, $start, $duration, $fieldType, $spaceType, $bookingType, $sessions);
         $subtotal = $courtFee + $parsedExtras['total'];
         $err = promo_check($promo, $date, $start, $subtotal);
@@ -485,7 +485,7 @@ run_api([
         $bookingLabel = $bookingType === 'recurring' ? "Cố định {$daysLabel} ({$sessions} buổi)" : 'Theo buổi';
         $courtNameWithAttrs = "{$court['name']} ({$actualFieldType} - {$spaceLabel} - {$bookingLabel})";
 
-        $parsedExtras = resolve_booking_extras(in_arr('extras'));
+        $parsedExtras = resolve_booking_extras(in_arr('extras'), $court);
         $extrasTotal = $parsedExtras['total'];
         $courtFee = court_price($court, $start, $duration, $actualFieldType, $spaceType, $bookingType, $sessions);
         $subtotal = $courtFee + $extrasTotal;

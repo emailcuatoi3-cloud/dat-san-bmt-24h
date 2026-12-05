@@ -1,17 +1,33 @@
 /**
- * Hộp thoại viết đánh giá sân — dùng ở trang chi tiết sân và trang tài khoản.
- * openReviewModal({ courtName, courtSlug, bookingCode, onSubmitted })
- * - Có bookingCode: đánh giá gắn đơn đã hoàn thành (nhãn "Đã chơi").
- * - Không có: đánh giá công khai theo sân, có ô "Tên hiển thị".
+ * Hộp thoại viết đánh giá sân — chỉ dành cho khách đã đặt và hoàn thành lượt chơi.
+ * openReviewModal({ courtName, courtSlug, bookingCode, eligibleBookings, onSubmitted })
  */
 import { api, esc, openModal } from './ui.js';
+import { readMyBookingCodes } from '../lib/myBookings.js';
 
 const TAGS = ['Mặt sân tốt', 'Đèn sáng', 'Sạch sẽ', 'Nhân viên thân thiện', 'Giá hợp lý', 'Dễ tìm', 'Có chỗ giữ xe', 'Đặt sân nhanh'];
 const LABELS = { 1: 'Chưa tốt', 2: 'Cần cải thiện', 3: 'Bình thường', 4: 'Tốt', 5: 'Tuyệt vời' };
 
-export function openReviewModal({ courtName = '', courtSlug = '', bookingCode = '', onSubmitted }) {
-  const locked = Boolean(bookingCode);
-  const state = { rating: 0, hover: 0, tags: [] };
+export function openReviewModal({ courtName = '', courtSlug = '', bookingCode = '', eligibleBookings = [], onSubmitted }) {
+  const bookings = bookingCode
+    ? [{ code: bookingCode, label: `${bookingCode} · Đơn đã hoàn thành` }]
+    : Array.isArray(eligibleBookings)
+      ? eligibleBookings
+      : [];
+
+  if (!bookings.length) return;
+
+  const state = { rating: 0, hover: 0, tags: [], bookingCode: bookings[0].code };
+  const bookingPickerHtml =
+    bookings.length === 1
+      ? `<div class="mt-4 flex items-center gap-2 rounded-md border border-background-300 bg-background-50 px-3 py-2.5"><i class="ri-ticket-2-line text-foreground-500" aria-hidden="true"></i><span class="font-mono text-sm font-semibold text-foreground-950">${esc(bookings[0].code)}</span><span class="ml-auto text-[11px] font-medium text-primary-700">${esc(bookings[0].dateLabel ? `${bookings[0].dateLabel} · Đã trải nghiệm` : 'Đơn đã hoàn thành')}</span></div>`
+      : `<div class="mt-4">
+          <label for="review-booking" class="mb-1.5 block text-sm font-semibold text-foreground-900">Chọn lượt chơi cần đánh giá <span class="text-accent-600">*</span></label>
+          <select id="review-booking" class="w-full rounded-md border border-background-300 bg-white px-3 py-2.5 text-sm text-foreground-950 focus:border-primary-400 focus:outline-none">
+            ${bookings.map((b) => `<option value="${esc(b.code)}">${esc(b.label || b.code)}</option>`).join('')}
+          </select>
+        </div>`;
+
   const modal = openModal({
     size: 'max-w-lg',
     html: `
@@ -24,16 +40,9 @@ export function openReviewModal({ courtName = '', courtSlug = '', bookingCode = 
     </div>
     <div class="px-5 py-4">
       <div class="rounded-md border border-primary-200 bg-primary-50 px-3.5 py-3">
-        <p class="flex items-start gap-2 text-xs leading-relaxed text-primary-900"><i class="ri-shield-check-line mt-0.5 text-base" aria-hidden="true"></i><span>Đánh giá của bạn được đăng công khai ngay sau khi gửi và không cần mã đơn. Nếu bạn đã đặt sân qua website, hãy gửi đánh giá từ mục Tài khoản → Lịch sử để đánh giá được gắn nhãn “Đã chơi”.</span></p>
+        <p class="flex items-start gap-2 text-xs leading-relaxed text-primary-900"><i class="ri-shield-check-line mt-0.5 text-base" aria-hidden="true"></i><span>Chỉ khách hàng đã đặt sân và hoàn thành lượt chơi mới có thể đánh giá. Đánh giá của bạn sẽ gắn nhãn “Đã chơi” và hiển thị công khai.</span></p>
       </div>
-      ${locked
-        ? `<div class="mt-4 flex items-center gap-2 rounded-md border border-background-300 bg-background-50 px-3 py-2.5"><i class="ri-ticket-2-line text-foreground-500" aria-hidden="true"></i><span class="font-mono text-sm font-semibold text-foreground-950">${esc(bookingCode)}</span><span class="ml-auto text-[11px] font-medium text-primary-700">Đơn đã hoàn thành</span></div>`
-        : `<div class="mt-4">
-              <label for="review-name" class="mb-1.5 block text-sm font-semibold text-foreground-900">Tên hiển thị</label>
-              <input id="review-name" type="text" maxlength="60" placeholder="Ví dụ: Minh Anh" class="w-full rounded-md border border-background-300 bg-white px-3 py-2.5 text-sm text-foreground-950 placeholder:text-foreground-400 focus:border-primary-400 focus:outline-none">
-              <p class="mt-1 text-[11px] text-foreground-500">Không bắt buộc. Bỏ trống thì đánh giá sẽ hiển thị với tên “Khách ghé sân”.</p>
-            </div>`
-      }
+      ${bookingPickerHtml}
       <div class="mt-4">
         <span class="block text-sm font-semibold text-foreground-900">Chất lượng sân <span class="text-accent-600">*</span></span>
         <div class="mt-2 flex flex-wrap items-center gap-1.5" data-stars>
@@ -108,10 +117,11 @@ export function openReviewModal({ courtName = '', courtSlug = '', bookingCode = 
     submit.disabled = true;
     submit.innerHTML = '<i class="ri-loader-4-line animate-spin" aria-hidden="true"></i>Đang gửi...';
     try {
+      const selectedCode = q('#review-booking')?.value || state.bookingCode;
       const review = await api('reviews', 'submit', {
         courtSlug,
-        bookingCode,
-        customerName: locked ? '' : q('#review-name').value.trim(),
+        bookingCode: selectedCode,
+        codes: readMyBookingCodes(),
         rating: state.rating,
         comment,
         tags: state.tags,

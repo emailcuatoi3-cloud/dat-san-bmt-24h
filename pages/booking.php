@@ -52,6 +52,7 @@ render_page([
         'areas' => court_areas(),
         'priceRanges' => PRICE_RANGES,
         'services' => services_with_variants(),
+        'ownerServiceSettings' => (object) owner_service_settings_map(),
         'promotions' => $bookingPromos,
         'preset' => [
             'slug' => $params[0] ?? '',

@@ -189,11 +189,90 @@ function ensure_sitemap_schema(): void
         }
     } catch (Throwable $e) {}
 
+    // Bổ sung thông tin ngân hàng & trạng thái xử lý hoàn cọc trong bảng refunds
+    try {
+        $hasRefundStatus = $pdo->query("SHOW COLUMNS FROM refunds LIKE 'status'")->fetchColumn();
+        if (!$hasRefundStatus) {
+            $pdo->exec("ALTER TABLE refunds ADD COLUMN status ENUM('pending','completed') NOT NULL DEFAULT 'completed' AFTER method");
+            $pdo->exec("ALTER TABLE refunds ADD COLUMN bank_bin VARCHAR(20) NULL AFTER status");
+            $pdo->exec("ALTER TABLE refunds ADD COLUMN bank_name VARCHAR(120) NULL AFTER bank_bin");
+            $pdo->exec("ALTER TABLE refunds ADD COLUMN bank_account VARCHAR(60) NULL AFTER bank_name");
+            $pdo->exec("ALTER TABLE refunds ADD COLUMN bank_holder VARCHAR(120) NULL AFTER bank_account");
+            $pdo->exec("ALTER TABLE refunds ADD COLUMN completed_at DATETIME NULL AFTER note");
+        }
+    } catch (Throwable $e) {}
+
+    // Bổ sung đa thuộc tính cho Revive chanh muối & gỡ Sting dâu khỏi danh sách dịch vụ mặc định
+    try {
+        $pdo->exec("DELETE FROM service_variants WHERE service_id = 'sv-sting'");
+        $pdo->exec("DELETE FROM owner_services WHERE id = 'sv-sting'");
+        $revRow = $pdo->query("SELECT id, has_variants FROM owner_services WHERE id = 'sv-revive'")->fetch(PDO::FETCH_ASSOC);
+        if ($revRow && empty($revRow['has_variants'])) {
+            $revSchema = json_encode([
+                ['name' => 'Quy cách & Nhiệt độ', 'options' => ['Chai 500ml (Ướp lạnh)', 'Chai 500ml (Nhiệt độ phòng)', 'Lốc 6 chai (Ướp lạnh)']],
+            ], JSON_UNESCAPED_UNICODE);
+            $pdo->prepare("UPDATE owner_services SET has_variants = 1, attributes_schema = ?, stock = 96 WHERE id = 'sv-revive'")->execute([$revSchema]);
+            $revVars = [
+                ['svvar-revive-cold', 'REV-500-COLD', 'Chai 500ml · Ướp lạnh', ['Quy cách & Nhiệt độ' => 'Chai 500ml (Ướp lạnh)'], 15000, 50, 1],
+                ['svvar-revive-room', 'REV-500-ROOM', 'Chai 500ml · Nhiệt độ phòng', ['Quy cách & Nhiệt độ' => 'Chai 500ml (Nhiệt độ phòng)'], 15000, 36, 2],
+                ['svvar-revive-pack', 'REV-PACK-6', 'Lốc 6 chai · Ướp lạnh', ['Quy cách & Nhiệt độ' => 'Lốc 6 chai (Ướp lạnh)'], 80000, 10, 3],
+            ];
+            $insVar = $pdo->prepare("INSERT IGNORE INTO service_variants (id, service_id, owner_id, sku, name, attributes, price, stock, active, sort_order) VALUES (?, 'sv-revive', 2, ?, ?, ?, ?, ?, 1, ?)");
+            foreach ($revVars as $rv) {
+                $insVar->execute([$rv[0], $rv[1], $rv[2], json_encode($rv[3], JSON_UNESCAPED_UNICODE), $rv[4], $rv[5], $rv[6]]);
+            }
+        }
+    } catch (Throwable $e) {}
+
+    // Bổ sung cấu hình dịch vụ theo từng chủ sân (owner_settings) và phạm vi sân + hiển thị thanh toán (owner_services)
+    $hasSvcCourtIds = false;
+    $hasShowOnBooking = false;
+    $hasOwnerSvcPrefs = false;
+    try {
+        $hasSvcCourtIds = (bool) $pdo->query("SHOW COLUMNS FROM owner_services LIKE 'court_ids'")->fetchColumn();
+        if (!$hasSvcCourtIds) {
+            $pdo->exec("ALTER TABLE owner_services ADD COLUMN court_ids TEXT NULL AFTER sport");
+            $hasSvcCourtIds = true;
+        }
+        $hasShowOnBooking = (bool) $pdo->query("SHOW COLUMNS FROM owner_services LIKE 'show_on_booking'")->fetchColumn();
+        if (!$hasShowOnBooking) {
+            $pdo->exec("ALTER TABLE owner_services ADD COLUMN show_on_booking TINYINT(1) NOT NULL DEFAULT 1 AFTER active");
+            $hasShowOnBooking = true;
+        }
+        $hasOwnerSvcPrefs = (bool) $pdo->query("SHOW COLUMNS FROM owner_settings LIKE 'show_services_on_booking'")->fetchColumn();
+        if (!$hasOwnerSvcPrefs) {
+            $pdo->exec("ALTER TABLE owner_settings
+                ADD COLUMN show_services_on_booking TINYINT(1) NOT NULL DEFAULT 1 AFTER policy_note,
+                ADD COLUMN allow_service_variants TINYINT(1) NOT NULL DEFAULT 1 AFTER show_services_on_booking,
+                ADD COLUMN use_shared_services TINYINT(1) NOT NULL DEFAULT 1 AFTER allow_service_variants,
+                ADD COLUMN hidden_shared_services TEXT NULL AFTER use_shared_services");
+            $hasOwnerSvcPrefs = true;
+        }
+    } catch (Throwable $e) {}
+
+    // Bổ sung trạng thái 'refund_pending' & cột refund_info cho đơn khách hủy sau khi đã đặt cọc (chờ chủ sân hoàn cọc tay)
+    $hasRefundPendingEnum = false;
+    $hasRefundInfoCol = false;
+    try {
+        $payColType = (string) ($pdo->query("SHOW COLUMNS FROM bookings LIKE 'payment_status'")->fetchColumn(1) ?: '');
+        if (!str_contains($payColType, "'refund_pending'")) {
+            $pdo->exec("ALTER TABLE bookings MODIFY COLUMN payment_status ENUM('unpaid','deposit_claimed','deposit_paid','paid','refund_pending','refunded') NOT NULL DEFAULT 'unpaid'");
+            $pdo->exec("DELETE r FROM refunds r JOIN bookings b ON b.code = r.booking_code WHERE r.id LIKE 'ref-%' AND b.payment_status <> 'refunded'");
+            $pdo->exec("UPDATE bookings SET payment_status = 'refund_pending' WHERE status = 'cancelled' AND cancelled_by = 'customer' AND payment_status IN ('deposit_paid','paid','deposit_claimed')");
+        }
+        $hasRefundPendingEnum = true;
+        $hasRefundInfoCol = (bool) $pdo->query("SHOW COLUMNS FROM bookings LIKE 'refund_info'")->fetchColumn();
+        if (!$hasRefundInfoCol) {
+            $pdo->exec("ALTER TABLE bookings ADD COLUMN refund_info TEXT NULL AFTER payment_label");
+            $hasRefundInfoCol = true;
+        }
+    } catch (Throwable $e) {}
+
     // Kiểm tra nhanh nếu các cột mở rộng mới nhất đã tồn tại thì bỏ qua DDL nặng
     try {
         $hasSport = $pdo->query("SHOW COLUMNS FROM owner_services LIKE 'sport'")->fetchColumn();
         $hasShared = $pdo->query("SHOW COLUMNS FROM owner_services LIKE 'is_shared'")->fetchColumn();
-        if ($hasSport && $hasShared && $hasActionLog && $hasNotifDedup && $hasUserNotifyPrefs) return;
+        if ($hasSport && $hasShared && $hasSvcCourtIds && $hasShowOnBooking && $hasOwnerSvcPrefs && $hasRefundPendingEnum && $hasRefundInfoCol && $hasActionLog && $hasNotifDedup && $hasUserNotifyPrefs) return;
     } catch (Throwable $e) {
         return;
     }

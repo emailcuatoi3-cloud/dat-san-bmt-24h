@@ -482,3 +482,192 @@ html.light .st-cancelled { background-color: #ffe4e6; color: #be123c; border-col
 .notif-flyout-paused .notif-flyout-bar {
   animation-play-state: paused;
 }
+
+/* Nut quay ve dau trang (co vong tien do cuon, khong de len Chatbot & thanh Dat san mobile) */
+.bmt-back-top {
+  position: fixed;
+  right: 1.25rem;
+  bottom: 1.25rem;
+  z-index: 94;
+  width: 2.75rem;
+  height: 2.75rem;
+  border-radius: 9999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  background-color: oklch(var(--background-100) / 0.92);
+  color: oklch(var(--primary-600));
+  border: 1px solid oklch(var(--primary-400) / 0.45);
+  box-shadow: 0 10px 24px -8px rgba(4, 19, 16, 0.35);
+  backdrop-filter: blur(8px);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translateY(10px) scale(0.92);
+  transition: opacity 0.22s ease, transform 0.22s ease, visibility 0.22s ease, background-color 0.18s ease, color 0.18s ease, border-color 0.18s ease;
+}
+
+html.light .bmt-back-top {
+  background-color: rgba(255, 255, 255, 0.94);
+  color: oklch(var(--primary-600));
+  border-color: oklch(var(--primary-300) / 0.75);
+  box-shadow: 0 10px 24px -8px rgba(4, 19, 16, 0.18);
+}
+
+.bmt-back-top.is-visible {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: translateY(0) scale(1);
+}
+
+.bmt-back-top:hover {
+  background-color: oklch(var(--primary-500));
+  border-color: oklch(var(--primary-500));
+  color: #ffffff;
+  transform: translateY(-2px) scale(1.04);
+}
+
+.bmt-back-top:active {
+  transform: scale(0.95);
+}
+
+.bmt-back-top-ring {
+  position: absolute;
+  inset: -2px;
+  width: calc(100% + 4px);
+  height: calc(100% + 4px);
+  transform: rotate(-90deg);
+  pointer-events: none;
+}
+
+.bmt-back-top:hover .bmt-back-top-arc {
+  stroke: rgba(255, 255, 255, 0.92);
+}
+
+body:has([data-chat-toggle]) .bmt-back-top {
+  right: 1.375rem;
+  bottom: 5.25rem;
+}
+
+body:has([data-chat-panel]:not(.hidden)) .bmt-back-top {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+@media (max-width: 1023px) {
+  body:has(#mobile-book-bar) .bmt-back-top {
+    bottom: 5.25rem;
+  }
+  body:has(#mobile-book-bar):has([data-chat-toggle]) .bmt-back-top {
+    bottom: 9.25rem;
+  }
+}
+
+/* The uu dai tinh gon & highlight uu dai / dem nguoc (ro rang o ca Dark Mode lan Light Mode) */
+.promo-card {
+  transition: transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+}
+.promo-card:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 18px 34px -18px rgba(4, 19, 16, 0.35);
+}
+.promo-hero-std {
+  background-color: #072b20;
+}
+.promo-hero-gold {
+  background-color: #132a1e;
+}
+.promo-hero-muted {
+  background-color: #1e293b;
+}
+.promo-tear {
+  position: relative;
+}
+.promo-tear::before,
+.promo-tear::after {
+  content: '';
+  position: absolute;
+  top: -7px;
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background-color: oklch(var(--background-50));
+  border: 1px solid oklch(var(--background-200));
+  z-index: 2;
+}
+.promo-tear::before { left: -8px; }
+.promo-tear::after { right: -8px; }
+
+/* O ma giam gia phang tinh te, diem nhan vang nhe o icon */
+.promo-code-strip {
+  background-color: oklch(var(--background-100));
+  border-color: oklch(var(--background-300));
+}
+.promo-code-strip:hover {
+  border-color: #f59e0b;
+}
+.promo-code-icon {
+  color: #f59e0b;
+}
+.promo-code-text {
+  color: oklch(var(--foreground-950));
+}
+.promo-code-btn {
+  background-color: oklch(var(--background-50));
+  color: oklch(var(--foreground-700));
+  border: 1px solid oklch(var(--background-300));
+}
+html.light .promo-code-strip {
+  background-color: oklch(var(--background-50));
+  border-color: oklch(var(--background-300));
+}
+html.light .promo-code-strip:hover {
+  border-color: #d97706;
+}
+html.light .promo-code-icon {
+  color: #d97706;
+}
+html.light .promo-code-btn {
+  background-color: #ffffff;
+  color: oklch(var(--foreground-700));
+  border-color: oklch(var(--background-300));
+}
+.promo-code-strip.is-copied {
+  background-color: oklch(var(--primary-50)) !important;
+  border-color: oklch(var(--primary-500)) !important;
+}
+.promo-code-strip.is-copied .promo-code-icon,
+.promo-code-strip.is-copied .promo-code-text {
+  color: oklch(var(--primary-800)) !important;
+}
+.promo-code-strip.is-copied .promo-code-btn {
+  background-color: oklch(var(--primary-500)) !important;
+  border-color: oklch(var(--primary-500)) !important;
+  color: #ffffff !important;
+}
+
+.promo-cd-active {
+  background-color: oklch(var(--accent-50));
+  border-color: oklch(var(--accent-300));
+}
+.promo-cd-quota {
+  background-color: oklch(var(--background-50));
+  border-color: oklch(var(--background-200));
+}
+.promo-cd-pill {
+  background-color: rgba(245, 158, 11, 0.14);
+  color: #fbbf24;
+  border: 1px solid rgba(245, 158, 11, 0.3);
+}
+html.light .promo-cd-pill {
+  background-color: #fef3c7;
+  color: #92400e;
+  border-color: #fde68a;
+}
+.promo-cd-urgent {
+  background-color: oklch(var(--accent-50));
+  border-color: oklch(var(--accent-300));
+}

@@ -24,7 +24,7 @@ render_page(['title' => ($ownerPage ? 'Đăng ký chủ sân - ' : 'Đăng ký -
 </ol>
 <p class="mb-4 flex items-start gap-2 rounded-md bg-secondary-50 px-3 py-2.5 text-xs leading-relaxed text-secondary-900"><i class="ri-shield-check-line mt-0.5 text-primary-600" aria-hidden="true"></i>Sau khi gửi, quản trị viên sẽ xem xét và duyệt trong 24 giờ. Khi được duyệt, tài khoản của bạn sẽ mở kênh chủ sân.</p>
 <?php       else:
-                social_auth_buttons('register');
+                social_auth_buttons('register', $role === 'owner' ? '/dang-ky-chu-san' : '');
             endif; ?>
 <form id="register-form" novalidate>
   <input type="hidden" name="role" value="<?= $role ?>">

@@ -2,15 +2,17 @@
  * Kênh chủ sân — nhóm VẬN HÀNH: tổng quan, đơn đặt sân, sân của tôi, lịch & khung giờ, đánh giá, hóa đơn.
  */
 import { api, esc, toast, confirmBox, setBusy, formData, on, statusBadge, emptyState, loadingBlock, errorBlock, formatDateTime } from '../core/ui.js?v=20261123_04';
+import { openReportModal } from '../core/reportModal.js';
 import { broadcastNotificationPulse } from '../core/notificationCenter.js?v=20261203_04';
 import { openInvoiceModal, invoiceBadge, filterByDate, exportInvoices, bookingToInvoice, getMockInvoice } from '../core/invoice.js?v=20261123_04';
 import { detectBookingConflicts, collectConflictIds } from '../lib/bookingConflicts.js?v=20261123_04';
 import { parseTicketPayload } from '../lib/checkin.js?v=20261123_04';
+import { VIETQR_BANKS, buildRefundVietQrUrl } from '../lib/payment.js?v=20261204_05';
 import { TIME_OPTIONS, WEEKDAY_KEYS, WEEKDAY_LABELS, normalizeWeeklyHours, weekdaySummary, isWeeklyCustomized, hoursForDate, toMinutes, minutesToTime } from '../lib/openingHours.js?v=20261123_04';
 import {
   S, PAGE, TODAY, main, actions, loadData, refreshBadges, BTN, BTN_OUT, BTN_DANGER, BTN_SM, BTN_SM_PRI, BTN_SM_DANGER, INPUT, LABEL, CARD,
   chip, statCard, sectionTitle, modal, slotText, dateText, longDate, money, isActive, courtById, addDays, sourceBadge, courtOptions,
-} from './owner-shared.js?v=20261203_04';
+} from './owner-shared.js?v=20261204_01';
 
 const rerender = () => window.__ownerRender && window.__ownerRender();
 
@@ -18,8 +20,8 @@ const rerender = () => window.__ownerRender && window.__ownerRender();
 // HÀNH ĐỘNG VỚI ĐƠN (dùng ở nhiều tab)
 // =====================================================================
 
-async function setStatus(b, status, reason = '') {
-  const updated = await api('owner', 'booking_status', { id: b.id, status, reason });
+async function setStatus(b, status, reason = '', extra = {}) {
+  const updated = await api('owner', 'booking_status', { id: b.id, status, reason, ...extra });
   const i = S.bookings.findIndex((x) => x.id === b.id);
   if (i >= 0) S.bookings[i] = updated;
   refreshBadges();
@@ -27,10 +29,60 @@ async function setStatus(b, status, reason = '') {
   return updated;
 }
 
+function paidRefundBase(b) {
+  if (b.refundInfo?.amount) return Number(b.refundInfo.amount);
+  if (b.paymentStatus === 'paid') return Number(b.totalPrice) || 0;
+  return Number(b.depositAmount) || Math.round((Number(b.totalPrice) || 0) * 0.3);
+}
+
+function refundBankOptions(selectedBin = '', selectedName = '') {
+  return `<option value="">-- Chọn ngân hàng --</option>${VIETQR_BANKS.map((bk) => {
+    const sel = (selectedBin && bk.bin === selectedBin) || (selectedName && bk.name === selectedName) ? 'selected' : '';
+    return `<option value="${esc(bk.bin)}" data-name="${esc(bk.name)}" ${sel}>${esc(bk.code)} — ${esc(bk.name)}</option>`;
+  }).join('')}`;
+}
+
+function bindVietQrPreview(root, code, getAmount) {
+  const box = root.querySelector('[data-qr-box]');
+  const img = root.querySelector('[data-qr-img]');
+  const meta = root.querySelector('[data-qr-meta]');
+  const bankEl = root.querySelector('[data-rf-bank]');
+  const accEl = root.querySelector('[data-rf-acc]');
+  const holderEl = root.querySelector('[data-rf-holder]');
+  const methodEl = root.querySelector('[data-rf-method]');
+  if (!box || !img) return;
+  const refresh = () => {
+    const method = methodEl ? methodEl.value : 'transfer';
+    const bin = bankEl?.value || '';
+    const acc = accEl?.value.trim() || '';
+    const holder = holderEl?.value.trim() || '';
+    const amount = Number(getAmount()) || 0;
+    const url = method !== 'cash' ? buildRefundVietQrUrl(bin, acc, amount, code, holder) : '';
+    if (url && amount > 0) {
+      img.src = url;
+      box.classList.remove('hidden');
+      const bankName = bankEl?.selectedOptions?.[0]?.dataset?.name || '';
+      if (meta) meta.textContent = `${bankName} · STK ${acc}${holder ? ` · ${holder}` : ''} · ${money(amount)}`;
+    } else {
+      box.classList.add('hidden');
+      img.removeAttribute('src');
+    }
+  };
+  [bankEl, accEl, holderEl, methodEl, root.querySelector('[data-rf-amount]')].forEach((el) => {
+    el?.addEventListener('input', refresh);
+    el?.addEventListener('change', refresh);
+  });
+  refresh();
+}
+
 let isApproving = false;
 
 export async function approveBooking(b) {
   if (!b || isApproving) return;
+  if (new Date().getHours() >= 23) {
+    toast('Đã quá 23:00 — hết giờ làm việc duyệt đơn trong ngày. Vui lòng xử lý vào ngày mai.', 'error');
+    return;
+  }
   const conflict = detectBookingConflicts(b, S.bookings, S.blocked);
   if (conflict.hasConflict) {
     const lines = conflict.overlaps.map((o) => `<br>• <b>${esc(o.booking.code)}</b> – ${esc(o.booking.customerName)} (${o.slots.join(', ')}) · ${o.booking.status === 'pending' ? 'chờ duyệt' : 'đã xác nhận'}`).join('');
@@ -58,24 +110,113 @@ export async function approveBooking(b) {
 
 export function rejectBooking(b, cancelMode = false) {
   const reasons = PAGE.rejectReasons || [];
+  const hasPaid = ['deposit_paid', 'paid'].includes(b.paymentStatus);
+  const paidAmt = paidRefundBase(b);
+  const paidBox = hasPaid ? `
+    <div class="mt-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950">
+      <p class="font-bold flex items-center gap-1.5 text-amber-900"><i class="ri-error-warning-line text-sm"></i>Khách đã chuyển ${money(paidAmt)} (${b.paymentStatus === 'paid' ? 'thanh toán đủ' : 'tiền cọc'})</p>
+      <p class="mt-1 leading-relaxed">Hủy đơn sẽ mở lại khung giờ nhưng <b>không tự động chuyển lại tiền</b>. Vui lòng chọn cách xử lý tiền hoàn:</p>
+      <div class="mt-2.5 space-y-2">
+        <label class="flex cursor-pointer items-start gap-2 rounded-md border border-amber-200 bg-white px-3 py-2 text-xs">
+          <input type="radio" name="refundAction" value="pending" checked class="mt-0.5 accent-primary-500">
+          <span><b>Hủy đơn &amp; tạo phiếu Chờ hoàn cọc</b> — chuyển khoản và xác nhận sau ở mục Hoàn cọc.</span>
+        </label>
+        <label class="flex cursor-pointer items-start gap-2 rounded-md border border-amber-200 bg-white px-3 py-2 text-xs">
+          <input type="radio" name="refundAction" value="now" class="mt-0.5 accent-primary-500">
+          <span><b>Hoàn tiền ngay (${money(paidAmt)})</b> — nhập tài khoản khách để tạo mã VietQR và đánh dấu đã hoàn.</span>
+        </label>
+      </div>
+      <div data-rf-now-box class="mt-3 hidden space-y-2.5 rounded-md border border-amber-200 bg-white p-3">
+        <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <div>
+            <label class="${LABEL}">Phương thức hoàn</label>
+            <select data-rf-method class="${INPUT}">
+              <option value="transfer">Chuyển khoản ngân hàng</option>
+              <option value="vietqr">VietQR / Ví điện tử</option>
+              <option value="cash">Tiền mặt tại sân</option>
+            </select>
+          </div>
+          <div>
+            <label class="${LABEL}">Ngân hàng nhận</label>
+            <select data-rf-bank class="${INPUT}">${refundBankOptions()}</select>
+          </div>
+        </div>
+        <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <div>
+            <label class="${LABEL}">Số tài khoản khách</label>
+            <input data-rf-acc class="${INPUT}" placeholder="VD: 0388888888">
+          </div>
+          <div>
+            <label class="${LABEL}">Tên chủ tài khoản</label>
+            <input data-rf-holder class="${INPUT}" placeholder="VD: NGUYEN VAN A">
+          </div>
+        </div>
+        <div>
+          <label class="${LABEL}">Ghi chú giao dịch (nếu có)</label>
+          <input data-rf-note class="${INPUT}" placeholder="Mã tham chiếu chuyển khoản...">
+        </div>
+        <div data-qr-box class="hidden rounded-md border border-emerald-200 bg-emerald-50 p-3 text-center">
+          <p class="text-[11px] font-bold text-emerald-900">Quét mã VietQR để chuyển hoàn ${money(paidAmt)}</p>
+          <img data-qr-img alt="VietQR hoàn tiền" class="mx-auto mt-2 h-44 w-44 rounded border border-background-200 bg-white object-contain p-1">
+          <p data-qr-meta class="mt-1.5 text-[11px] text-emerald-800"></p>
+        </div>
+      </div>
+    </div>` : '';
   const m = modal(
     cancelMode ? `Hủy đơn ${esc(b.code)}` : `Từ chối đơn ${esc(b.code)}`,
     `<p class="text-sm text-foreground-600">Chọn lý do để gửi cho khách <b>${esc(b.customerName)}</b>:</p>
      <div class="mt-3 space-y-2">${[...reasons, PAGE.otherReason].map((r, i) => `<label class="flex cursor-pointer items-start gap-2 rounded-md border border-background-200 px-3 py-2.5 text-sm hover:border-primary-300"><input type="radio" name="reason" value="${esc(r)}" ${i === 0 ? 'checked' : ''} class="mt-0.5 accent-primary-500">${esc(r)}</label>`).join('')}</div>
-     <textarea data-other rows="3" class="${INPUT} mt-3 hidden" placeholder="Nhập lý do cụ thể..."></textarea>`,
+     <textarea data-other rows="3" class="${INPUT} mt-3 hidden" placeholder="Nhập lý do cụ thể..."></textarea>
+     ${paidBox}`,
     `<button type="button" data-close class="${BTN_OUT}">Quay lại</button><button type="button" data-ok class="${BTN} !bg-accent-600 hover:!bg-accent-700">${cancelMode ? 'Hủy đơn' : 'Từ chối đơn'}</button>`,
+    hasPaid ? 'max-w-xl' : 'max-w-md',
   );
   const other = m.el.querySelector('[data-other]');
-  m.el.addEventListener('change', () => other.classList.toggle('hidden', m.el.querySelector('input[name=reason]:checked').value !== PAGE.otherReason));
+  const nowBox = m.el.querySelector('[data-rf-now-box]');
+  m.el.addEventListener('change', () => {
+    other.classList.toggle('hidden', m.el.querySelector('input[name=reason]:checked').value !== PAGE.otherReason);
+    if (nowBox) {
+      const act = m.el.querySelector('input[name=refundAction]:checked')?.value || 'pending';
+      nowBox.classList.toggle('hidden', act !== 'now');
+    }
+  });
+  if (hasPaid) bindVietQrPreview(m.el, b.code, () => paidAmt);
   m.el.querySelector('[data-ok]').addEventListener('click', async (e) => {
     let reason = m.el.querySelector('input[name=reason]:checked').value;
     if (reason === PAGE.otherReason) reason = other.value.trim();
     if (reason.length < 5) return toast('Vui lòng nhập lý do (ít nhất 5 ký tự).', 'error');
+    const extra = {};
+    if (hasPaid) {
+      const refundAction = m.el.querySelector('input[name=refundAction]:checked')?.value || 'pending';
+      extra.refundAction = refundAction;
+      if (refundAction === 'now') {
+        const method = m.el.querySelector('[data-rf-method]')?.value || 'transfer';
+        const bankEl = m.el.querySelector('[data-rf-bank]');
+        const bankBin = bankEl?.value || '';
+        const bankName = bankEl?.selectedOptions?.[0]?.dataset?.name || '';
+        const acc = m.el.querySelector('[data-rf-acc]')?.value.trim() || '';
+        const holder = m.el.querySelector('[data-rf-holder]')?.value.trim() || '';
+        const note = m.el.querySelector('[data-rf-note]')?.value.trim() || '';
+        if (method !== 'cash' && (!bankBin || !acc)) {
+          return toast('Vui lòng chọn ngân hàng và nhập số tài khoản đã hoàn tiền (hoặc chọn Tiền mặt).', 'error');
+        }
+        extra.refundMethod = method;
+        extra.refundBankBin = bankBin;
+        extra.refundBank = bankName;
+        extra.refundAccount = acc;
+        extra.refundName = holder;
+        extra.refundNote = note;
+      }
+    }
     setBusy(e.currentTarget, true, 'Đang lưu...');
     try {
-      await setStatus(b, 'cancelled', reason);
+      await setStatus(b, 'cancelled', reason, extra);
       m.close();
-      toast(cancelMode ? 'Đã hủy đơn.' : 'Đã từ chối đơn và gửi lý do cho khách.');
+      toast(
+        hasPaid
+          ? (extra.refundAction === 'now' ? 'Đã hủy đơn và ghi nhận đã hoàn tiền cho khách.' : 'Đã hủy đơn và tạo phiếu Chờ hoàn cọc.')
+          : (cancelMode ? 'Đã hủy đơn.' : 'Đã từ chối đơn và gửi lý do cho khách.'),
+      );
       rerender();
     } catch (err) {
       setBusy(e.currentTarget, false);
@@ -84,9 +225,26 @@ export function rejectBooking(b, cancelMode = false) {
   });
 }
 
+function matchBookingCode(bookingCode, rawInput) {
+  const parsed = parseTicketPayload(rawInput);
+  const candidate = String(parsed.code || rawInput || '').trim().toUpperCase().replace(/\s+/g, '');
+  const target = String(bookingCode || '').trim().toUpperCase();
+  if (!candidate || !target) return { state: 'empty', matched: false, typing: false, candidate };
+  const tail = target.includes('-') ? target.split('-').pop() : target.slice(-4);
+  const tail4 = tail.slice(-4);
+  if (candidate === target) return { state: 'exact', matched: true, typing: false, candidate };
+  if (candidate.length === 4 && tail4.length === 4 && candidate === tail4) {
+    return { state: 'suffix4', matched: true, typing: false, candidate };
+  }
+  const typing =
+    (candidate.length < 4 && tail4.startsWith(candidate)) ||
+    (candidate.length < target.length && target.startsWith(candidate));
+  return { state: typing ? 'typing' : 'mismatch', matched: false, typing, candidate };
+}
+
 export async function checkIn(b, code = '') {
   try {
-    const updated = await api('owner', 'checkin', b ? { id: b.id } : { code });
+    const updated = await api('owner', 'checkin', b ? { id: b.id, code } : { code });
     const i = S.bookings.findIndex((x) => x.id === updated.id);
     if (i >= 0) S.bookings[i] = updated;
     toast(`Đã check-in ${updated.code} – ${updated.customerName}.`);
@@ -98,11 +256,228 @@ export async function checkIn(b, code = '') {
   }
 }
 
+export function openCheckInModal(b) {
+  if (!b) return;
+  if (b.checkedInAt) {
+    toast(`Đơn ${b.code} đã check-in rồi.`);
+    return;
+  }
+  const maskedCode = b.code && b.code.length > 4 ? `${b.code.slice(0, -4)}••••` : '••••';
+  const total = Number(b.totalPrice) || 0;
+  const deposit = Number(b.depositAmount) || 0;
+  const isFullPaid = b.paymentStatus === 'paid';
+  const hasDepositPaid = b.paymentStatus === 'deposit_paid' || (deposit > 0 && String(b.payment || '').toLowerCase().includes('đã nhận cọc'));
+  const remain = isFullPaid ? 0 : Math.max(0, total - (hasDepositPaid ? deposit : 0));
+
+  let scanner = null;
+  const stopCamera = () => {
+    if (scanner) {
+      try { scanner.stop().catch(() => {}); } catch {}
+      scanner = null;
+    }
+  };
+
+  const m = modal(
+    '<span class="flex items-center gap-2"><i class="ri-qr-scan-2-line text-primary-600"></i>Xác thực Check-in nhận sân</span>',
+    `<div class="space-y-4">
+      <div class="rounded-lg border border-background-200 bg-white p-3.5 text-xs space-y-2">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <p class="text-sm font-bold text-foreground-950">${esc(b.customerName)} ${b.customerPhone ? `<span class="font-normal text-foreground-500">· ${esc(b.customerPhone)}</span>` : ''}</p>
+            <p class="mt-0.5 text-foreground-600">${esc(b.courtName)} · <b>${dateText(b.date)}</b> (${slotText(b)})</p>
+          </div>
+          <span id="ck-code-badge" class="rounded-md border border-background-200 bg-background-50 px-2.5 py-1 font-mono text-xs font-bold text-foreground-800" title="Nhập 4 số cuối hoặc quét QR để xác thực">${esc(maskedCode)}</span>
+        </div>
+        <div class="flex flex-wrap items-center justify-between gap-2 border-t border-background-200/80 pt-2">
+          ${isFullPaid
+            ? `<span class="inline-flex items-center gap-1 rounded-full bg-primary-50 px-2.5 py-0.5 font-semibold text-primary-700"><i class="ri-checkbox-circle-line"></i>Đã thanh toán đủ ${money(total)}</span>`
+            : hasDepositPaid
+              ? `<span class="inline-flex items-center gap-1 rounded-full bg-primary-50 px-2.5 py-0.5 font-semibold text-primary-700"><i class="ri-bank-card-line"></i>Đã nhận cọc ${money(deposit)}</span>`
+              : `<span class="inline-flex items-center gap-1 rounded-full bg-accent-50 px-2.5 py-0.5 font-semibold text-accent-800"><i class="ri-information-line"></i>${esc(b.payment || 'Thanh toán tại sân')}</span>`}
+          ${remain > 0
+            ? `<span class="font-semibold text-foreground-800">Còn lại: <b class="text-accent-700">${money(remain)}</b></span>`
+            : '<span class="font-semibold text-primary-700">Không cần thu thêm</span>'}
+        </div>
+      </div>
+
+      <form id="ck-verify-form" class="space-y-3">
+        <div>
+          <label for="ck-code-input" class="${LABEL}">Nhập 4 số cuối mã vé, đủ mã đơn hoặc quét QR của khách</label>
+          <div class="flex flex-wrap gap-2">
+            <input id="ck-code-input" name="code" autocomplete="off" class="${INPUT} flex-1 min-w-[180px] font-mono text-base font-bold uppercase tracking-wider placeholder:font-sans placeholder:text-xs placeholder:font-normal placeholder:normal-case placeholder:tracking-normal" placeholder="VD: 9538 hoặc ${esc(b.code ? b.code.slice(0, -4) + '9538' : 'BMT20261204-9538')}">
+            <button type="button" id="ck-btn-qr" class="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md bg-primary-600 px-3.5 py-2.5 text-xs font-bold text-white transition-colors hover:bg-primary-700 shadow-xs">
+              <i class="ri-camera-lens-line text-base"></i><span>Quét QR</span>
+            </button>
+          </div>
+        </div>
+
+        <div id="ck-status" class="rounded-lg border border-background-200 bg-background-50 px-3 py-2.5 text-xs text-foreground-600">
+          <i class="ri-shield-check-line text-primary-600"></i> Đối chiếu <b>4 ký tự cuối</b> hoặc <b>mã QR vé điện tử</b> trước khi xác nhận khách nhận sân.
+        </div>
+
+        <div id="ck-qr-wrap" class="hidden rounded-lg border border-primary-200 bg-background-950 p-3 text-center text-white">
+          <div id="ck-qr-box" class="min-h-[220px] overflow-hidden rounded-md flex items-center justify-center text-xs text-foreground-300">
+            <span><i class="ri-camera-lens-line text-2xl text-primary-400 animate-pulse block mb-1"></i>Đang mở camera quét QR...</span>
+          </div>
+          <div class="mt-2 flex items-center justify-between gap-2 text-[11px] text-foreground-300">
+            <span>Đưa mã QR vé của khách vào khung hình</span>
+            <button type="button" id="ck-qr-stop" class="cursor-pointer rounded bg-white/10 px-2.5 py-1 font-semibold text-white hover:bg-white/20">Đóng camera</button>
+          </div>
+        </div>
+      </form>
+    </div>`,
+    `<button type="button" data-close class="${BTN_OUT}">Hủy</button><button type="button" id="ck-submit-btn" class="${BTN}"><i class="ri-checkbox-circle-line"></i>Kiểm tra &amp; Check-in</button>`,
+    'max-w-lg',
+    stopCamera,
+  );
+
+  const formEl = m.el.querySelector('#ck-verify-form');
+  const inputEl = m.el.querySelector('#ck-code-input');
+  const statusEl = m.el.querySelector('#ck-status');
+  const badgeEl = m.el.querySelector('#ck-code-badge');
+  const submitBtn = m.el.querySelector('#ck-submit-btn');
+  const qrBtn = m.el.querySelector('#ck-btn-qr');
+  const qrWrap = m.el.querySelector('#ck-qr-wrap');
+  const qrBox = m.el.querySelector('#ck-qr-box');
+  const qrStopBtn = m.el.querySelector('#ck-qr-stop');
+  let submitting = false;
+
+  const paintStatus = (strict = false) => {
+    const res = matchBookingCode(b.code, inputEl.value);
+    if (res.matched) {
+      statusEl.className = 'rounded-lg border border-primary-300 bg-primary-50 px-3 py-2.5 text-xs font-semibold text-primary-800';
+      statusEl.innerHTML = `<i class="ri-checkbox-circle-fill text-primary-600"></i> Mã chính xác! Khớp vé <b>${esc(b.code)}</b> (${res.state === 'suffix4' ? 'khớp 4 số cuối' : 'khớp mã đầy đủ'}).`;
+      if (badgeEl) {
+        badgeEl.textContent = b.code;
+        badgeEl.className = 'rounded-md border border-primary-300 bg-primary-50 px-2.5 py-1 font-mono text-xs font-bold text-primary-700';
+      }
+    } else if (!res.candidate) {
+      statusEl.className = strict
+        ? 'rounded-lg border border-accent-300 bg-accent-50 px-3 py-2.5 text-xs font-semibold text-accent-800'
+        : 'rounded-lg border border-background-200 bg-background-50 px-3 py-2.5 text-xs text-foreground-600';
+      statusEl.innerHTML = strict
+        ? '<i class="ri-error-warning-fill text-accent-600"></i> Vui lòng nhập 4 số cuối mã vé hoặc quét QR để xác thực.'
+        : '<i class="ri-shield-check-line text-primary-600"></i> Đối chiếu <b>4 ký tự cuối</b> hoặc <b>mã QR vé điện tử</b> trước khi xác nhận khách nhận sân.';
+      if (badgeEl) {
+        badgeEl.textContent = maskedCode;
+        badgeEl.className = 'rounded-md border border-background-200 bg-background-50 px-2.5 py-1 font-mono text-xs font-bold text-foreground-800';
+      }
+    } else if (!strict && res.typing) {
+      statusEl.className = 'rounded-lg border border-background-200 bg-background-50 px-3 py-2.5 text-xs text-foreground-600';
+      statusEl.innerHTML = '<i class="ri-edit-line text-primary-600"></i> Nhập đủ 4 số cuối hoặc toàn bộ mã vé để kiểm tra...';
+    } else {
+      statusEl.className = 'rounded-lg border border-accent-300 bg-accent-50 px-3 py-2.5 text-xs font-semibold text-accent-800';
+      statusEl.innerHTML = `<i class="ri-close-circle-fill text-accent-600"></i> Mã <b>${esc(res.candidate)}</b> không khớp với đơn của ${esc(b.customerName)}. Vui lòng kiểm tra lại vé!`;
+      if (badgeEl) {
+        badgeEl.textContent = maskedCode;
+        badgeEl.className = 'rounded-md border border-background-200 bg-background-50 px-2.5 py-1 font-mono text-xs font-bold text-foreground-800';
+      }
+    }
+    return res;
+  };
+
+  const closeScannerUi = () => {
+    stopCamera();
+    qrWrap.classList.add('hidden');
+  };
+
+  const submitCheckIn = async () => {
+    if (submitting) return;
+    const res = paintStatus(true);
+    if (!res.matched) {
+      inputEl.focus();
+      inputEl.select();
+      return;
+    }
+    submitting = true;
+    setBusy(submitBtn, true, 'Đang xác nhận...');
+    try {
+      const updated = await checkIn(b, res.candidate);
+      if (updated) {
+        closeScannerUi();
+        m.close();
+      } else {
+        setBusy(submitBtn, false);
+      }
+    } finally {
+      submitting = false;
+    }
+  };
+
+  inputEl.addEventListener('input', () => paintStatus(false));
+  formEl.addEventListener('submit', (e) => {
+    e.preventDefault();
+    submitCheckIn();
+  });
+  submitBtn.addEventListener('click', submitCheckIn);
+  qrStopBtn.addEventListener('click', closeScannerUi);
+
+  qrBtn.addEventListener('click', () => {
+    if (!qrWrap.classList.contains('hidden')) {
+      closeScannerUi();
+      return;
+    }
+    qrWrap.classList.remove('hidden');
+    qrBox.innerHTML = '<span><i class="ri-camera-lens-line text-2xl text-primary-400 animate-pulse block mb-1"></i>Đang mở camera quét QR...</span>';
+    loadScript('https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js')
+      .then(() => {
+        if (!window.Html5Qrcode) throw new Error('Không tải được thư viện camera.');
+        scanner = new window.Html5Qrcode('ck-qr-box');
+        return scanner.start(
+          { facingMode: 'environment' },
+          { fps: 10, qrbox: { width: 200, height: 200 } },
+          (decodedText) => {
+            closeScannerUi();
+            const parsed = parseTicketPayload(decodedText);
+            const scannedCode = parsed.code || decodedText.trim();
+            inputEl.value = scannedCode;
+            const res = paintStatus(true);
+            if (res.matched) {
+              toast(`Mã QR hợp lệ (${b.code}), đang xác nhận nhận sân...`);
+              submitCheckIn();
+            } else {
+              toast(`Mã QR (${scannedCode || '?'}) không khớp với đơn này!`, 'error');
+              inputEl.focus();
+            }
+          },
+          () => {}
+        );
+      })
+      .catch(() => {
+        if (qrBox) {
+          qrBox.innerHTML = '<div class="p-4 text-accent-300 text-xs text-center"><i class="ri-error-warning-line text-2xl mb-1 block"></i><p class="font-bold">Không thể mở camera</p><p class="mt-1 text-foreground-300">Vui lòng cấp quyền camera hoặc nhập 4 số cuối mã vé ở ô bên trên.</p></div>';
+        }
+      });
+  });
+
+  setTimeout(() => inputEl.focus(), 40);
+}
+
 export function bookingStatusPill(b) {
   if ((b.status === 'pending' || b.status === 'confirmed') && b.source === 'online' && b.approvedAt && b.paymentStatus === 'unpaid' && b.holdExpiresAt) {
     return `<span class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold whitespace-nowrap st-hold"><span class="h-1.5 w-1.5 rounded-full st-dot-hold animate-pulse"></span>Đã duyệt · Chờ cọc 15p</span>`;
   }
+  if (b.status === 'cancelled' && b.cancelledBy === 'customer') {
+    return `<span class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold whitespace-nowrap st-cancelled"><span class="h-1.5 w-1.5 rounded-full bg-current"></span>Khách hủy sân</span>`;
+  }
   return statusBadge(b.status);
+}
+
+export function needsManualRefund(b) {
+  return b && b.status === 'cancelled'
+    && ['refund_pending', 'deposit_paid', 'paid', 'deposit_claimed'].includes(b.paymentStatus)
+    && ((Number(b.depositAmount) || 0) > 0 || b.paymentStatus === 'paid' || b.paymentStatus === 'refund_pending');
+}
+
+function refundStatusBadgeOwner(b) {
+  const amt = Number(b.refundInfo?.amount) || (b.paymentStatus === 'paid' ? Number(b.totalPrice) : Number(b.depositAmount)) || 0;
+  if (b.paymentStatus === 'refund_pending' || needsManualRefund(b)) {
+    return `<span class="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-800"><i class="ri-time-line"></i>Chờ hoàn tiền cọc${amt ? ` ${money(amt)}` : ''}</span>`;
+  }
+  if (b.paymentStatus === 'refunded') {
+    return `<span class="inline-flex items-center gap-1 rounded-full border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-800"><i class="ri-checkbox-circle-fill"></i>Đã hoàn cọc${amt ? ` ${money(amt)}` : ''}</span>`;
+  }
+  return '';
 }
 
 export function cancelActorText(b) {
@@ -110,7 +485,7 @@ export function cancelActorText(b) {
   if (b.cancelledBy === 'system') return 'Hệ thống hủy (quá hạn cọc 15p)';
   if (b.cancelledBy === 'owner' || (!b.cancelledBy && b.rejectReason)) return b.approvedAt ? 'Chủ sân đã hủy' : 'Chủ sân từ chối';
   if (b.cancelledBy && b.cancelledBy.startsWith('staff:')) return `Nhân viên hủy (${b.cancelledBy.slice(6)})`;
-  if (b.cancelledBy === 'customer' || (!b.cancelledBy && b.cancelReason)) return 'Khách tự hủy';
+  if (b.cancelledBy === 'customer' || (!b.cancelledBy && b.cancelReason)) return 'Khách hủy sân';
   return 'Đã hủy';
 }
 
@@ -287,11 +662,11 @@ export function openBookingDetail(b) {
   }
   // Nút xem hóa đơn trực tiếp cho thu ngân / quản lý
   btns.push(`<button type="button" data-act="invoice" class="${BTN_OUT}"><i class="ri-bill-line"></i>Hóa đơn</button>`);
-  if ((b.depositAmount > 0 || ['deposit_paid', 'paid', 'refunded'].includes(b.paymentStatus)) && (b.status === 'cancelled' || b.paymentStatus === 'refunded')) {
+  if ((b.depositAmount > 0 || ['deposit_paid', 'paid', 'deposit_claimed', 'refund_pending', 'refunded'].includes(b.paymentStatus)) && (b.status === 'cancelled' || b.paymentStatus === 'refunded')) {
     if (b.paymentStatus === 'refunded') {
-      btns.push(`<span class="inline-flex items-center gap-1 rounded bg-secondary-50 px-2.5 py-1 text-xs font-semibold text-secondary-800"><i class="ri-checkbox-circle-line"></i>Đã hoàn cọc</span>`);
+      btns.push(`<span class="inline-flex items-center gap-1 rounded border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-xs font-bold text-emerald-800"><i class="ri-checkbox-circle-fill"></i>Đã hoàn cọc</span>`);
     } else {
-      btns.push(`<button type="button" data-act="refund" class="${BTN_OUT} border-accent-300 text-accent-700 hover:bg-accent-50"><i class="ri-refund-2-line"></i>Hoàn cọc</button>`);
+      btns.push(`<button type="button" data-act="refund" class="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-amber-400 bg-amber-50 px-3.5 py-2 text-xs font-bold text-amber-900 hover:bg-amber-100"><i class="ri-hand-coin-line"></i>Hoàn cọc tay</button>`);
     }
   }
 
@@ -314,7 +689,8 @@ export function openBookingDetail(b) {
        ${b.promoCode ? row('Mã ưu đãi', `${esc(b.promoCode)} (-${money(b.discount)})`) : ''}
        ${row('Tổng tiền', `<b class="text-primary-700">${money(b.totalPrice)}</b>`)}
        ${b.depositAmount ? row('Tiền cọc', money(b.depositAmount)) : ''}
-       ${row('Thanh toán', esc(b.payment))}
+       ${row('Thanh toán', refundStatusBadgeOwner(b) || esc(b.payment))}
+       ${b.refundInfo && (b.refundInfo.bankName || b.refundInfo.bank || b.refundInfo.bankAccount || b.refundInfo.account) ? row('TK nhận hoàn cọc', `<span class="font-medium">${esc([b.refundInfo.bankName || b.refundInfo.bank, b.refundInfo.bankAccount || b.refundInfo.account, (b.refundInfo.bankHolder || b.refundInfo.name) ? `(${b.refundInfo.bankHolder || b.refundInfo.name})` : ''].filter(Boolean).join(' · '))}</span>`) : ''}
        ${b.note ? row('Ghi chú', `<span class="whitespace-pre-line">${esc(b.note)}</span>`) : ''}
        ${b.rejectReason ? row('Lý do từ chối / hủy', `<span class="text-rose-700">${esc(b.rejectReason)}</span>`) : ''}
        ${b.cancelReason ? row('Lý do hủy đơn', `<span class="text-rose-700">${esc(b.cancelReason)}</span>`) : ''}
@@ -339,7 +715,7 @@ export function openBookingDetail(b) {
     if (act === 'approve') approveBooking(b);
     if (act === 'reject') rejectBooking(b);
     if (act === 'cancel') rejectBooking(b, true);
-    if (act === 'checkin') checkIn(b);
+    if (act === 'checkin') openCheckInModal(b);
     if (act === 'edit') openEditBookingModal(b);
     if (act === 'reschedule') openRescheduleModal(b);
     if (act === 'refund') openRefundModal(b);
@@ -347,15 +723,36 @@ export function openBookingDetail(b) {
   });
 }
 
-export function openEditBookingModal(b) {
-  const court = courtById(b.courtId);
-  const canEditSchedule = ['pending', 'confirmed'].includes(b.status) && Boolean(court);
+export async function openEditBookingModal(b) {
+  if (!Array.isArray(S.services)) {
+    try { S.services = await api('owner', 'services'); } catch { S.services = []; }
+  }
+  const initCourt = courtById(b.courtId) || (S.courts || [])[0] || null;
+  const canEditSchedule = ['pending', 'confirmed'].includes(b.status) && Boolean(initCourt);
   const parsed = parseBookingAttributes(b.courtName, b.note);
-  const types = court?.fieldTypes?.length ? court.fieldTypes : (b.sport === 'football' ? ['Sân 5 người', 'Sân 7 người'] : ['Sân tiêu chuẩn', 'Sân VIP']);
+  const initTypes = initCourt?.fieldTypes?.length ? initCourt.fieldTypes : (b.sport === 'football' ? ['Sân 5 người', 'Sân 7 người'] : ['Sân tiêu chuẩn', 'Sân VIP']);
   const curDur = [60, 90, 120].includes(Number(b.durationMinutes)) ? Number(b.durationMinutes) : 60;
   const curStart = b.startSlot || (b.slots && b.slots[0]) || '18:00';
-  const curField = parsed.fieldType || types[0];
+  const curField = parsed.fieldType || initTypes[0];
   const curSpace = parsed.spaceType || (b.sport === 'badminton' ? 'indoor' : 'outdoor');
+
+  const initExtras = Array.isArray(b.extras) ? b.extras.map((x) => {
+    const qty = Math.max(1, Number(x.quantity) || 1);
+    const price = Number(x.price) || (Number(x.total) ? Math.round(Number(x.total) / qty) : 0);
+    return {
+      id: String(x.id || ''),
+      variantId: String(x.variantId || ''),
+      label: String(x.label || x.name || 'Dịch vụ'),
+      variantName: String(x.variantName || ''),
+      price,
+      quantity: qty,
+      isCustom: Boolean(x.isCustom || !x.id || String(x.id).startsWith('custom-')),
+    };
+  }) : [];
+  const oldExtrasSum = initExtras.reduce((acc, x) => acc + x.price * x.quantity, 0);
+  const fixedCourtFee = Math.max(0, (Number(b.baseTotal) || Number(b.totalPrice) || 0) - oldExtrasSum);
+
+  const availServices = (S.services || []).filter((s) => s.active !== false);
 
   const m = modal(
     `Sửa đơn ${esc(b.code)}`,
@@ -368,11 +765,15 @@ export function openEditBookingModal(b) {
           <option value="unpaid" ${b.paymentStatus === 'unpaid' ? 'selected' : ''}>Chưa thanh toán / Chờ cọc</option>
           <option value="deposit_paid" ${b.paymentStatus === 'deposit_paid' ? 'selected' : ''}>Đã nhận cọc</option>
           <option value="paid" ${b.paymentStatus === 'paid' ? 'selected' : ''}>Đã thu đủ</option>
+          <option value="refund_pending" ${b.paymentStatus === 'refund_pending' ? 'selected' : ''}>Chờ hoàn tiền cọc</option>
           <option value="refunded" ${b.paymentStatus === 'refunded' ? 'selected' : ''}>Đã hoàn cọc</option>
         </select>
       </div>
       ${canEditSchedule ? `
-        <div><label class="${LABEL}">Ngày chơi</label><input type="date" name="date" min="${TODAY}" value="${esc(b.date)}" class="${INPUT}"></div>
+        <div class="sm:col-span-2"><label class="${LABEL}">Sân đặt</label>
+          <select name="courtId" class="${INPUT}">${(S.courts || []).map((c) => `<option value="${esc(c.id)}" ${c.id === initCourt.id ? 'selected' : ''}>${esc(c.name)} (${esc(c.sportLabel)})</option>`).join('')}</select>
+        </div>
+        <div><label class="${LABEL}">Ngày chơi</label><input type="date" name="date" value="${esc(b.date)}" class="${INPUT}"></div>
         <div><label class="${LABEL}">Thời lượng</label>
           <select name="durationMinutes" class="${INPUT}">
             <option value="60" ${curDur === 60 ? 'selected' : ''}>60 phút (1 giờ)</option>
@@ -381,18 +782,49 @@ export function openEditBookingModal(b) {
           </select>
         </div>
         <div><label class="${LABEL}">Hạng sân / Kích thước</label>
-          <select name="fieldType" class="${INPUT}">${types.map((t) => `<option value="${esc(t)}" ${t === curField ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>
+          <select name="fieldType" class="${INPUT}">${initTypes.map((t) => `<option value="${esc(t)}" ${t === curField ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>
         </div>
         <div><label class="${LABEL}">Không gian sân</label>
           <select name="spaceType" class="${INPUT}">
-            ${court.sport === 'badminton'
+            ${initCourt.sport === 'badminton'
               ? `<option value="indoor" selected>Trong nhà</option>`
               : `<option value="outdoor" ${curSpace === 'outdoor' ? 'selected' : ''}>Ngoài trời</option><option value="indoor" ${curSpace === 'indoor' ? 'selected' : ''}>Có mái che (+30k/h)</option>`}
           </select>
         </div>
         <div class="sm:col-span-2"><label class="${LABEL}">Giờ bắt đầu</label><select name="startSlot" class="${INPUT}"></select></div>
       ` : ''}
-      <div class="sm:col-span-2"><label class="${LABEL}">Ghi chú đơn</label><textarea name="note" rows="3" class="${INPUT}" placeholder="Ghi chú nội bộ hoặc yêu cầu của khách...">${esc(b.note || '')}</textarea></div>
+
+      <div><label class="${LABEL}">Giảm giá (đ)</label><input type="number" name="discount" min="0" step="1000" value="${Number(b.discount || 0)}" class="${INPUT}"></div>
+      <div><label class="${LABEL}">Tiền cọc (đ)</label><input type="number" name="depositAmount" min="0" step="1000" value="${Number(b.depositAmount || 0)}" class="${INPUT}"></div>
+
+      <div class="sm:col-span-2 rounded-lg border border-background-200 bg-background-50 p-3 space-y-2.5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <p class="text-xs font-bold uppercase tracking-wide text-foreground-700"><i class="ri-cup-line text-primary-600 mr-1"></i>Dịch vụ &amp; Đồ uống kèm theo</p>
+          <span id="ed-extras-sum" class="text-xs font-bold text-primary-700"></span>
+        </div>
+
+        <div id="ed-extras-list" class="space-y-1.5"></div>
+
+        ${availServices.length ? `
+          <div class="grid grid-cols-1 gap-2 border-t border-background-200 pt-2.5 sm:grid-cols-[1.4fr_1fr_70px_auto]">
+            <select id="ed-svc-pick" class="${INPUT} py-1.5 text-xs">
+              <option value="">-- Chọn đồ uống / dịch vụ có sẵn --</option>
+              ${availServices.map((s) => `<option value="${esc(s.id)}">${esc(s.name)} (${money(s.price)})</option>`).join('')}
+            </select>
+            <select id="ed-var-pick" class="${INPUT} hidden py-1.5 text-xs"></select>
+            <input type="number" id="ed-svc-qty" min="1" value="1" class="${INPUT} py-1.5 text-center text-xs" title="Số lượng">
+            <button type="button" id="ed-btn-add-svc" class="${BTN_SM_PRI} py-1.5"><i class="ri-add-line"></i>Thêm</button>
+          </div>` : ''}
+
+        <div class="grid grid-cols-1 gap-2 border-t border-dashed border-background-300 pt-2.5 sm:grid-cols-[1.5fr_110px_70px_auto]">
+          <input type="text" id="ed-cust-name" class="${INPUT} py-1.5 text-xs" placeholder="Thêm đồ uống / sản phẩm khác (VD: Bò húc, Trà đá...)">
+          <input type="number" id="ed-cust-price" min="0" step="1000" class="${INPUT} py-1.5 text-xs" placeholder="Đơn giá (đ)">
+          <input type="number" id="ed-cust-qty" min="1" value="1" class="${INPUT} py-1.5 text-center text-xs" title="Số lượng">
+          <button type="button" id="ed-btn-add-custom" class="${BTN_SM} border-primary-300 bg-white text-primary-700 hover:bg-primary-50 py-1.5"><i class="ri-add-circle-line"></i>Thêm món khác</button>
+        </div>
+      </div>
+
+      <div class="sm:col-span-2"><label class="${LABEL}">Ghi chú đơn</label><textarea name="note" rows="2" class="${INPUT}" placeholder="Ghi chú nội bộ hoặc yêu cầu của khách...">${esc(b.note || '')}</textarea></div>
       <div data-edit-preview class="sm:col-span-2 rounded-md border border-primary-200 bg-primary-50 px-3 py-2 text-xs text-primary-800"></div>
     </form>`,
     `<button type="button" data-close class="${BTN_OUT}">Hủy</button><button type="button" data-ok class="${BTN}"><i class="ri-save-line"></i>Lưu thay đổi</button>`,
@@ -400,18 +832,157 @@ export function openEditBookingModal(b) {
   );
 
   const form = m.el.querySelector('#edit-booking-form');
+  const courtSel = form.querySelector('select[name="courtId"]');
+  const fieldSel = form.querySelector('select[name="fieldType"]');
+  const spaceSel = form.querySelector('select[name="spaceType"]');
   const slotSel = form.querySelector('select[name="startSlot"]');
   const preview = m.el.querySelector('[data-edit-preview]');
+  const extrasListEl = m.el.querySelector('#ed-extras-list');
+  const extrasSumEl = m.el.querySelector('#ed-extras-sum');
+  const svcPick = m.el.querySelector('#ed-svc-pick');
+  const varPick = m.el.querySelector('#ed-var-pick');
+  const svcQtyEl = m.el.querySelector('#ed-svc-qty');
+  const editExtras = [...initExtras];
+  let prevCourtId = initCourt ? initCourt.id : '';
+
+  const renderExtrasList = () => {
+    const sum = editExtras.reduce((acc, x) => acc + x.price * x.quantity, 0);
+    if (extrasSumEl) extrasSumEl.textContent = sum > 0 ? `Tổng dịch vụ: ${money(sum)}` : 'Chưa chọn dịch vụ';
+    if (!editExtras.length) {
+      extrasListEl.innerHTML = '<p class="text-[11px] text-foreground-500">Chưa có đồ uống hay dịch vụ kèm theo. Chọn ở danh mục bên dưới hoặc nhập món khác.</p>';
+      return;
+    }
+    extrasListEl.innerHTML = editExtras.map((x, idx) => `
+      <div class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-background-200 bg-white px-2.5 py-1.5 text-xs">
+        <div class="min-w-0 flex-1">
+          <span class="font-semibold text-foreground-900">${esc(x.label)}</span>
+          ${x.variantName ? `<span class="ml-1 rounded bg-primary-50 px-1.5 py-0.5 text-[10px] font-medium text-primary-700">${esc(x.variantName)}</span>` : ''}
+          ${x.isCustom ? '<span class="ml-1 rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-800">Ngoài menu</span>' : ''}
+          <span class="ml-1 text-foreground-500">(${money(x.price)})</span>
+        </div>
+        <div class="flex items-center gap-1.5">
+          <button type="button" data-ed-step="-1" data-idx="${idx}" class="flex h-6 w-6 cursor-pointer items-center justify-center rounded border border-background-300 bg-background-50 hover:bg-background-100">−</button>
+          <span class="w-6 text-center font-bold">${x.quantity}</span>
+          <button type="button" data-ed-step="1" data-idx="${idx}" class="flex h-6 w-6 cursor-pointer items-center justify-center rounded border border-background-300 bg-background-50 hover:bg-background-100">+</button>
+          <span class="w-20 text-right font-bold text-primary-700">${money(x.price * x.quantity)}</span>
+          <button type="button" data-ed-del="${idx}" class="ml-1 flex h-6 w-6 cursor-pointer items-center justify-center rounded border border-accent-200 bg-accent-50 text-accent-700 hover:bg-accent-100" title="Xóa món"><i class="ri-close-line"></i></button>
+        </div>
+      </div>`).join('');
+  };
+
+  const syncServiceVariants = () => {
+    if (!svcPick || !varPick) return;
+    const svc = availServices.find((s) => s.id === svcPick.value);
+    const vars = svc && svc.hasVariants && Array.isArray(svc.variants) ? svc.variants.filter((v) => v.active !== false) : [];
+    if (vars.length) {
+      varPick.classList.remove('hidden');
+      varPick.innerHTML = vars.map((v) => `<option value="${esc(v.id)}">${esc(v.name)} (${money(v.price)})</option>`).join('');
+    } else {
+      varPick.classList.add('hidden');
+      varPick.innerHTML = '';
+    }
+  };
+  svcPick?.addEventListener('change', syncServiceVariants);
+
+  m.el.querySelector('#ed-btn-add-svc')?.addEventListener('click', () => {
+    const svc = availServices.find((s) => s.id === svcPick?.value);
+    if (!svc) return toast('Vui lòng chọn một dịch vụ/đồ uống trong danh sách.', 'warning');
+    const qty = Math.max(1, Number(svcQtyEl?.value || 1));
+    const vid = varPick && !varPick.classList.contains('hidden') ? varPick.value : '';
+    const vObj = vid ? (svc.variants || []).find((v) => v.id === vid) : null;
+    const existing = editExtras.find((x) => !x.isCustom && x.id === svc.id && x.variantId === (vObj?.id || ''));
+    if (existing) {
+      existing.quantity += qty;
+    } else {
+      editExtras.push({
+        id: svc.id,
+        variantId: vObj ? vObj.id : '',
+        label: svc.name,
+        variantName: vObj ? vObj.name : '',
+        price: vObj ? Number(vObj.price) : Number(svc.price),
+        quantity: qty,
+        isCustom: false,
+      });
+    }
+    if (svcQtyEl) svcQtyEl.value = '1';
+    renderExtrasList();
+    refreshEditPreview();
+  });
+
+  m.el.querySelector('#ed-btn-add-custom')?.addEventListener('click', () => {
+    const nameEl = m.el.querySelector('#ed-cust-name');
+    const priceEl = m.el.querySelector('#ed-cust-price');
+    const qtyEl = m.el.querySelector('#ed-cust-qty');
+    const cName = (nameEl?.value || '').trim();
+    const cPrice = Math.max(0, Number(priceEl?.value || 0));
+    const cQty = Math.max(1, Number(qtyEl?.value || 1));
+    if (cName.length < 2) return toast('Nhập tên sản phẩm / đồ uống khác (ít nhất 2 ký tự).', 'warning');
+    editExtras.push({
+      id: `custom-${Date.now().toString(36)}`,
+      variantId: '',
+      label: cName,
+      variantName: '',
+      price: cPrice,
+      quantity: cQty,
+      isCustom: true,
+    });
+    if (nameEl) nameEl.value = '';
+    if (priceEl) priceEl.value = '';
+    if (qtyEl) qtyEl.value = '1';
+    renderExtrasList();
+    refreshEditPreview();
+  });
+
+  extrasListEl.addEventListener('click', (ev) => {
+    const stepBtn = ev.target.closest('[data-ed-step]');
+    if (stepBtn) {
+      const idx = Number(stepBtn.dataset.idx);
+      const d = Number(stepBtn.dataset.edStep);
+      if (editExtras[idx]) {
+        editExtras[idx].quantity = Math.max(1, editExtras[idx].quantity + d);
+        renderExtrasList();
+        refreshEditPreview();
+      }
+      return;
+    }
+    const delBtn = ev.target.closest('[data-ed-del]');
+    if (delBtn) {
+      const idx = Number(delBtn.dataset.edDel);
+      editExtras.splice(idx, 1);
+      renderExtrasList();
+      refreshEditPreview();
+    }
+  });
+
+  const syncCourtSelects = (pickedCourt) => {
+    if (!pickedCourt || !fieldSel || !spaceSel) return;
+    const types = pickedCourt.fieldTypes?.length ? pickedCourt.fieldTypes : (pickedCourt.sport === 'football' ? ['Sân 5 người', 'Sân 7 người'] : ['Sân tiêu chuẩn', 'Sân VIP']);
+    fieldSel.innerHTML = types.map((t) => `<option value="${esc(t)}">${esc(t)}</option>`).join('');
+    spaceSel.innerHTML = pickedCourt.sport === 'badminton'
+      ? '<option value="indoor">Trong nhà</option>'
+      : '<option value="outdoor">Ngoài trời</option><option value="indoor">Có mái che (+30k/h)</option>';
+  };
 
   const refreshEditPreview = () => {
     const f = formData(form);
+    const extrasSum = editExtras.reduce((acc, x) => acc + x.price * x.quantity, 0);
+    const disc = Math.max(0, Number(f.discount || 0));
+
     if (!canEditSchedule || !slotSel) {
-      preview.innerHTML = `Mã đơn <b>${esc(b.code)}</b> · Tổng tiền hiện tại: <b>${money(b.totalPrice)}</b>`;
+      const newTotal = Math.max(0, fixedCourtFee + extrasSum - disc);
+      preview.innerHTML = `Tiền sân <b>${money(fixedCourtFee)}</b>${extrasSum ? ` + Dịch vụ/Đồ uống <b>${money(extrasSum)}</b>` : ''}${disc ? ` − Giảm giá <b>${money(disc)}</b>` : ''} → Tổng mới: <b class="text-primary-700">${money(newTotal)}</b>`;
       return;
     }
-    const dur = Number(f.durationMinutes || 60);
+
+    const pickedCourt = courtById(courtSel?.value || initCourt.id) || initCourt;
+    if (pickedCourt.id !== prevCourtId) {
+      prevCourtId = pickedCourt.id;
+      syncCourtSelects(pickedCourt);
+    }
+    const fNow = formData(form);
+    const dur = Number(fNow.durationMinutes || 60);
     const prevChoice = slotSel.value || curStart;
-    const { slots, unavailableMap } = computeStartSlotIssues(court, f.date, dur, f.fieldType, f.spaceType, b.id);
+    const { slots, unavailableMap } = computeStartSlotIssues(pickedCourt, fNow.date, dur, fNow.fieldType, fNow.spaceType, b.id);
     const availableSlots = slots.filter((s) => !unavailableMap[s]);
     slotSel.innerHTML = slots.map((s) => {
       const reason = unavailableMap[s];
@@ -419,13 +990,16 @@ export function openEditBookingModal(b) {
     }).join('');
     if (!availableSlots.includes(slotSel.value) && availableSlots.length) slotSel.value = availableSlots[0];
     const pickedStart = slotSel.value || prevChoice;
-    const extrasSum = (b.extras || []).reduce((acc, x) => acc + Number(x.total || x.price || 0), 0);
-    const courtFee = calcOwnerCourtPrice(court, pickedStart, dur, f.fieldType, f.spaceType, 'single');
-    const newTotal = Math.max(0, courtFee + extrasSum - Number(b.discount || 0));
-    preview.innerHTML = `Khung mới: <b>${formatRangeTime(pickedStart, dur)}</b> (${longDate(f.date)}) · Tiền sân <b>${money(courtFee)}</b>${extrasSum ? ` + Dịch vụ <b>${money(extrasSum)}</b>` : ''} → Tổng mới: <b class="text-primary-700">${money(newTotal)}</b>`;
+    const courtFee = calcOwnerCourtPrice(pickedCourt, pickedStart, dur, fNow.fieldType, fNow.spaceType, 'single');
+    const newTotal = Math.max(0, courtFee + extrasSum - disc);
+    preview.innerHTML = `${esc(pickedCourt.name)} · <b>${formatRangeTime(pickedStart, dur)}</b> (${longDate(fNow.date)}) · Tiền sân <b>${money(courtFee)}</b>${extrasSum ? ` + Dịch vụ <b>${money(extrasSum)}</b>` : ''}${disc ? ` − Giảm <b>${money(disc)}</b>` : ''} → Tổng mới: <b class="text-primary-700">${money(newTotal)}</b>`;
   };
 
+  renderExtrasList();
   form.addEventListener('change', refreshEditPreview);
+  form.addEventListener('input', (ev) => {
+    if (['discount', 'depositAmount'].includes(ev.target.name)) refreshEditPreview();
+  });
   refreshEditPreview();
 
   m.el.querySelector('[data-ok]').addEventListener('click', async (e) => {
@@ -433,12 +1007,27 @@ export function openEditBookingModal(b) {
     if ((f.customerName || '').trim().length < 2) return toast('Tên khách hàng cần ít nhất 2 ký tự.', 'error');
     setBusy(e.currentTarget, true, 'Đang lưu...');
     try {
-      const updated = await api('owner', 'booking_edit', { id: b.id, ...f });
+      const updated = await api('owner', 'booking_edit', {
+        id: b.id,
+        ...f,
+        discount: Number(f.discount || 0),
+        depositAmount: Number(f.depositAmount || 0),
+        extras: editExtras.map((x) => ({
+          id: x.id,
+          variantId: x.variantId,
+          label: x.label,
+          variantName: x.variantName,
+          price: x.price,
+          quantity: x.quantity,
+          total: x.price * x.quantity,
+          isCustom: x.isCustom,
+        })),
+      });
       const idx = S.bookings.findIndex((x) => x.id === b.id);
       if (idx >= 0 && updated) S.bookings[idx] = updated;
       refreshBadges();
       m.close();
-      toast(`Đã cập nhật thông tin đơn ${b.code}.`);
+      toast(`Đã cập nhật đầy đủ thông tin đơn ${b.code}.`);
       rerender();
     } catch (err) {
       setBusy(e.currentTarget, false);
@@ -518,47 +1107,142 @@ export function openRescheduleModal(b) {
 }
 
 export function openRefundModal(b) {
-  const dep = b.depositAmount || Math.round(b.totalPrice * 0.3);
+  let rf = b.refundInfo && typeof b.refundInfo === 'object' ? { ...b.refundInfo } : {};
+  // Tự tìm STK từ đơn trước của cùng SĐT khách nếu đơn hiện tại chưa có
+  if (!rf.bankAccount && b.customerPhone) {
+    const prev = (S.bookings || []).find((x) => x.id !== b.id && x.customerPhone === b.customerPhone && x.refundInfo?.bankAccount);
+    if (prev?.refundInfo) {
+      rf = { ...prev.refundInfo, note: rf.note || '' };
+    }
+  }
+  // Tự suy ra bankBin từ bankName nếu dữ liệu cũ chỉ lưu tên ngân hàng
+  if (!rf.bankBin && rf.bankName) {
+    const lower = rf.bankName.toLowerCase();
+    const foundBank = VIETQR_BANKS.find((bk) => bk.name.toLowerCase() === lower || bk.code.toLowerCase() === lower || lower.includes(bk.name.toLowerCase()));
+    if (foundBank) rf.bankBin = foundBank.bin;
+  }
+
+  const dep = paidRefundBase(b);
+  const bankSummary = (rf.bankAccount || rf.bankName)
+    ? `${esc(rf.bankName || '—')} · STK <b>${esc(rf.bankAccount || '—')}</b>${rf.bankHolder ? ` (${esc(rf.bankHolder)})` : ''}`
+    : '';
   const m = modal(
-    `Hoàn cọc đơn ${esc(b.code)}`,
-    `<form id="refund-form" class="space-y-3">
-      <div class="rounded-md border border-accent-200 bg-accent-50 p-3 text-xs leading-relaxed text-accent-950">
-        <p class="font-bold">Khách hàng: ${esc(b.customerName)} (${esc(b.customerPhone || '—')})</p>
-        <p class="mt-0.5">Sân: ${esc(b.courtName)} · Ngày: ${longDate(b.date)}</p>
-        <p class="mt-0.5">Tiền cọc ban đầu: <b class="text-accent-800">${money(dep)}</b></p>
+    `Hoàn cọc tay đơn ${esc(b.code)}`,
+    `<form id="refund-form" class="space-y-3.5">
+      <div class="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs leading-relaxed text-amber-950">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <p class="font-bold text-sm">Khách hàng: ${esc(b.customerName)} ${b.customerPhone ? `(${esc(b.customerPhone)})` : ''}</p>
+          <span class="rounded-full bg-amber-200/80 px-2.5 py-0.5 font-extrabold text-amber-950">Cần hoàn: ${money(dep)}</span>
+        </div>
+        <p class="mt-0.5 text-amber-900">Sân: ${esc(b.courtName)} · Ngày: ${longDate(b.date)} (${slotText(b)})</p>
+        ${bankSummary
+          ? `<div class="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-emerald-200 bg-white px-2.5 py-2 text-emerald-900">
+               <span><b><i class="ri-bank-card-line mr-1"></i>TK khách nhận hoàn:</b> ${bankSummary}</span>
+               ${rf.bankAccount ? `<button type="button" id="rf-copy-acc" class="cursor-pointer rounded border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-800 hover:bg-emerald-100"><i class="ri-file-copy-line"></i> Chép STK</button>` : ''}
+             </div>`
+          : `<p class="mt-2 rounded-md border border-amber-200 bg-white/80 px-2.5 py-1.5 text-[11px] text-amber-800"><i class="ri-information-line mr-1"></i>Khách chưa nhập STK lúc hủy đơn — vui lòng liên hệ khách lấy STK rồi điền bên dưới (hoặc chọn Tiền mặt).</p>`}
       </div>
-      <div>
-        <label class="${LABEL}">Số tiền hoàn lại cho khách (đ)</label>
-        <input type="number" name="amount" min="1000" step="5000" value="${dep}" class="${INPUT}">
+
+      <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+        <div>
+          <label class="${LABEL}">Số tiền đã hoàn cho khách (đ) *</label>
+          <input type="number" name="amount" data-rf-amount min="1000" step="5000" value="${dep}" class="${INPUT}">
+        </div>
+        <div>
+          <label class="${LABEL}">Hình thức hoàn tiền *</label>
+          <select name="method" data-rf-method class="${INPUT}">
+            <option value="transfer">Chuyển khoản ngân hàng</option>
+            <option value="vietqr">VietQR / Ví điện tử</option>
+            <option value="cash">Tiền mặt tại sân</option>
+          </select>
+        </div>
       </div>
-      <div>
-        <label class="${LABEL}">Phương thức hoàn tiền</label>
-        <select name="method" class="${INPUT}">
-          <option value="transfer">Chuyển khoản ngân hàng</option>
-          <option value="cash">Tiền mặt tại sân</option>
-          <option value="vietqr">VietQR / Ví điện tử</option>
-        </select>
+
+      <div id="rf-bank-fields" class="space-y-2.5 rounded-lg border border-background-200 bg-background-50 p-3">
+        <p class="text-[11px] font-bold uppercase tracking-wide text-foreground-600"><i class="ri-bank-line mr-1 text-primary-600"></i>Thông tin tài khoản nhận tiền của khách</p>
+        <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+          <div>
+            <label class="${LABEL}">Ngân hàng nhận <span data-rf-req class="text-accent-600">*</span></label>
+            <select name="bankBin" data-rf-bank class="${INPUT}">${refundBankOptions(rf.bankBin || '', rf.bankName || '')}</select>
+          </div>
+          <div>
+            <label class="${LABEL}">Số tài khoản khách <span data-rf-req class="text-accent-600">*</span></label>
+            <input name="bankAccount" data-rf-acc value="${esc(rf.bankAccount || '')}" class="${INPUT} font-mono" placeholder="VD: 0388888888">
+          </div>
+        </div>
+        <div>
+          <label class="${LABEL}">Tên chủ tài khoản</label>
+          <input name="bankHolder" data-rf-holder value="${esc(rf.bankHolder || '')}" class="${INPUT} uppercase" placeholder="VD: NGUYEN VAN A">
+        </div>
       </div>
+
       <div>
-        <label class="${LABEL}">Ghi chú hoàn cọc</label>
-        <input name="note" class="${INPUT}" placeholder="Số TK khách, ngân hàng, mã tham chiếu...">
+        <label class="${LABEL}">Ghi chú / Mã giao dịch chuyển khoản</label>
+        <input name="note" value="${esc(rf.note || '')}" class="${INPUT}" placeholder="VD: FT24339... hoặc đã hoàn tiền mặt tại quầy">
+      </div>
+
+      <div data-qr-box class="hidden rounded-lg border border-emerald-300 bg-emerald-50 p-3 text-center">
+        <p class="text-xs font-bold text-emerald-900"><i class="ri-qr-code-line mr-1"></i>Quét mã VietQR để chuyển khoản hoàn cọc cho khách</p>
+        <img data-qr-img alt="VietQR hoàn tiền" class="mx-auto mt-2 h-44 w-44 rounded border border-background-200 bg-white object-contain p-1">
+        <p data-qr-meta class="mt-1.5 text-[11px] font-medium text-emerald-800"></p>
       </div>
     </form>`,
-    `<button type="button" data-close class="${BTN_OUT}">Hủy</button><button type="button" data-ok class="${BTN} !bg-accent-600 hover:!bg-accent-700"><i class="ri-check-line"></i>Xác nhận đã hoàn</button>`,
-    'max-w-md',
+    `<button type="button" data-close class="${BTN_OUT}">Hủy</button><button type="button" data-ok class="${BTN} !bg-emerald-600 hover:!bg-emerald-700"><i class="ri-checkbox-circle-line"></i>Xác nhận đã hoàn cọc</button>`,
+    'max-w-lg',
   );
+  bindVietQrPreview(m.el, b.code, () => m.el.querySelector('[data-rf-amount]')?.value || dep);
+  m.el.querySelector('#rf-copy-acc')?.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(rf.bankAccount || '');
+      toast(`Đã chép STK ${rf.bankAccount}`);
+    } catch { toast('Không thể tự chép, vui lòng bôi đen để sao chép.'); }
+  });
+  const methodSel = m.el.querySelector('[data-rf-method]');
+  const bankBox = m.el.querySelector('#rf-bank-fields');
+  const syncMethodUi = () => {
+    const isCash = methodSel?.value === 'cash';
+    bankBox?.classList.toggle('opacity-60', isCash);
+    m.el.querySelectorAll('[data-rf-req]').forEach((el) => el.classList.toggle('hidden', isCash));
+  };
+  methodSel?.addEventListener('change', syncMethodUi);
+  syncMethodUi();
+
   m.el.querySelector('[data-ok]').addEventListener('click', async (e) => {
     const f = formData(m.el.querySelector('#refund-form'));
     const amount = Number(f.amount);
     if (!amount || amount <= 0) return toast('Số tiền hoàn phải lớn hơn 0.', 'error');
+    const bankEl = m.el.querySelector('[data-rf-bank]');
+    const bankName = bankEl?.selectedOptions?.[0]?.dataset?.name || '';
+    const bankAccount = (f.bankAccount || '').trim();
+    if (f.method !== 'cash') {
+      if (!f.bankBin) {
+        bankEl?.focus();
+        return toast('Vui lòng chọn ngân hàng nhận của khách (hoặc đổi sang Tiền mặt).', 'error');
+      }
+      if (!bankAccount) {
+        m.el.querySelector('[data-rf-acc]')?.focus();
+        return toast('Vui lòng nhập số tài khoản của khách để đối chiếu hoàn cọc.', 'error');
+      }
+    }
     setBusy(e.currentTarget, true, 'Đang lưu...');
     try {
-      const updated = await api('owner', 'refund_add', { bookingId: b.id, amount, method: f.method, note: f.note });
+      const updated = await api('owner', 'refund_add', {
+        bookingId: b.id,
+        amount,
+        method: f.method,
+        bankBin: f.bankBin || '',
+        bankName,
+        bankAccount,
+        bankHolder: (f.bankHolder || '').trim(),
+        note: f.note || '',
+      });
       const idx = S.bookings.findIndex((x) => x.id === b.id);
       if (idx >= 0 && updated) S.bookings[idx] = updated;
       else b.paymentStatus = 'refunded';
+      refreshBadges();
+      if (typeof window.__resetDeposits === 'function') window.__resetDeposits();
       m.close();
-      toast(`Đã ghi nhận hoàn ${money(amount)} cho đơn ${b.code}.`);
+      toast(`Đã chuyển đơn ${b.code} sang trạng thái Đã hoàn cọc (${money(amount)}).`);
       rerender();
     } catch (err) {
       setBusy(e.currentTarget, false);
@@ -824,11 +1508,15 @@ function bindBookingActions(root = main()) {
   });
   on(target, 'click', '[data-checkin]', (e, el) => {
     const b = find(el.dataset.checkin);
-    if (b) checkIn(b);
+    if (b) openCheckInModal(b);
   });
   on(target, 'click', '[data-edit]', (e, el) => {
     const b = find(el.dataset.edit);
     if (b) openEditBookingModal(b);
+  });
+  on(target, 'click', '[data-refund]', (e, el) => {
+    const b = find(el.dataset.refund);
+    if (b) openRefundModal(b);
   });
 }
 
@@ -1075,7 +1763,7 @@ export function renderBookings() {
     <div class="flex flex-col gap-3 md:flex-row md:items-end">
       <div class="flex-1"><label class="${LABEL}"><i class="ri-qr-scan-2-line text-primary-600"></i> Check-in nhanh bằng mã vé</label>
         <form id="quick-checkin" class="flex flex-wrap gap-2">
-          <input name="code" class="${INPUT} flex-1 min-w-[200px] font-mono uppercase placeholder:font-sans placeholder:normal-case" placeholder="Nhập mã vé hoặc dán nội dung QR (VD: BMT20261109-1234)">
+          <input name="code" class="${INPUT} flex-1 min-w-[200px] font-mono uppercase placeholder:font-sans placeholder:normal-case" placeholder="Nhập mã vé, 4 số cuối hoặc dán QR (VD: 9538 hoặc BMT20261109-1234)">
           <button class="${BTN}">Nhận sân</button>
           <button type="button" id="btn-scan-qr" class="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md bg-primary-600 px-3.5 py-2 text-xs font-bold text-white transition-colors hover:bg-primary-700 shadow-sm"><i class="ri-camera-lens-line text-base"></i> Quét QR Camera</button>
         </form>
@@ -1098,10 +1786,10 @@ export function renderBookings() {
         <td class="px-4 py-3"><button type="button" data-detail="${b.id}" class="font-mono text-xs font-bold text-primary-700 hover:underline">${esc(b.code)}</button><div class="mt-1">${sourceBadge(b)}</div></td>
         <td class="px-4 py-3"><p class="font-semibold text-foreground-950">${esc(b.customerName)}</p><p class="text-xs text-foreground-500">${esc(b.customerPhone || '—')}</p></td>
         <td class="px-4 py-3"><p class="font-medium text-foreground-900">${esc(b.courtName)}</p><p class="text-xs text-foreground-500">${dateText(b.date)} · ${slotText(b)}</p>${conflicts.has(b.id) ? '<p class="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-accent-700"><i class="ri-error-warning-line"></i>Trùng lịch</p>' : ''}</td>
-        <td class="px-4 py-3 text-right"><p class="font-semibold text-foreground-950">${money(b.totalPrice)}</p><p class="text-[11px] text-foreground-500">${esc(b.payment)}</p></td>
+        <td class="px-4 py-3 text-right"><p class="font-semibold text-foreground-950">${money(b.totalPrice)}</p>${refundStatusBadgeOwner(b) ? `<div class="mt-1 flex justify-end">${refundStatusBadgeOwner(b)}</div>` : `<p class="text-[11px] text-foreground-500">${esc(b.payment)}</p>`}</td>
         <td class="px-4 py-3">${bookingStatusPill(b)}${
           b.status === 'cancelled'
-            ? `<p class="mt-1 text-[11px] font-medium text-rose-700">${esc(cancelActorText(b))}</p>`
+            ? `<p class="mt-1 text-[11px] font-medium ${b.paymentStatus === 'refund_pending' || needsManualRefund(b) ? 'text-amber-700 font-semibold' : b.paymentStatus === 'refunded' ? 'text-emerald-700 font-semibold' : 'text-rose-700'}">${b.paymentStatus === 'refund_pending' || needsManualRefund(b) ? 'Chờ hoàn tiền cọc' : b.paymentStatus === 'refunded' ? 'Đã hoàn cọc' : esc(cancelActorText(b))}</p>`
             : b.checkedInAt
               ? '<p class="mt-1 text-[11px] font-semibold text-primary-700"><i class="ri-checkbox-circle-line"></i> Đã nhận sân</p>'
               : b.status === 'confirmed' && b.date <= TODAY
@@ -1115,7 +1803,9 @@ export function renderBookings() {
               : `<button type="button" data-detail="${b.id}" class="${BTN_SM}">Chi tiết</button><button type="button" data-edit="${b.id}" class="${BTN_SM}">Sửa</button><button type="button" data-cancel="${b.id}" class="${BTN_SM}">Hủy</button>`
             : b.status === 'confirmed'
               ? `<button type="button" data-detail="${b.id}" class="${BTN_SM}">Chi tiết</button><button type="button" data-edit="${b.id}" class="${BTN_SM}">Sửa</button>${!b.checkedInAt ? `<button type="button" data-checkin="${b.id}" class="${BTN_SM_PRI}">Check-in</button>` : ''}<button type="button" data-cancel="${b.id}" class="${BTN_SM}">Hủy</button>`
-              : `<button type="button" data-detail="${b.id}" class="${BTN_SM}">Chi tiết</button>`
+              : b.status === 'cancelled' && needsManualRefund(b)
+                ? `<button type="button" data-refund="${b.id}" class="inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-md border border-amber-400 bg-amber-50 px-2.5 py-1.5 text-xs font-bold text-amber-900 transition-colors hover:bg-amber-100"><i class="ri-hand-coin-line"></i>Hoàn cọc tay</button><button type="button" data-detail="${b.id}" class="${BTN_SM}">Chi tiết</button>`
+                : `<button type="button" data-detail="${b.id}" class="${BTN_SM}">Chi tiết</button>`
         }</div></td></tr>`).join('')}</tbody></table></div>`
       : `<div class="p-4">${emptyState('ri-calendar-close-line', 'Không có đơn phù hợp', 'Thử đổi bộ lọc hoặc xem tất cả đơn.')}</div>`}
   </div>`;
@@ -1159,6 +1849,13 @@ function loadScript(src) {
 }
 
 function openCameraScanner(onScanned) {
+  let scanner = null;
+  const stop = () => {
+    if (scanner) {
+      try { scanner.stop().catch(() => {}); } catch {}
+      scanner = null;
+    }
+  };
   const m = modal(
     '<span class="flex items-center gap-2"><i class="ri-qr-scan-2-line text-primary-600"></i> Quét camera vé QR Check-in</span>',
     `
@@ -1174,16 +1871,9 @@ function openCameraScanner(onScanned) {
       </div>
     `,
     '<button type="button" data-close class="rounded-md border border-background-300 px-4 py-2 text-xs font-semibold text-foreground-800 hover:bg-background-100">Đóng</button>',
-    'max-w-md'
+    'max-w-md',
+    stop,
   );
-
-  let scanner = null;
-  const stop = () => {
-    if (scanner) {
-      try { scanner.stop().catch(() => {}); } catch {}
-      scanner = null;
-    }
-  };
   m.el.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', stop));
 
   loadScript('https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js')
@@ -1508,47 +2198,220 @@ export function openCourtForm(court = null) {
   });
 }
 
+const courtViewState = { mode: 'list', status: 'all', sport: 'all', q: '' };
+
 export function renderCourts() {
   actions().innerHTML = `<button type="button" id="court-add" class="${BTN}"><i class="ri-add-line"></i>Thêm sân</button>`;
   actions().querySelector('#court-add').onclick = () => openCourtForm();
   const count = (id) => S.bookings.filter((b) => b.courtId === id && isActive(b)).length;
+
+  const totalAll = S.courts.length;
+  const totalActive = S.courts.filter((c) => c.status === 'active').length;
+  const totalPaused = totalAll - totalActive;
+
   main().innerHTML = `
-  ${S.courts.length ? `<div class="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">${S.courts.map((c) => `
-    <article class="${CARD} overflow-hidden">
-      <div class="relative h-40 bg-background-200"><img src="${esc(c.image)}" alt="${esc(c.name)}" class="h-full w-full object-cover" loading="lazy"><span class="absolute left-3 top-3">${statusBadge(c.status)}</span></div>
-      <div class="p-4">
-        <h3 class="font-heading text-base font-bold text-foreground-950">${esc(c.name)}</h3>
-        <p class="mt-1 flex items-start gap-1 text-xs text-foreground-500"><i class="ri-map-pin-line mt-0.5"></i>${esc(c.address || c.area)}</p>
-        <div class="mt-3 grid grid-cols-2 gap-2 text-xs">
-          <div class="rounded-md bg-background-100 px-2.5 py-2"><p class="text-foreground-500">Giá / giờ</p><p class="font-bold text-foreground-950">${money(c.pricePerHour)}${c.peakPrice > c.pricePerHour ? ` – ${money(c.peakPrice)}` : ''}</p></div>
-          <div class="rounded-md bg-background-100 px-2.5 py-2"><p class="text-foreground-500">Giờ mở cửa</p><p class="font-bold text-foreground-950">${c.openTime} - ${c.closeTime}</p></div>
-          <div class="rounded-md bg-background-100 px-2.5 py-2"><p class="text-foreground-500">Đánh giá</p><p class="font-bold text-foreground-950"><i class="ri-star-fill text-accent-500"></i> ${c.rating.toFixed(1)} (${c.reviewCount})</p></div>
-          <div class="rounded-md bg-background-100 px-2.5 py-2"><p class="text-foreground-500">Tổng đơn</p><p class="font-bold text-foreground-950">${count(c.id)}</p></div>
+  ${totalAll ? `
+    <div id="ow-courts-toolbar" class="mb-4 flex flex-col gap-3 rounded-lg border border-background-200 bg-white p-3.5 lg:flex-row lg:items-center lg:justify-between">
+      <div class="flex flex-wrap items-center gap-1.5">
+        <button type="button" data-c-status="all" class="${chip(courtViewState.status === 'all')}">Tất cả (${totalAll})</button>
+        <button type="button" data-c-status="active" class="${chip(courtViewState.status === 'active')}">Đang hoạt động (${totalActive})</button>
+        <button type="button" data-c-status="paused_group" class="${chip(courtViewState.status === 'paused_group')}">Bảo trì / Dừng (${totalPaused})</button>
+      </div>
+      <div class="flex flex-wrap items-center gap-2">
+        <select id="ow-court-sport" aria-label="Lọc theo môn" class="rounded-md border border-background-300 bg-white px-2.5 py-2 text-xs font-semibold text-foreground-800 outline-none focus:border-primary-500">
+          <option value="all" ${courtViewState.sport === 'all' ? 'selected' : ''}>Tất cả môn</option>
+          <option value="football" ${courtViewState.sport === 'football' ? 'selected' : ''}>Bóng đá</option>
+          <option value="badminton" ${courtViewState.sport === 'badminton' ? 'selected' : ''}>Cầu lông</option>
+        </select>
+        <div class="relative min-w-[200px] flex-1 sm:w-60 sm:flex-none">
+          <i class="ri-search-line pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm text-foreground-400"></i>
+          <input type="search" id="ow-court-search" value="${esc(courtViewState.q)}" placeholder="Tìm tên sân, khu vực..." class="${INPUT} !py-2 !pl-9 !text-xs">
         </div>
-        ${isWeeklyCustomized(c) ? `<p class="mt-2 text-[11px] text-foreground-500">${esc(weekdaySummary(c.weeklyHours))}</p>` : ''}
-        ${(c.priceBands && c.priceBands.length > 1) ? `
-          <div class="mt-2.5 rounded-md border border-background-200 bg-background-50 p-2 text-xs">
-            <p class="mb-1 flex items-center gap-1 text-[11px] font-semibold text-foreground-700"><i class="ri-price-tag-3-line text-primary-600"></i> Bảng giá theo khung giờ:</p>
-            <div class="space-y-0.5">
-              ${c.priceBands.map((b) => `<div class="flex items-center justify-between text-[11px]"><span class="text-foreground-600">${esc(b.shortLabel || b.label)} (${b.start} - ${b.end})${b.peak ? ' <span class="rounded bg-accent-100 px-1 text-accent-800 font-semibold">Giờ vàng</span>' : ''}</span><b class="text-foreground-900">${money(b.price)}</b></div>`).join('')}
-            </div>
-          </div>` : ''}
-        <div class="mt-4 flex flex-wrap gap-1.5">
-          <button type="button" data-edit="${c.id}" class="${BTN_SM_PRI}"><i class="ri-edit-line"></i>Sửa</button>
-          <select data-status="${c.id}" class="rounded-md border border-background-300 bg-white px-2 py-1.5 text-xs font-semibold text-foreground-900">${[['active', 'Đang hoạt động'], ['maintenance', 'Bảo trì'], ['paused', 'Tạm dừng']].map(([v, l]) => `<option value="${v}" ${c.status === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
-          <a href="${esc((window.APP.base || '') + '/san/' + c.slug)}" target="_blank" class="${BTN_SM}"><i class="ri-external-link-line"></i>Xem</a>
-          <button type="button" data-trash="${c.id}" class="${BTN_SM_DANGER}"><i class="ri-delete-bin-line"></i>Xóa</button>
+        <div class="inline-flex rounded-md border border-background-200 bg-background-100 p-0.5" role="group" aria-label="Kiểu hiển thị">
+          <button type="button" data-c-mode="list" class="inline-flex cursor-pointer items-center gap-1 rounded px-2.5 py-1.5 text-xs font-semibold transition-colors ${courtViewState.mode === 'list' ? 'bg-white text-primary-700 shadow-sm' : 'text-foreground-600 hover:text-foreground-950'}"><i class="ri-list-check-2"></i>Danh sách</button>
+          <button type="button" data-c-mode="grid" class="inline-flex cursor-pointer items-center gap-1 rounded px-2.5 py-1.5 text-xs font-semibold transition-colors ${courtViewState.mode === 'grid' ? 'bg-white text-primary-700 shadow-sm' : 'text-foreground-600 hover:text-foreground-950'}"><i class="ri-layout-grid-line"></i>Dạng thẻ</button>
         </div>
       </div>
-    </article>`).join('')}</div>` : emptyState('ri-football-line', 'Bạn chưa có sân nào', 'Thêm sân đầu tiên để khách có thể tìm và đặt sân online.', `<button type="button" data-add class="${BTN}">Thêm sân</button>`)}
+    </div>
+  ` : ''}
+  <div id="ow-courts-body"></div>
   <section class="${CARD} mt-6">${sectionTitle(`<i class="ri-delete-bin-6-line text-foreground-500"></i> Thùng rác (${S.trash.length})`)}
     ${S.trash.length ? `<div class="divide-y divide-background-200">${S.trash.map((c) => `<div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3"><div><p class="text-sm font-semibold">${esc(c.name)}</p><p class="text-xs text-foreground-500">Đã xóa lúc ${formatDateTime(c.deletedAt)}</p></div><div class="flex gap-1.5"><button type="button" data-restore="${c.id}" class="${BTN_SM}"><i class="ri-arrow-go-back-line"></i>Khôi phục</button><button type="button" data-purge="${c.id}" class="${BTN_SM_DANGER}">Xóa vĩnh viễn</button></div></div>`).join('')}</div>` : '<p class="px-4 py-5 text-sm text-foreground-500">Thùng rác trống. Sân bị xóa sẽ nằm ở đây để bạn khôi phục khi cần.</p>'}
   </section>`;
 
   const root = main();
+  const bodyEl = root.querySelector('#ow-courts-body');
+
+  const renderCourtItems = () => {
+    if (!totalAll) {
+      bodyEl.innerHTML = emptyState('ri-football-line', 'Bạn chưa có sân nào', 'Thêm sân đầu tiên để khách có thể tìm và đặt sân online.', `<button type="button" data-add class="${BTN}">Thêm sân</button>`);
+      return;
+    }
+
+    const q = courtViewState.q.trim().toLowerCase();
+    const list = S.courts.filter((c) => {
+      if (courtViewState.status === 'active' && c.status !== 'active') return false;
+      if (courtViewState.status === 'paused_group' && c.status === 'active') return false;
+      if (courtViewState.sport !== 'all' && c.sport !== courtViewState.sport) return false;
+      if (q) {
+        const hay = `${c.name || ''} ${c.address || ''} ${c.area || ''} ${c.sportLabel || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    if (!list.length) {
+      bodyEl.innerHTML = `<div class="${CARD} p-8 text-center">${emptyState('ri-search-line', 'Không tìm thấy sân phù hợp', 'Thử xóa từ khóa tìm kiếm hoặc chọn lại bộ lọc.', `<button type="button" data-c-reset class="${BTN_SM}">Đặt lại bộ lọc</button>`)}</div>`;
+      return;
+    }
+
+    if (courtViewState.mode === 'list') {
+      bodyEl.innerHTML = `
+      <section class="${CARD} overflow-hidden">
+        ${sectionTitle(`Danh sách sân (${list.length}/${totalAll})`, '<span class="text-xs text-foreground-500">Hiển thị gọn giúp tra cứu nhanh nhiều sân</span>')}
+        <div class="overflow-x-auto">
+          <table class="w-full text-sm" style="min-width:860px">
+            <thead class="bg-background-100 text-left text-[11px] font-bold uppercase tracking-wider text-foreground-500">
+              <tr>
+                <th class="px-4 py-3">Sân thể thao &amp; Địa chỉ</th>
+                <th class="px-3 py-3">Môn</th>
+                <th class="px-3 py-3">Giá / giờ</th>
+                <th class="px-3 py-3">Giờ mở cửa</th>
+                <th class="px-3 py-3 text-right">Đánh giá · Đơn</th>
+                <th class="px-3 py-3">Trạng thái</th>
+                <th class="px-4 py-3 text-right">Thao tác</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-background-200">
+              ${list.map((c) => {
+                const sportLabel = c.sport === 'football' ? 'Bóng đá' : c.sport === 'badminton' ? 'Cầu lông' : (c.sportLabel || c.sport || '');
+                const priceSummary = `${money(c.pricePerHour)}${c.peakPrice > c.pricePerHour ? ` – ${money(c.peakPrice)}` : ''}`;
+                return `
+                <tr class="transition-colors hover:bg-background-50/70">
+                  <td class="px-4 py-3">
+                    <div class="flex items-center gap-3 min-w-0 max-w-[300px]">
+                      <img src="${esc(c.image)}" alt="${esc(c.name)}" class="h-11 w-14 shrink-0 rounded-md border border-background-200 object-cover bg-background-100" loading="lazy">
+                      <div class="min-w-0">
+                        <button type="button" data-edit="${c.id}" class="truncate text-left font-heading text-sm font-bold text-foreground-950 hover:text-primary-600 cursor-pointer block max-w-full" title="${esc(c.name)}">${esc(c.name)}</button>
+                        <p class="mt-0.5 truncate text-xs text-foreground-500" title="${esc(c.address || c.area)}"><i class="ri-map-pin-line mr-0.5 text-foreground-400"></i>${esc(c.address || c.area)}</p>
+                      </div>
+                    </div>
+                  </td>
+                  <td class="px-3 py-3 whitespace-nowrap">
+                    <span class="inline-flex items-center gap-1 rounded-full border border-background-200 bg-background-50 px-2.5 py-0.5 text-xs font-semibold text-foreground-700">${esc(sportLabel)}</span>
+                  </td>
+                  <td class="px-3 py-3 whitespace-nowrap">
+                    <p class="font-bold text-foreground-950">${priceSummary}</p>
+                    ${c.peakPrice > c.pricePerHour ? '<p class="text-[10px] font-medium text-accent-700">Có khung giờ vàng</p>' : ''}
+                  </td>
+                  <td class="px-3 py-3 whitespace-nowrap text-xs font-medium text-foreground-700">
+                    <span>${c.openTime} – ${c.closeTime}</span>
+                    ${isWeeklyCustomized(c) ? '<span class="block text-[10px] text-primary-600">Lịch theo thứ riêng</span>' : ''}
+                  </td>
+                  <td class="px-3 py-3 whitespace-nowrap text-right text-xs">
+                    <p class="font-bold text-foreground-950"><i class="ri-star-fill text-accent-500"></i> ${c.rating.toFixed(1)} <span class="font-normal text-foreground-500">(${c.reviewCount})</span></p>
+                    <p class="mt-0.5 text-foreground-500">${count(c.id)} đơn</p>
+                  </td>
+                  <td class="px-3 py-3 whitespace-nowrap">
+                    <select data-status="${c.id}" aria-label="Trạng thái ${esc(c.name)}" class="rounded-md border border-background-300 bg-white px-2 py-1 text-xs font-semibold text-foreground-900">
+                      ${[['active', 'Đang hoạt động'], ['maintenance', 'Bảo trì'], ['paused', 'Tạm dừng']].map(([v, l]) => `<option value="${v}" ${c.status === v ? 'selected' : ''}>${l}</option>`).join('')}
+                    </select>
+                  </td>
+                  <td class="px-4 py-3 whitespace-nowrap text-right">
+                    <div class="inline-flex items-center gap-1">
+                      <button type="button" data-edit="${c.id}" class="${BTN_SM_PRI}" title="Sửa thông tin sân & bảng giá"><i class="ri-edit-line"></i>Sửa</button>
+                      <a href="${esc((window.APP.base || '') + '/san/' + c.slug)}" target="_blank" class="${BTN_SM}" title="Mở trang công khai"><i class="ri-external-link-line"></i></a>
+                      <button type="button" data-trash="${c.id}" class="${BTN_SM_DANGER}" title="Chuyển vào thùng rác"><i class="ri-delete-bin-line"></i></button>
+                    </div>
+                  </td>
+                </tr>`;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>
+      </section>`;
+      return;
+    }
+
+    bodyEl.innerHTML = `<div class="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">${list.map((c) => `
+      <article class="${CARD} overflow-hidden">
+        <div class="relative h-36 bg-background-200"><img src="${esc(c.image)}" alt="${esc(c.name)}" class="h-full w-full object-cover" loading="lazy"><span class="absolute left-3 top-3">${statusBadge(c.status)}</span></div>
+        <div class="p-4">
+          <h3 class="font-heading text-base font-bold text-foreground-950">${esc(c.name)}</h3>
+          <p class="mt-1 flex items-start gap-1 text-xs text-foreground-500"><i class="ri-map-pin-line mt-0.5"></i>${esc(c.address || c.area)}</p>
+          <div class="mt-3 grid grid-cols-2 gap-2 text-xs">
+            <div class="rounded-md bg-background-100 px-2.5 py-2"><p class="text-foreground-500">Giá / giờ</p><p class="font-bold text-foreground-950">${money(c.pricePerHour)}${c.peakPrice > c.pricePerHour ? ` – ${money(c.peakPrice)}` : ''}</p></div>
+            <div class="rounded-md bg-background-100 px-2.5 py-2"><p class="text-foreground-500">Giờ mở cửa</p><p class="font-bold text-foreground-950">${c.openTime} - ${c.closeTime}</p></div>
+            <div class="rounded-md bg-background-100 px-2.5 py-2"><p class="text-foreground-500">Đánh giá</p><p class="font-bold text-foreground-950"><i class="ri-star-fill text-accent-500"></i> ${c.rating.toFixed(1)} (${c.reviewCount})</p></div>
+            <div class="rounded-md bg-background-100 px-2.5 py-2"><p class="text-foreground-500">Tổng đơn</p><p class="font-bold text-foreground-950">${count(c.id)}</p></div>
+          </div>
+          ${isWeeklyCustomized(c) ? `<p class="mt-2 text-[11px] text-foreground-500">${esc(weekdaySummary(c.weeklyHours))}</p>` : ''}
+          ${(c.priceBands && c.priceBands.length > 1) ? `
+            <div class="mt-2.5 rounded-md border border-background-200 bg-background-50 p-2 text-xs">
+              <p class="mb-1 flex items-center gap-1 text-[11px] font-semibold text-foreground-700"><i class="ri-price-tag-3-line text-primary-600"></i> Bảng giá theo khung giờ:</p>
+              <div class="space-y-0.5">
+                ${c.priceBands.map((b) => `<div class="flex items-center justify-between text-[11px]"><span class="text-foreground-600">${esc(b.shortLabel || b.label)} (${b.start} - ${b.end})${b.peak ? ' <span class="rounded bg-accent-100 px-1 text-accent-800 font-semibold">Giờ vàng</span>' : ''}</span><b class="text-foreground-900">${money(b.price)}</b></div>`).join('')}
+              </div>
+            </div>` : ''}
+          <div class="mt-4 flex flex-wrap gap-1.5">
+            <button type="button" data-edit="${c.id}" class="${BTN_SM_PRI}"><i class="ri-edit-line"></i>Sửa</button>
+            <select data-status="${c.id}" class="rounded-md border border-background-300 bg-white px-2 py-1.5 text-xs font-semibold text-foreground-900">${[['active', 'Đang hoạt động'], ['maintenance', 'Bảo trì'], ['paused', 'Tạm dừng']].map(([v, l]) => `<option value="${v}" ${c.status === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
+            <a href="${esc((window.APP.base || '') + '/san/' + c.slug)}" target="_blank" class="${BTN_SM}"><i class="ri-external-link-line"></i>Xem</a>
+            <button type="button" data-trash="${c.id}" class="${BTN_SM_DANGER}"><i class="ri-delete-bin-line"></i>Xóa</button>
+          </div>
+        </div>
+      </article>`).join('')}</div>`;
+  };
+
+  renderCourtItems();
+
+  const updateToolbarActive = () => {
+    root.querySelectorAll('[data-c-status]').forEach((btn) => {
+      btn.className = chip(courtViewState.status === btn.dataset.cStatus);
+    });
+    root.querySelectorAll('[data-c-mode]').forEach((btn) => {
+      const active = courtViewState.mode === btn.dataset.cMode;
+      btn.className = `inline-flex cursor-pointer items-center gap-1 rounded px-2.5 py-1.5 text-xs font-semibold transition-colors ${active ? 'bg-white text-primary-700 shadow-sm' : 'text-foreground-600 hover:text-foreground-950'}`;
+    });
+  };
+
+  const searchEl = root.querySelector('#ow-court-search');
+  if (searchEl) {
+    searchEl.oninput = (e) => {
+      courtViewState.q = e.target.value;
+      renderCourtItems();
+    };
+  }
+  const sportEl = root.querySelector('#ow-court-sport');
+  if (sportEl) {
+    sportEl.onchange = (e) => {
+      courtViewState.sport = e.target.value;
+      renderCourtItems();
+    };
+  }
+
   const act = async (action, id, msg) => {
     try { await api('owner', action, { id }); await loadData(); toast(msg); rerender(); } catch (e) { toast(e.message, 'error'); }
   };
+  on(root, 'click', '[data-c-status]', (e, el) => {
+    courtViewState.status = el.dataset.cStatus;
+    updateToolbarActive();
+    renderCourtItems();
+  });
+  on(root, 'click', '[data-c-mode]', (e, el) => {
+    courtViewState.mode = el.dataset.cMode;
+    updateToolbarActive();
+    renderCourtItems();
+  });
+  on(root, 'click', '[data-c-reset]', () => {
+    courtViewState.status = 'all';
+    courtViewState.sport = 'all';
+    courtViewState.q = '';
+    if (searchEl) searchEl.value = '';
+    if (sportEl) sportEl.value = 'all';
+    updateToolbarActive();
+    renderCourtItems();
+  });
   on(root, 'click', '[data-add]', () => openCourtForm());
   on(root, 'click', '[data-edit]', (e, el) => openCourtForm(courtById(el.dataset.edit)));
   on(root, 'click', '[data-restore]', (e, el) => act('court_restore', el.dataset.restore, 'Đã khôi phục sân (đang ở trạng thái tạm dừng).'));
@@ -2041,6 +2904,11 @@ export async function renderReviews() {
         ${(r.tags || []).length ? `<div class="mt-2 flex flex-wrap gap-1.5">${r.tags.map((t) => `<span class="rounded-full bg-background-100 px-2 py-0.5 text-[11px] text-foreground-600">${esc(t)}</span>`).join('')}</div>` : ''}
         ${r.ownerReply ? `<div class="mt-3 rounded-md border-l-4 border-primary-400 bg-primary-50 px-3 py-2"><p class="text-[11px] font-bold text-primary-800">Phản hồi của bạn · ${formatDateTime(r.ownerRepliedAt)}</p><p class="mt-1 text-sm text-foreground-800">${esc(r.ownerReply)}</p><button type="button" data-reply="${r.id}" class="mt-1 text-xs font-semibold text-primary-700">Sửa phản hồi</button></div>`
           : `<form data-reply-form="${r.id}" class="mt-3 flex flex-col gap-2 sm:flex-row"><input name="reply" class="${INPUT}" placeholder="Viết phản hồi công khai cho khách..."><button class="${BTN}">Gửi phản hồi</button></form>`}
+        <div class="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-background-100 pt-2 text-xs">
+          ${r.report
+            ? `<span class="inline-flex items-center gap-1.5 rounded-full bg-accent-50 border border-accent-200 px-2.5 py-1 text-[11px] font-semibold text-accent-800"><i class="ri-flag-fill text-accent-600"></i>Đã khiếu nại (${r.report.status === 'resolved' ? 'Admin đã xử lý' : (r.report.status === 'rejected' ? 'Bị bác bỏ' : 'Đang chờ Admin duyệt')})</span>`
+            : `<button type="button" data-report="${r.id}" class="inline-flex cursor-pointer items-center gap-1 text-foreground-500 hover:text-accent-700 transition-colors"><i class="ri-flag-line"></i>Khiếu nại đánh giá vi phạm</button>`}
+        </div>
       </article>`).join('') : emptyState('ri-star-smile-line', 'Chưa có đánh giá phù hợp', 'Đánh giá của khách sau khi chơi sẽ hiển thị tại đây.')}</div>
   </div>`;
 
@@ -2067,5 +2935,18 @@ export async function renderReviews() {
     const r = rf.list.find((x) => x.id === el.dataset.reply);
     const m = modal('Sửa phản hồi', `<textarea rows="4" class="${INPUT}">${esc(r.ownerReply)}</textarea><p class="mt-2 text-xs text-foreground-500">Để trống rồi lưu để gỡ phản hồi.</p>`, `<button type="button" data-close class="${BTN_OUT}">Hủy</button><button type="button" data-ok class="${BTN}">Lưu</button>`);
     m.el.querySelector('[data-ok]').addEventListener('click', (ev) => { save(r.id, m.el.querySelector('textarea').value.trim(), ev.currentTarget).then(() => m.close()); });
+  });
+  on(root, 'click', '[data-report]', (e, el) => {
+    const r = rf.list.find((x) => x.id === el.dataset.report);
+    if (!r) return;
+    openReportModal({
+      targetType: 'review',
+      targetId: r.id,
+      targetLabel: `Đánh giá của ${r.name} tại ${r.courtName}`,
+      onSubmitted: () => {
+        r.report = { status: 'open', reason: 'Chủ sân khiếu nại' };
+        renderReviews();
+      },
+    });
   });
 }

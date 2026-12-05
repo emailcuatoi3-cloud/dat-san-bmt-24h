@@ -156,25 +156,47 @@ function restoreDraft() {
 }
 
 const court = () => courts.find((c) => c.slug === S.courtSlug);
+const currentOwnerServiceConfig = () => {
+  const c = court();
+  const oid = c && c.ownerId ? String(c.ownerId) : '';
+  const map = PAGE.ownerServiceSettings || {};
+  const raw = oid && map[oid] ? map[oid] : {};
+  return {
+    showServicesOnBooking: raw.showServicesOnBooking !== false,
+    allowServiceVariants: raw.allowServiceVariants !== false,
+    useSharedServices: raw.useSharedServices !== false,
+    hiddenSharedServices: Array.isArray(raw.hiddenSharedServices) ? raw.hiddenSharedServices : [],
+  };
+};
+const allowVariantsForCurrentCourt = () => Boolean(currentOwnerServiceConfig().allowServiceVariants);
+
 const currentServices = () => {
   const c = court();
   const all = Array.isArray(PAGE.services) && PAGE.services.length > 0
     ? PAGE.services
-    : extraServices.map((x) => ({ id: x.id, name: x.label, price: x.price, unit: 'lượt', hasVariants: false, variants: [], sport: 'all', isShared: true }));
+    : extraServices.map((x) => ({ id: x.id, name: x.label, price: x.price, unit: 'lượt', hasVariants: false, variants: [], sport: 'all', isShared: true, showOnBooking: true, courtIds: [] }));
   if (!c) return all;
 
-  // Lọc các dịch vụ thuộc đúng môn thể thao của sân đang chọn (hoặc dùng chung 'all'), loại bỏ phần bóng thi đấu:
-  const sport = c.sport; // 'football' hoặc 'badminton'
-  const list = all.filter(
-    (s) => (!s.sport || s.sport === 'all' || s.sport === sport) && s.id !== 'sv-ball' && !s.name?.toLowerCase().includes('bóng thi đấu')
-  );
+  const cfg = currentOwnerServiceConfig();
+  if (!cfg.showServicesOnBooking) return [];
 
-  // Luôn gộp dịch vụ dùng chung hệ thống (Admin + Chủ sân) với dịch vụ riêng của chủ sân này:
-  if (c.ownerId) {
-    const merged = list.filter((s) => s.isShared || s.ownerId === c.ownerId);
-    if (merged.length > 0) return merged;
-  }
-  return list;
+  const hiddenSet = new Set(cfg.hiddenSharedServices || []);
+  const sport = c.sport;
+  return all.filter((s) => {
+    if (s.showOnBooking === false) return false;
+    if (s.sport && s.sport !== 'all' && s.sport !== sport) return false;
+    if (s.id === 'sv-ball' || s.name?.toLowerCase().includes('bóng thi đấu')) return false;
+    if (s.isShared && hiddenSet.has(s.id)) return false;
+    if (c.ownerId) {
+      const isMine = s.ownerId === c.ownerId;
+      const sharedOk = Boolean(s.isShared && cfg.useSharedServices);
+      if (!isMine && !sharedOk) return false;
+    }
+    if (Array.isArray(s.courtIds) && s.courtIds.length > 0 && !s.courtIds.includes(c.id)) {
+      return false;
+    }
+    return true;
+  });
 };
 
 /** Lấy số lượng đã chọn của 1 biến thể cụ thể */
@@ -613,9 +635,14 @@ function renderSteps() {
         const n = i + 1;
         const done = n < S.step;
         const active = n === S.step;
-        return `<li class="flex items-center gap-2 ${i < 2 ? 'flex-1' : ''}"><div class="flex items-center gap-2.5">
-          <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-bold transition-colors ${active ? 'bg-accent-500 text-background-950' : done ? 'bg-primary-100 text-primary-700' : 'bg-background-100 text-foreground-400'}">${done ? '<i class="ri-check-line text-base" aria-hidden="true"></i>' : n}</span>
-          <span class="whitespace-nowrap text-sm font-medium ${active ? 'text-foreground-950' : done ? 'text-primary-700' : 'text-foreground-400'}">${label}</span></div>
+        const canBack = done && S.step === 2 && n === 1;
+        const inner = `<span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-bold transition-colors ${active ? 'bg-accent-500 text-background-950' : done ? 'bg-primary-100 text-primary-700' : 'bg-background-100 text-foreground-400'}">${done ? '<i class="ri-check-line text-base" aria-hidden="true"></i>' : n}</span>
+          <span class="whitespace-nowrap text-sm font-medium ${active ? 'text-foreground-950' : done ? 'text-primary-700' : 'text-foreground-400'}">${label}</span>`;
+        return `<li class="flex items-center gap-2 ${i < 2 ? 'flex-1' : ''}">${
+          canBack
+            ? `<button type="button" data-goto-step="1" title="Quay lại chọn sân & giờ" class="flex cursor-pointer items-center gap-2.5 rounded-md px-1.5 py-1 -mx-1.5 transition-colors hover:bg-primary-50">${inner}</button>`
+            : `<div class="flex items-center gap-2.5">${inner}</div>`
+        }
           ${i < 2 ? `<span class="mx-1 h-px flex-1 ${done ? 'bg-primary-300' : 'bg-background-300'}"></span>` : ''}</li>`;
       })
       .join('')}</ol></div>`;
@@ -649,7 +676,7 @@ function renderSummary() {
   const c = court();
   $('[data-policy-date]').textContent = formatLongDate(S.date);
   if (!c) {
-    $('#summary').innerHTML = `<div class="rounded-lg border border-background-200 bg-white p-5"><h2 class="font-heading text-base font-bold text-foreground-950">Tóm tắt đơn</h2><div class="mt-4 rounded-md border border-dashed border-background-300 bg-background-50 px-4 py-8 text-center"><i class="ri-calendar-2-line text-2xl text-foreground-300" aria-hidden="true"></i><p class="mt-2 text-xs text-foreground-500">Chọn sân để xem tóm tắt đơn của bạn.</p></div></div>`;
+    $('#summary').innerHTML = `<div class="rounded-lg border border-background-200 bg-white p-5"><h2 class="font-heading text-base font-bold text-foreground-950">Chi tiết đơn</h2><div class="mt-4 rounded-md border border-dashed border-background-300 bg-background-50 px-4 py-8 text-center"><i class="ri-calendar-2-line text-2xl text-foreground-300" aria-hidden="true"></i><p class="mt-2 text-xs text-foreground-500">Chọn sân để xem chi tiết đơn của bạn.</p></div></div>`;
     return;
   }
   const bands = S.startSlot ? getPriceBandsInRange(c, S.startSlot, S.duration) : [];
@@ -678,16 +705,47 @@ function renderSummary() {
   const recDiscountFee = (S.startSlot && S.bookingType === 'recurring') ? Math.max(0, (singlePreRecFee - perSessionFinalFee) * recurringSessionCount()) : 0;
   const exTotal = extrasTotal();
   const disTotal = discount();
+  const bk = S.booking;
+  const bkStatusText = !bk
+    ? ''
+    : bk.status === 'cancelled'
+      ? 'Đã hủy'
+      : bk.approvedAt && bk.paymentStatus === 'unpaid'
+        ? 'Đã duyệt · Chờ cọc 15p'
+        : !bk.approvedAt
+          ? 'Chờ chủ sân duyệt'
+          : 'Đã xác nhận';
+  const bkStatusCls = !bk
+    ? ''
+    : bk.status === 'cancelled'
+      ? 'st-cancelled'
+      : bk.approvedAt && bk.paymentStatus === 'unpaid'
+        ? 'st-hold'
+        : !bk.approvedAt
+          ? 'st-pending'
+          : 'st-confirmed';
+  const contactName = (bk?.customerName || S.form?.name || '').trim();
+  const contactPhone = (bk?.customerPhone || S.form?.phone || '').trim();
+  const contactEmail = (bk?.customerEmail || S.form?.email || '').trim();
+  const contactNote = (bk?.note || S.form?.note || '').trim();
+  const hasContactInfo = Boolean(contactName || contactPhone || contactEmail || contactNote) && S.step >= 2;
+  const payModeLabel = S.depositMode === 'full' ? 'VietQR – Thanh toán 100%' : 'VietQR – Cọc 30%';
+  const durHoursLabel = durFactor === 1.5 ? '1,5 giờ' : `${durFactor} giờ`;
+
   $('#summary').innerHTML = `<div class="rounded-lg border border-background-200 bg-white p-5">
-    <h2 class="font-heading text-base font-bold text-foreground-950">Tóm tắt đơn</h2>
-    <div class="mt-4 flex gap-3">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <h2 class="font-heading text-base font-bold text-foreground-950">Chi tiết đơn</h2>
+      ${bk ? `<span class="inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold ${bkStatusCls}">${esc(bkStatusText)}</span>` : ''}
+    </div>
+    ${bk ? `<div class="mt-2 flex items-center justify-between rounded-md bg-background-50 px-3 py-1.5 text-xs"><span class="text-foreground-500">Mã đơn</span><span class="font-mono font-bold text-primary-700">${esc(bk.code)}</span></div>` : ''}
+    <div class="mt-3.5 flex gap-3">
       <div class="h-16 w-20 shrink-0 overflow-hidden rounded-md bg-background-100"><img src="${esc(c.images[0])}" alt="${esc(c.name)}" class="h-full w-full object-cover object-top"></div>
       <div class="min-w-0"><p class="font-heading text-sm font-bold leading-snug text-foreground-950">${esc(c.name)}</p><p class="mt-0.5 flex items-start gap-1 text-xs text-foreground-500"><i class="ri-map-pin-line mt-0.5" aria-hidden="true"></i><span class="line-clamp-2">${esc(c.address)}</span></p></div>
     </div>
     <dl class="mt-4 space-y-2.5 border-t border-background-200 pt-4 text-sm">
       ${row('Ngày chơi', formatLongDate(S.date))}
       ${row('Khung giờ', S.startSlot ? formatTimeRange(S.startSlot, S.duration) : 'Chưa chọn')}
-      ${row('Thời lượng', `${S.duration} phút`)}
+      ${row('Thời lượng', `${S.duration} phút (${durHoursLabel})`)}
       ${row(c.sport === 'badminton' ? 'Hạng sân' : 'Kích thước sân', esc(currentFieldType()))}
       ${row('Không gian', c.sport === 'badminton' ? 'Trong nhà (Có mái che)' : (S.spaceType === 'indoor' ? 'Có mái che (+30k/h)' : 'Ngoài trời (Tiêu chuẩn)'))}
       ${row('Hình thức đặt', S.bookingType === 'recurring' ? 'Lịch cố định (Giảm 10%)' : 'Theo buổi')}
@@ -698,6 +756,16 @@ function renderSummary() {
         ${S.startSlot ? row('Giá mỗi buổi', `${formatVnd(slotPrice(c, S.startSlot))}/buổi`, 'text-primary-700 font-semibold') : ''}
       ` : ''}
       ${band ? row('Khung giá', bandHtml) : row('Khung giá', 'Chưa chọn giờ')}
+      ${row('Thanh toán', payModeLabel)}
+      ${hasContactInfo ? `
+        <div class="space-y-1.5 border-t border-dashed border-background-200 pt-2.5 text-xs">
+          <p class="font-bold text-foreground-800">Thông tin người đặt</p>
+          ${contactName ? row('Họ tên', esc(contactName)) : ''}
+          ${contactPhone ? row('Số điện thoại', esc(contactPhone)) : ''}
+          ${contactEmail ? row('Email', `<span class="break-all">${esc(contactEmail)}</span>`) : ''}
+          ${contactNote ? row('Ghi chú', `<span class="line-clamp-2">${esc(contactNote)}</span>`) : ''}
+        </div>
+      ` : ''}
       ${extrasTotal() > 0 ? `
         <div class="space-y-1.5 border-t border-dashed border-background-200 pt-2 text-xs">
           <div class="flex items-center justify-between font-bold text-foreground-800">
@@ -723,7 +791,7 @@ function renderSummary() {
       ${S.startSlot ? `
         <div class="mb-3 space-y-1.5 border-b border-dashed border-background-200 pb-3 text-xs">
           <div class="flex items-center justify-between text-foreground-600">
-            <span>Tiền sân gốc (${S.duration} phút${S.bookingType === 'recurring' ? ` × ${recurringSessionCount()} buổi` : ''}):</span>
+            <span>Tiền sân gốc (${durHoursLabel}${S.bookingType === 'recurring' ? ` × ${recurringSessionCount()} buổi` : ''}):</span>
             <span class="font-medium text-foreground-900">${formatVnd(baseRangeFee * recurringSessionCount())}</span>
           </div>
           ${fieldExtraFee > 0 ? `
@@ -1280,27 +1348,57 @@ function inputCls(key) {
   return `w-full rounded-md border bg-white px-3 py-2.5 text-sm text-foreground-950 placeholder:text-foreground-400 focus:outline-none ${S.fieldErrors[key] ? 'border-accent-400' : 'border-background-300 focus:border-primary-400'}`;
 }
 
-/** Hộp thoại Pop-up chọn phân loại biến thể đa thuộc tính */
+const VAR_SWATCH_MAP = [
+  ['xanh neon', '#22c55e'],
+  ['xanh dương', '#3b82f6'],
+  ['xanh lá', '#16a34a'],
+  ['xanh', '#10b981'],
+  ['cam', '#f97316'],
+  ['đỏ', '#ef4444'],
+  ['vàng', '#eab308'],
+  ['tím', '#8b5cf6'],
+  ['hồng', '#ec4899'],
+  ['đen', '#1e293b'],
+  ['trắng', '#f8fafc'],
+  ['xám', '#64748b'],
+];
+function swatchColorFor(val) {
+  const lower = String(val || '').toLowerCase();
+  const hit = VAR_SWATCH_MAP.find(([k]) => lower.includes(k));
+  return hit ? hit[1] : '';
+}
+
+/** Hộp thoại Pop-up chọn phân loại biến thể đa thuộc tính (Ma trận 2 trục + Swatch + Quick Pack) */
 function openVariantModal(serviceId) {
   const s = currentServices().find((x) => x.id === serviceId);
-  if (!s || !s.variants || s.variants.length === 0) return;
+  if (!s || !s.variants || s.variants.length === 0 || !allowVariantsForCurrentCourt()) return;
 
   const tempQty = {};
   s.variants.forEach((v) => {
     tempQty[v.id] = getVarQty(v.id);
   });
 
-  let activeFilter = 'all';
-  const firstAttr = Array.isArray(s.attributesSchema) && s.attributesSchema.length > 0 ? s.attributesSchema[0] : null;
+  const schema = Array.isArray(s.attributesSchema) ? s.attributesSchema : [];
+  const firstAttr = schema[0] || null;
+  const secondAttr = schema[1] || null;
+  let activeFilter1 = 'all';
+  let activeFilter2 = 'all';
 
-  const countForOpt = (opt) => s.variants.filter((v) => {
+  const matchesOpt = (v, opt) => {
     if (!v.attributes || typeof v.attributes !== 'object') return false;
     return Object.values(v.attributes).some((val) => val === opt || String(val).includes(opt));
-  }).length;
+  };
+  const countForAttr = (opt, otherVal = 'all') => s.variants.filter((v) => matchesOpt(v, opt) && (otherVal === 'all' || matchesOpt(v, otherVal))).length;
 
-  const validFilterOptions = firstAttr && Array.isArray(firstAttr.options)
-    ? firstAttr.options.filter((opt) => countForOpt(opt) > 0)
+  const validOpts1 = firstAttr && Array.isArray(firstAttr.options)
+    ? firstAttr.options.filter((opt) => countForAttr(opt) > 0)
     : [];
+  const validOpts2 = secondAttr && Array.isArray(secondAttr.options)
+    ? secondAttr.options.filter((opt) => countForAttr(opt) > 0)
+    : [];
+
+  const packStep = s.category === 'rental' ? 5 : 6;
+  const packLabel = s.category === 'rental' ? '+5 bộ' : '+6 (1 lốc)';
 
   const modalInstance = openModal({
     size: 'max-w-lg',
@@ -1312,15 +1410,19 @@ function openVariantModal(serviceId) {
     const totalSelectedQty = Object.values(tempQty).reduce((a, b) => a + b, 0);
     const totalSelectedMoney = s.variants.reduce((sum, v) => sum + (tempQty[v.id] || 0) * v.price, 0);
 
-    const filteredVariants = activeFilter === 'all'
-      ? s.variants
-      : s.variants.filter((v) => {
-        if (!v.attributes || typeof v.attributes !== 'object') return true;
-        return Object.values(v.attributes).some((val) => val === activeFilter || String(val).includes(activeFilter));
-      });
+    const filteredVariants = s.variants.filter((v) => {
+      if (activeFilter1 !== 'all' && !matchesOpt(v, activeFilter1)) return false;
+      if (activeFilter2 !== 'all' && !matchesOpt(v, activeFilter2)) return false;
+      return true;
+    });
 
     const body = modalInstance.el.querySelector('#modal-var-body');
     if (!body) return;
+
+    const chosenSummary = s.variants
+      .filter((v) => (tempQty[v.id] || 0) > 0)
+      .map((v) => `<span class="inline-flex items-center gap-1 rounded bg-primary-100 px-2 py-0.5 text-[11px] font-bold text-primary-900">${esc(v.name)} <span class="font-mono">×${tempQty[v.id]}</span></span>`)
+      .join(' ');
 
     body.innerHTML = `
       <div class="p-5 md:p-6">
@@ -1329,9 +1431,10 @@ function openVariantModal(serviceId) {
             <div class="flex items-center gap-2 flex-wrap">
               <span class="inline-flex items-center justify-center h-7 w-7 rounded-md bg-primary-100 text-primary-700 text-sm"><i class="ri-apps-2-line"></i></span>
               <h3 class="font-heading text-lg font-bold text-foreground-950">${esc(s.name)}</h3>
+              <span class="rounded bg-background-100 px-2 py-0.5 text-[10px] font-bold text-foreground-600">${s.variants.length} phân loại</span>
             </div>
             <p class="mt-1 text-xs text-foreground-500">
-              Chọn phân loại và số lượng phù hợp cho nhu cầu của bạn. Có thể chọn cùng lúc nhiều loại.
+              Chọn tổ hợp thuộc tính và số lượng phù hợp. Có thể phối hợp nhiều phân loại trong cùng một đơn.
             </p>
           </div>
           <button type="button" data-modal-close class="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-background-200 bg-white text-foreground-500 hover:bg-background-100 hover:text-foreground-900 transition-colors cursor-pointer" aria-label="Đóng">
@@ -1339,61 +1442,79 @@ function openVariantModal(serviceId) {
           </button>
         </div>
 
-        ${validFilterOptions.length > 1 ? `
+        ${validOpts1.length > 1 ? `
           <div class="mt-3.5 flex items-center gap-1.5 overflow-x-auto pb-1 text-xs" style="scrollbar-width:none">
-            <span class="text-foreground-500 font-medium shrink-0 mr-1">${esc(firstAttr.name)}:</span>
-            <button type="button" data-filter-attr="all" class="cursor-pointer whitespace-nowrap rounded-full px-3 py-1 font-semibold transition-colors ${activeFilter === 'all' ? 'bg-primary-600 text-white shadow-2xs' : 'bg-background-100 text-foreground-700 hover:bg-background-200'}">Tất cả (${s.variants.length})</button>
-            ${validFilterOptions.map((opt) => `
-              <button type="button" data-filter-attr="${esc(opt)}" class="cursor-pointer whitespace-nowrap rounded-full px-3 py-1 font-semibold transition-colors ${activeFilter === opt ? 'bg-primary-600 text-white shadow-2xs' : 'bg-background-100 text-foreground-700 hover:bg-background-200'}">${esc(opt)} (${countForOpt(opt)})</button>
+            <span class="text-foreground-500 font-semibold shrink-0 mr-1">${esc(firstAttr.name)}:</span>
+            <button type="button" data-filter-attr="1:all" class="cursor-pointer whitespace-nowrap rounded-full px-3 py-1 font-semibold transition-colors ${activeFilter1 === 'all' ? 'bg-primary-600 text-white' : 'bg-background-100 text-foreground-700 hover:bg-background-200'}">Tất cả (${s.variants.length})</button>
+            ${validOpts1.map((opt) => {
+              const sw = swatchColorFor(opt);
+              return `<button type="button" data-filter-attr="1:${esc(opt)}" class="inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap rounded-full px-3 py-1 font-semibold transition-colors ${activeFilter1 === opt ? 'bg-primary-600 text-white' : 'bg-background-100 text-foreground-700 hover:bg-background-200'}">${sw ? `<span class="h-2.5 w-2.5 rounded-full border border-black/15" style="background:${sw}"></span>` : ''}${esc(opt)}</button>`;
+            }).join('')}
+          </div>
+        ` : ''}
+
+        ${validOpts2.length > 1 ? `
+          <div class="mt-2 flex items-center gap-1.5 overflow-x-auto pb-1 text-xs" style="scrollbar-width:none">
+            <span class="text-foreground-500 font-semibold shrink-0 mr-1">${esc(secondAttr.name)}:</span>
+            <button type="button" data-filter-attr="2:all" class="cursor-pointer whitespace-nowrap rounded-full px-3 py-1 font-semibold transition-colors ${activeFilter2 === 'all' ? 'bg-primary-600 text-white' : 'bg-background-100 text-foreground-700 hover:bg-background-200'}">Tất cả</button>
+            ${validOpts2.map((opt) => `
+              <button type="button" data-filter-attr="2:${esc(opt)}" class="cursor-pointer whitespace-nowrap rounded-full px-3 py-1 font-semibold transition-colors ${activeFilter2 === opt ? 'bg-primary-600 text-white' : 'bg-background-100 text-foreground-700 hover:bg-background-200'}">${esc(opt)}</button>
             `).join('')}
           </div>
         ` : ''}
 
-        <div class="mt-3.5 space-y-2 min-h-[160px] max-h-[50vh] overflow-y-auto pr-1">
+        <div class="mt-3.5 space-y-2 min-h-[160px] max-h-[46vh] overflow-y-auto pr-1">
           ${filteredVariants.length === 0 ? `
-            <div class="py-12 text-center text-xs text-foreground-400 flex flex-col items-center justify-center">
+            <div class="py-10 text-center text-xs text-foreground-400 flex flex-col items-center justify-center">
               <i class="ri-inbox-line text-3xl text-foreground-300 mb-2"></i>
-              <span>Không có phân loại nào thuộc nhóm này.</span>
+              <span>Không có phân loại nào khớp bộ lọc đã chọn.</span>
             </div>
           ` : filteredVariants.map((v) => {
       const qty = tempQty[v.id] || 0;
       const on = qty > 0;
-      const maxStock = Number(v.stock) || 99;
+      const stockNum = Number(v.stock) || 0;
+      const outOfStock = stockNum <= 0;
       const attrLabels = v.attributes && typeof v.attributes === 'object'
-        ? Object.entries(v.attributes).map(([k, val]) => `<span class="inline-flex items-center rounded bg-background-100 px-2 py-0.5 text-[11px] font-medium text-foreground-700">${esc(k)}: <b class="ml-1 text-foreground-900">${esc(val)}</b></span>`).join(' ')
+        ? Object.entries(v.attributes).map(([k, val]) => {
+          const sw = swatchColorFor(val);
+          return `<span class="inline-flex items-center gap-1 rounded bg-background-100 px-2 py-0.5 text-[11px] font-medium text-foreground-700">${sw ? `<span class="h-2 w-2 rounded-full border border-black/15" style="background:${sw}"></span>` : ''}${esc(k)}: <b class="text-foreground-900">${esc(val)}</b></span>`;
+        }).join(' ')
         : '';
 
       return `
-              <div class="flex items-center justify-between gap-3 rounded-lg border p-3 transition-colors ${on ? 'border-primary-400 bg-primary-50/60 shadow-2xs' : 'border-background-200 bg-white hover:border-background-300'}">
+              <div class="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 rounded-lg border p-3 transition-colors ${outOfStock ? 'border-background-200 bg-background-100/60 opacity-60' : on ? 'border-primary-400 bg-primary-50/60' : 'border-background-200 bg-white hover:border-background-300'}">
                 <div class="min-w-0 flex-1">
                   <div class="flex items-center gap-2 flex-wrap">
                     <p class="font-bold text-sm text-foreground-950">${esc(v.name)}</p>
                     ${v.sku ? `<span class="text-[10px] font-mono text-foreground-400 bg-background-100 px-1 rounded">${esc(v.sku)}</span>` : ''}
                   </div>
-                  <div class="flex flex-wrap items-center gap-1.5 mt-1">
-                    ${attrLabels}
-                  </div>
+                  ${attrLabels ? `<div class="flex flex-wrap items-center gap-1.5 mt-1">${attrLabels}</div>` : ''}
                   <div class="flex items-center gap-2 mt-1.5 text-xs">
                     <span class="font-extrabold text-primary-700 text-sm">${formatVnd(v.price)}</span>
                     <span class="text-foreground-300">•</span>
-                    <span class="${v.stock <= 5 ? 'text-accent-600 font-bold' : 'text-foreground-500'}">Còn ${v.stock} ${esc(s.unit || 'món')}</span>
+                    <span class="${outOfStock ? 'text-accent-700 font-bold' : stockNum <= 5 ? 'text-accent-600 font-bold' : 'text-foreground-500'}">${outOfStock ? 'Tạm hết hàng' : `Còn ${stockNum} ${esc(s.unit || 'món')}`}</span>
                   </div>
                 </div>
 
-                <div class="flex items-center gap-1.5 shrink-0 bg-background-100 p-1 rounded-md border border-background-200">
-                  <button type="button" data-m-var="${esc(v.id)}" data-m-delta="-1" class="flex h-7 w-7 items-center justify-center rounded border border-background-300 bg-white text-xs font-bold text-foreground-800 hover:bg-background-50 transition-colors ${qty <= 0 ? 'opacity-30 cursor-not-allowed' : 'cursor-pointer'}" ${qty <= 0 ? 'disabled' : ''}>-</button>
-                  <input type="number" min="0" max="${maxStock}" data-m-input="${esc(v.id)}" value="${qty}" aria-label="Số lượng ${esc(v.name)}" class="w-12 rounded border border-background-300 bg-white px-1 py-1 text-center font-bold text-sm ${on ? 'text-primary-800' : 'text-foreground-700'} focus:border-primary-400 focus:outline-none">
-                  <button type="button" data-m-var="${esc(v.id)}" data-m-delta="1" class="flex h-7 w-7 items-center justify-center rounded border border-background-300 bg-white text-xs font-bold text-foreground-800 hover:bg-background-50 transition-colors ${v.stock > 0 && qty >= maxStock ? 'opacity-30 cursor-not-allowed' : 'cursor-pointer'}" ${v.stock > 0 && qty >= maxStock ? 'disabled' : ''}>+</button>
+                <div class="flex items-center gap-1.5 shrink-0">
+                  ${!outOfStock && stockNum >= packStep ? `<button type="button" data-m-var="${esc(v.id)}" data-m-delta="${packStep}" class="cursor-pointer rounded border border-primary-200 bg-primary-50 px-2 py-1 text-[11px] font-bold text-primary-700 hover:bg-primary-100 transition-colors" title="Thêm nhanh ${packStep}">${packLabel}</button>` : ''}
+                  <div class="flex items-center gap-1 bg-background-100 p-1 rounded-md border border-background-200">
+                    <button type="button" data-m-var="${esc(v.id)}" data-m-delta="-1" class="flex h-7 w-7 items-center justify-center rounded border border-background-300 bg-white text-xs font-bold text-foreground-800 hover:bg-background-50 transition-colors ${qty <= 0 ? 'opacity-30 cursor-not-allowed' : 'cursor-pointer'}" ${qty <= 0 ? 'disabled' : ''}>-</button>
+                    <input type="number" min="0" max="${stockNum}" data-m-input="${esc(v.id)}" value="${qty}" aria-label="Số lượng ${esc(v.name)}" class="w-11 rounded border border-background-300 bg-white px-1 py-1 text-center font-bold text-sm ${on ? 'text-primary-800' : 'text-foreground-700'} focus:border-primary-400 focus:outline-none">
+                    <button type="button" data-m-var="${esc(v.id)}" data-m-delta="1" class="flex h-7 w-7 items-center justify-center rounded border border-background-300 bg-white text-xs font-bold text-foreground-800 hover:bg-background-50 transition-colors ${outOfStock || qty >= stockNum ? 'opacity-30 cursor-not-allowed' : 'cursor-pointer'}" ${outOfStock || qty >= stockNum ? 'disabled' : ''}>+</button>
+                  </div>
                 </div>
               </div>
             `;
     }).join('')}
         </div>
 
+        ${chosenSummary ? `<div class="mt-3 flex flex-wrap items-center gap-1.5 rounded-md border border-primary-200/70 bg-primary-50/40 px-2.5 py-2"><span class="text-[11px] font-semibold text-foreground-600">Đang chọn:</span>${chosenSummary}</div>` : ''}
+
         <div class="mt-4 pt-3.5 border-t border-background-200 flex flex-wrap items-center justify-between gap-3">
           <div>
             <div class="flex items-center gap-2">
-              <span class="text-xs text-foreground-500 block">Tổng phân loại đã chọn:</span>
+              <span class="text-xs text-foreground-500 block">Tổng cộng:</span>
               ${totalSelectedQty > 0 ? `<button type="button" data-m-reset class="cursor-pointer text-[11px] font-semibold text-accent-600 hover:underline">Bỏ chọn hết</button>` : ''}
             </div>
             <div class="flex items-baseline gap-1.5 mt-0.5">
@@ -1421,7 +1542,10 @@ function openVariantModal(serviceId) {
     }
     const filterBtn = t.closest('[data-filter-attr]');
     if (filterBtn) {
-      activeFilter = filterBtn.dataset.filterAttr;
+      const val = filterBtn.dataset.filterAttr || '';
+      if (val.startsWith('2:')) activeFilter2 = val.slice(2);
+      else if (val.startsWith('1:')) activeFilter1 = val.slice(2);
+      else activeFilter1 = val;
       return renderModalContent();
     }
     if (t.closest('[data-m-reset]')) {
@@ -1436,12 +1560,9 @@ function openVariantModal(serviceId) {
       const delta = Number(qtyBtn.dataset.mDelta) || 0;
       const v = s.variants.find((v0) => v0.id === vid);
       const cur = tempQty[vid] || 0;
-      const next = Math.max(0, cur + delta);
-      if (v && v.stock > 0 && next > v.stock) {
-        tempQty[vid] = v.stock;
-      } else {
-        tempQty[vid] = next;
-      }
+      const maxStock = v ? Math.max(0, Number(v.stock) || 0) : 99;
+      const next = Math.max(0, Math.min(maxStock, cur + delta));
+      tempQty[vid] = next;
       return renderModalContent();
     }
     if (t.closest('[data-modal-apply]')) {
@@ -1473,7 +1594,7 @@ function openVariantModal(serviceId) {
     if (!inp) return;
     const vid = inp.dataset.mInput;
     const v = s.variants.find((v0) => v0.id === vid);
-    const maxStock = v && v.stock > 0 ? Number(v.stock) : 999;
+    const maxStock = v && v.stock > 0 ? Number(v.stock) : 0;
     let val = parseInt(inp.value, 10);
     if (isNaN(val)) {
       val = 0;
@@ -1506,88 +1627,130 @@ function renderStep2() {
       <div class="min-w-0"><label for="b-phone" class="mb-1.5 block text-sm font-medium text-foreground-800">Số điện thoại <span class="text-accent-600">*</span></label><input id="b-phone" data-form="phone" type="tel" inputmode="numeric" maxlength="12" value="${esc(f.phone)}" placeholder="0912345678" class="${inputCls('phone')}">${fieldError('phone') || '<p class="mt-1 text-xs text-foreground-400">10 số, bắt đầu bằng 0. Chủ sân gọi xác nhận theo số này.</p>'}</div>
       <div class="min-w-0 sm:col-span-2"><label for="b-email" class="mb-1.5 block text-sm font-medium text-foreground-800">Email nhận thông tin đặt sân <span class="text-accent-600">*</span></label><input id="b-email" data-form="email" type="email" required value="${esc(f.email)}" placeholder="minhquan@gmail.com" class="${inputCls('email')}">${fieldError('email') || '<p class="mt-1 text-xs text-foreground-400">Bắt buộc. Thông tin đơn đặt sân và vé điện tử QR sẽ được gửi về email này.</p>'}</div>
     </div>
-    <div class="mt-5">
+    ${(() => {
+      const svcList = currentServices();
+      const allowVars = allowVariantsForCurrentCourt();
+      if (!svcList.length) return '';
+      return `<div class="mt-5">
       <div class="flex items-center justify-between gap-2">
         <div>
           <p class="text-sm font-bold text-foreground-900 flex items-center gap-1.5"><i class="ri-shopping-basket-line text-primary-600"></i>Dịch vụ &amp; Đồ thuê tại sân</p>
-          <p class="mt-0.5 text-xs text-foreground-500">Phục vụ trực tiếp tại sân. Bấm "Chọn phân loại" để chọn quy cách, kích cỡ theo nhu cầu.</p>
+          <p class="mt-0.5 text-xs text-foreground-500">Chọn nhanh trực tiếp hoặc bấm phân loại để phối hợp nhiều tùy chọn.</p>
         </div>
         ${extrasTotal() > 0 ? `<span class="rounded bg-primary-100 text-primary-800 px-2.5 py-0.5 text-xs font-bold">+${formatVnd(extrasTotal())}</span>` : ''}
       </div>
       <div class="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-        ${currentServices().map((s) => {
-    const hasVars = s.hasVariants && Array.isArray(s.variants) && s.variants.length > 0;
+        ${svcList.map((s) => {
+    const hasVars = allowVars && s.hasVariants && Array.isArray(s.variants) && s.variants.length > 0;
     const totalQty = getServiceTotalQty(s.id);
     const totalPrice = getServiceTotalPrice(s.id);
     const isSelected = totalQty > 0;
-    const minPrice = hasVars ? Math.min(...s.variants.map((v) => v.price)) : s.price;
+    const prices = hasVars ? s.variants.map((v) => v.price) : [s.price];
+    const minPrice = Math.min(...prices);
+    const maxPrice = Math.max(...prices);
+    const priceLabel = hasVars && maxPrice > minPrice ? `${formatVnd(minPrice)} – ${formatVnd(maxPrice)}` : formatVnd(minPrice);
     const selVars = hasVars ? getServiceSelectedVariants(s.id) : [];
-    const attrHint = Array.isArray(s.attributesSchema) && s.attributesSchema.length > 0
-      ? `Chọn ${s.attributesSchema.map((a) => a.name.toLowerCase()).join(', ')}`
-      : `${s.variants?.length || 0} lựa chọn`;
+    const inlineChipsMode = hasVars && s.variants.length <= 3;
+
+    let footerControlHtml = '';
+    if (hasVars && inlineChipsMode) {
+      footerControlHtml = `
+        <div class="mt-2.5 pt-2.5 border-t border-background-200/80 space-y-2">
+          <div class="flex flex-wrap gap-1.5">
+            ${s.variants.map((v) => {
+              const vq = getVarQty(v.id);
+              const out = (Number(v.stock) || 0) <= 0;
+              if (vq > 0) {
+                return `<div class="inline-flex items-center gap-1 rounded-md border border-primary-500 bg-primary-50 px-2 py-1 text-[11px] font-bold text-primary-900">
+                  <span class="truncate max-w-[115px]" title="${esc(v.name)}">${esc(v.name)}</span>
+                  <button type="button" data-var-qty="${esc(v.id)}" data-sid="${esc(s.id)}" data-delta="-1" class="ml-1 flex h-4 w-4 cursor-pointer items-center justify-center rounded bg-white text-foreground-800 border border-primary-300 hover:bg-background-100">-</button>
+                  <span class="min-w-[14px] text-center font-mono">${vq}</span>
+                  <button type="button" data-var-qty="${esc(v.id)}" data-sid="${esc(s.id)}" data-delta="1" class="flex h-4 w-4 cursor-pointer items-center justify-center rounded bg-white text-foreground-800 border border-primary-300 hover:bg-background-100">+</button>
+                </div>`;
+              }
+              return `<button type="button" ${out ? 'disabled' : ''} data-var-qty="${esc(v.id)}" data-sid="${esc(s.id)}" data-delta="1" class="inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors ${out ? 'cursor-not-allowed border-background-200 bg-background-100 text-foreground-400 line-through' : 'cursor-pointer border-background-300 bg-background-50 text-foreground-800 hover:border-primary-400 hover:text-primary-700'}">
+                <span>${esc(v.name)}</span>${v.price !== minPrice ? `<span class="font-bold text-primary-700">${Math.round(v.price / 1000)}K</span>` : ''}
+              </button>`;
+            }).join('')}
+          </div>
+          <div class="flex items-center justify-between text-[11px]">
+            <button type="button" data-open-variants="${esc(s.id)}" class="cursor-pointer font-semibold text-primary-700 hover:underline"><i class="ri-sliders-horizontal mr-1"></i>Xem chi tiết &amp; chọn nhiều</button>
+            ${isSelected ? `<button type="button" data-clear-service="${esc(s.id)}" class="cursor-pointer text-foreground-400 hover:text-accent-600 font-medium">Bỏ chọn</button>` : ''}
+          </div>
+        </div>`;
+    } else if (hasVars) {
+      const schemaHint = Array.isArray(s.attributesSchema) && s.attributesSchema.length > 0
+        ? s.attributesSchema.map((a) => `${a.name}`).join(' · ')
+        : `${s.variants.length} phân loại`;
+      footerControlHtml = `
+        <div class="mt-2.5 pt-2.5 border-t border-background-200/80 text-xs">
+          ${isSelected ? `
+            <div class="flex flex-wrap gap-1.5 mb-2">
+              ${selVars.map((sv) => `
+                <div class="inline-flex items-center gap-1 rounded-md border border-primary-400 bg-primary-50 px-2 py-1 text-[11px] font-bold text-primary-900">
+                  <span class="truncate max-w-[130px]">${esc(sv.variantName)}</span>
+                  <button type="button" data-var-qty="${esc(sv.variantId)}" data-sid="${esc(s.id)}" data-delta="-1" class="ml-1 flex h-4 w-4 cursor-pointer items-center justify-center rounded bg-white border border-primary-300">-</button>
+                  <span class="min-w-[14px] text-center font-mono">${sv.quantity}</span>
+                  <button type="button" data-var-qty="${esc(sv.variantId)}" data-sid="${esc(s.id)}" data-delta="1" class="flex h-4 w-4 cursor-pointer items-center justify-center rounded bg-white border border-primary-300">+</button>
+                </div>`).join('')}
+            </div>
+            <div class="flex items-center justify-between text-[11px]">
+              <button type="button" data-open-variants="${esc(s.id)}" class="cursor-pointer font-bold text-primary-700 hover:underline inline-flex items-center gap-1"><i class="ri-edit-line"></i>Thêm / Đổi phân loại</button>
+              <button type="button" data-clear-service="${esc(s.id)}" class="cursor-pointer text-foreground-400 hover:text-accent-600">Bỏ chọn</button>
+            </div>
+          ` : `
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-foreground-500 text-[11px] truncate">${esc(schemaHint)}</span>
+              <button type="button" data-open-variants="${esc(s.id)}" class="cursor-pointer inline-flex shrink-0 items-center gap-1 rounded-md border border-primary-500 bg-primary-50 px-2.5 py-1 text-xs font-bold text-primary-700 hover:bg-primary-100 transition-colors">
+                <i class="ri-apps-2-add-line"></i>Chọn phân loại
+              </button>
+            </div>
+          `}
+        </div>`;
+    } else {
+      footerControlHtml = `
+        <div class="mt-2.5 pt-2.5 border-t border-background-200/80 flex items-center justify-between text-xs">
+          <span class="text-[11px] ${s.stock <= 0 ? 'text-accent-700 font-bold' : 'text-foreground-500'}">${s.stock <= 0 ? 'Tạm hết hàng' : `Sẵn có ${s.stock} ${esc(s.unit || 'món')}`}</span>
+          ${isSelected ? `
+            <div class="flex items-center gap-1.5">
+              <button type="button" data-extra-simple-qty="${esc(s.id)}" data-delta="-1" class="flex h-7 w-7 items-center justify-center rounded border border-background-300 bg-white font-bold hover:bg-background-100 transition-colors cursor-pointer">-</button>
+              <input type="number" min="1" max="${s.stock > 0 ? s.stock : 999}" data-simple-qty-input="${esc(s.id)}" value="${getSimpleQty(s.id)}" aria-label="Số lượng ${esc(s.name)}" class="w-11 rounded border border-background-300 bg-white px-1 py-0.5 text-center font-bold text-xs text-foreground-950 focus:border-primary-400 focus:outline-none">
+              <button type="button" data-extra-simple-qty="${esc(s.id)}" data-delta="1" class="flex h-7 w-7 items-center justify-center rounded border border-background-300 bg-white font-bold hover:bg-background-100 transition-colors cursor-pointer">+</button>
+            </div>
+          ` : `
+            <button type="button" ${s.stock <= 0 ? 'disabled' : ''} data-simple-add="${esc(s.id)}" class="inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-bold transition-colors ${s.stock <= 0 ? 'cursor-not-allowed border-background-200 bg-background-100 text-foreground-400' : 'cursor-pointer border-primary-500 bg-primary-50 text-primary-700 hover:bg-primary-100'}">
+              <i class="ri-add-line"></i>Thêm
+            </button>
+          `}
+        </div>`;
+    }
 
     return `
-            <div class="rounded-lg border p-3.5 transition-all ${isSelected ? 'border-primary-400 bg-primary-50/50 shadow-xs' : 'border-background-300 bg-white hover:border-primary-300'}">
+            <div class="flex flex-col justify-between rounded-lg border p-3.5 transition-all ${isSelected ? 'border-primary-400 bg-primary-50/40 shadow-xs' : 'border-background-300 bg-white hover:border-primary-300'}">
               <div class="flex items-start justify-between gap-2.5 ${hasVars ? 'cursor-pointer' : ''}" ${hasVars ? `data-open-variants="${esc(s.id)}"` : ''}>
                 <div class="min-w-0 flex-1">
                   <div class="flex items-center gap-1.5 flex-wrap">
                     <p class="font-bold text-sm text-foreground-950">${esc(s.name)}</p>
-                    ${hasVars ? `<span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-primary-100 text-primary-800"><i class="ri-apps-2-line mr-1 text-[11px]"></i>${s.variants.length} phân loại</span>` : ''}
+                    ${hasVars ? `<span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-primary-100 text-primary-800">${s.variants.length} loại</span>` : ''}
                   </div>
-                  <p class="text-xs text-foreground-500 mt-0.5">
-                    ${hasVars ? `Giá từ <span class="font-bold text-primary-700">${formatVnd(minPrice)}</span>/${esc(s.unit || 'món')}` : `${formatVnd(s.price)}/${esc(s.unit || 'món')}`}
-                  </p>
                 </div>
                 <div class="text-right shrink-0">
                   ${isSelected ? `
                     <span class="block text-xs font-extrabold text-primary-700">${formatVnd(totalPrice)}</span>
                     <span class="block text-[10px] font-semibold text-primary-800">${totalQty} ${esc(s.unit || 'món')}</span>
                   ` : `
-                    <span class="block text-xs font-bold text-foreground-700">${formatVnd(minPrice)}</span>
+                    <span class="block text-xs font-bold text-foreground-800">${priceLabel}</span>
                     <span class="block text-[10px] text-foreground-400">/${esc(s.unit || 'món')}</span>
                   `}
                 </div>
               </div>
-
-              ${hasVars ? `
-                <div class="mt-3 pt-2.5 border-t border-primary-200/60 flex items-center justify-between text-xs">
-                  ${isSelected ? `
-                    <div class="min-w-0 flex-1 mr-2 cursor-pointer" data-open-variants="${esc(s.id)}">
-                      <p class="text-[11px] text-foreground-700 truncate" title="${selVars.map((v) => `${v.variantName} x${v.quantity}`).join(', ')}">
-                        Đã chọn: <span class="font-bold text-foreground-950">${selVars.map((v) => `${v.variantName} x${v.quantity}`).join(', ')}</span>
-                      </p>
-                    </div>
-                    <div class="flex items-center gap-2 shrink-0">
-                      <button type="button" data-open-variants="${esc(s.id)}" class="cursor-pointer font-bold text-primary-700 hover:text-primary-800 hover:underline inline-flex items-center gap-1"><i class="ri-edit-line"></i>Đổi loại</button>
-                      <button type="button" data-clear-service="${esc(s.id)}" class="cursor-pointer text-foreground-400 hover:text-accent-600 p-1" title="Bỏ chọn dịch vụ này"><i class="ri-close-circle-line text-base"></i></button>
-                    </div>
-                  ` : `
-                    <span class="text-foreground-500 text-[11px] truncate max-w-[55%]">${esc(attrHint)}</span>
-                    <button type="button" data-open-variants="${esc(s.id)}" class="cursor-pointer inline-flex items-center gap-1.5 rounded border border-primary-500 bg-primary-50 px-2.5 py-1 text-xs font-bold text-primary-700 hover:bg-primary-100 transition-colors shadow-2xs">
-                      <i class="ri-add-line font-bold"></i>Chọn phân loại
-                    </button>
-                  `}
-                </div>
-              ` : `
-                <div class="mt-3 pt-2.5 border-t border-primary-200/60 flex items-center justify-between text-xs">
-                  <label class="flex cursor-pointer items-center gap-2">
-                    <input type="checkbox" data-simple-toggle="${esc(s.id)}" ${isSelected ? 'checked' : ''} class="h-4 w-4 rounded accent-primary-600 cursor-pointer">
-                    <span class="text-foreground-700">${isSelected ? 'Đã thêm' : 'Chọn dùng'}</span>
-                  </label>
-                  ${isSelected ? `
-                    <div class="flex items-center gap-1.5">
-                      <button type="button" data-extra-simple-qty="${esc(s.id)}" data-delta="-1" class="flex h-6 w-6 items-center justify-center rounded border border-background-300 bg-white font-bold hover:bg-background-100 transition-colors cursor-pointer">-</button>
-                      <input type="number" min="1" max="${s.stock > 0 ? s.stock : 999}" data-simple-qty-input="${esc(s.id)}" value="${getSimpleQty(s.id)}" aria-label="Số lượng ${esc(s.name)}" class="w-12 rounded border border-background-300 bg-white px-1 py-0.5 text-center font-bold text-xs text-foreground-950 focus:border-primary-400 focus:outline-none">
-                      <button type="button" data-extra-simple-qty="${esc(s.id)}" data-delta="1" class="flex h-6 w-6 items-center justify-center rounded border border-background-300 bg-white font-bold hover:bg-background-100 transition-colors cursor-pointer">+</button>
-                    </div>
-                  ` : ''}
-                </div>
-              `}
+              ${footerControlHtml}
             </div>
           `;
   }).join('')}
       </div>
-    </div>
+    </div>`;
+    })()}
     <div class="mt-5" id="promo-box"></div>
     <div class="mt-5"><label for="b-note" class="mb-1.5 block text-sm font-medium text-foreground-800">Ghi chú cho chủ sân</label><textarea id="b-note" data-form="note" rows="3" maxlength="500" placeholder="Ví dụ: đội mình 7 người, cần thêm 10 áo bib..." class="w-full rounded-md border border-background-300 bg-white px-3 py-2.5 text-sm text-foreground-950 placeholder:text-foreground-400 focus:border-primary-400 focus:outline-none">${esc(f.note)}</textarea><p class="mt-1 text-right text-xs text-foreground-400" data-note-count>${f.note.length}/500</p></div>
     <div id="b-agree-wrap" class="mt-2">
@@ -2679,8 +2842,19 @@ async function goNext() {
   S.fieldErrors = errors;
   if (Object.keys(errors).length) {
     renderStep2();
-    if (errors.agree && !errors.name && !errors.phone && !errors.email) {
-      $('#b-agree-wrap')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    const targetId = errors.name
+      ? '#b-name'
+      : errors.phone
+        ? '#b-phone'
+        : errors.email
+          ? '#b-email'
+          : '#b-agree-wrap';
+    const targetEl = $(targetId);
+    if (targetEl) {
+      targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      if (typeof targetEl.focus === 'function' && targetId !== '#b-agree-wrap') {
+        targetEl.focus({ preventScroll: true });
+      }
     }
     return;
   }
@@ -2743,6 +2917,10 @@ const app = $('#booking-app');
 app.addEventListener('click', async (event) => {
   const t = event.target;
   const el = (sel) => t.closest(sel);
+  if (el('[data-goto-step]')) {
+    const targetStep = Number(el('[data-goto-step]').dataset.gotoStep);
+    if (S.step === 2 && targetStep === 1) return goBack();
+  }
   if (el('[data-next]')) return goNext();
   if (el('[data-back-step]')) return goBack();
   if (el('[data-court]')) {
@@ -2760,8 +2938,14 @@ app.addEventListener('click', async (event) => {
       }
       setupBookingRealtime();
       // Lọc bỏ các dịch vụ đã chọn nếu không thuộc môn thể thao của sân mới:
+      const allowVars = allowVariantsForCurrentCourt();
       const validSids = new Set(currentServices().map((s) => s.id));
-      S.extras = S.extras.filter((x) => validSids.has(typeof x === 'string' ? x : x?.id));
+      S.extras = S.extras.filter((x) => {
+        const sid = typeof x === 'string' ? x : x?.id;
+        if (!validSids.has(sid)) return false;
+        if (!allowVars && typeof x === 'object' && x?.variantId) return false;
+        return true;
+      });
       renderError();
       renderCourtList();
       renderCourtAttributes();
@@ -3051,6 +3235,27 @@ app.addEventListener('click', async (event) => {
     return;
   }
 
+  const simpleAddBtn = el('[data-simple-add]');
+  if (simpleAddBtn) {
+    const sid = simpleAddBtn.dataset.simpleAdd;
+    const s = currentServices().find((x) => x.id === sid);
+    if (s && !isServiceSelected(sid) && (Number(s.stock) || 0) > 0) {
+      S.extras.push({
+        id: s.id,
+        variantId: '',
+        label: s.name,
+        variantName: '',
+        price: s.price,
+        quantity: 1,
+      });
+      saveDraft();
+      renderStep2();
+      renderSummary();
+      revalidatePromo();
+    }
+    return;
+  }
+
   const simpleQtyBtn = el('[data-extra-simple-qty]');
   if (simpleQtyBtn) {
     const sid = simpleQtyBtn.dataset.extraSimpleQty;
@@ -3059,8 +3264,10 @@ app.addEventListener('click', async (event) => {
     const idx = S.extras.findIndex((x) => typeof x === 'string' ? x === sid : (x.id === sid && !x.variantId));
     if (idx !== -1 && s) {
       const cur = typeof S.extras[idx] === 'string' ? 1 : Math.max(1, Number(S.extras[idx].quantity) || 1);
-      const next = Math.max(1, cur + delta);
-      if (s.stock > 0 && next > s.stock) {
+      const next = cur + delta;
+      if (next <= 0) {
+        S.extras.splice(idx, 1);
+      } else if (s.stock > 0 && next > s.stock) {
         S.extras[idx].quantity = s.stock;
       } else {
         if (typeof S.extras[idx] === 'string') {

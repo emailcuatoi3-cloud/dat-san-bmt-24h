@@ -50,7 +50,14 @@ run_api([
         $list = array_map('map_booking', $rows);
         $codes = array_column($list, 'code');
         $reviewed = $codes ? array_column(q_all('SELECT booking_code FROM reviews WHERE booking_id IS NOT NULL AND booking_code IN (' . in_list($codes) . ')', $codes), 'booking_code') : [];
-        return ['bookings' => $list, 'reviewed' => $reviewed];
+        $reportsMap = [];
+        if ($codes) {
+            $rps = q_all("SELECT target_id, status, reason, resolution_note, resolved_at FROM reports WHERE target_type = 'booking' AND target_id IN (" . in_list($codes) . ")", $codes);
+            foreach ($rps as $rp) {
+                $reportsMap[$rp['target_id']] = $rp;
+            }
+        }
+        return ['bookings' => $list, 'reviewed' => $reviewed, 'reports' => $reportsMap];
     },
 
     'lookup' => function () {
@@ -59,7 +66,9 @@ run_api([
         $row = q_one(BOOKING_SELECT . ' WHERE b.code = ?', [$code]);
         if (!$row) fail('Không tìm thấy đơn với mã này. Bạn kiểm tra lại mã in trên vé điện tử nhé.');
         if (preg_replace('/\s/', '', $row['customer_phone']) !== $phone) fail('Số điện thoại không khớp với đơn đặt sân này. Vui lòng thử lại.');
-        return map_booking($row);
+        $res = map_booking($row);
+        $res['report'] = q_one("SELECT id, status, reason, resolution_note, resolved_at FROM reports WHERE target_type = 'booking' AND target_id = ? ORDER BY created_at DESC LIMIT 1", [$code]);
+        return $res;
     },
 
     'cancel' => function () {
@@ -73,8 +82,42 @@ run_api([
         $reason = mb_substr(in_str('reason'), 0, 250) ?: 'Khách hàng đã hủy đơn';
         ensure_sitemap_schema();
         restore_booking_extras_stock($row['id']);
-        $newLog = append_booking_log($row['action_log'] ?? '[]', $row['customer_name'] ?: 'Khách hàng', 'Khách tự hủy đơn', $reason);
-        q("UPDATE bookings SET status = 'cancelled', cancel_reason = ?, cancelled_by = 'customer', action_log = ? WHERE id = ?", [$reason, $newLog, $row['id']]);
+
+        $hasDeposit = in_array($row['payment_status'], ['paid', 'deposit_paid', 'deposit_claimed'], true);
+        $refundAmount = 0;
+        $refundInfoJson = null;
+        $bankInfo = '';
+        $nextPaymentStatus = $row['payment_status'];
+
+        if ($hasDeposit) {
+            $refundAmount = $row['payment_status'] === 'paid'
+                ? (int) $row['total_price']
+                : ((int) $row['deposit_amount'] ?: calc_deposit((int) $row['total_price']));
+            $bankBin = preg_replace('/\D/', '', in_str('refundBankBin'));
+            $bank = mb_substr(in_str('refundBank'), 0, 80);
+            $acc = preg_replace('/\s+/', '', mb_substr(in_str('refundAccount'), 0, 60));
+            $accName = mb_strtoupper(mb_substr(in_str('refundName'), 0, 120));
+            $bankInfo = trim($bank . ' ' . $acc . ($accName ? " ({$accName})" : ''));
+            $nextPaymentStatus = 'refund_pending';
+            $refundInfoJson = j([
+                'bankBin' => $bankBin,
+                'bankName' => $bank,
+                'bankAccount' => $acc,
+                'bankHolder' => $accName ?: ($row['customer_name'] ?: 'Khách hàng'),
+                'amount' => $refundAmount,
+                'status' => 'pending',
+                'requestedAt' => date('c'),
+            ]);
+        }
+
+        $logDetail = $hasDeposit
+            ? ($reason . ' — Chờ chủ sân hoàn tiền cọc thủ công: ' . number_format($refundAmount, 0, ',', '.') . 'đ' . ($bankInfo ? " ({$bankInfo})" : ''))
+            : $reason;
+        $newLog = append_booking_log($row['action_log'] ?? '[]', $row['customer_name'] ?: 'Khách hàng', 'Khách tự hủy đơn', $logDetail);
+        q(
+            "UPDATE bookings SET status = 'cancelled', payment_status = ?, refund_info = COALESCE(?, refund_info), cancel_reason = ?, cancelled_by = 'customer', action_log = ? WHERE id = ?",
+            [$nextPaymentStatus, $refundInfoJson, $reason, $newLog, $row['id']]
+        );
         q("UPDATE recurring_bookings SET status = 'cancelled' WHERE note LIKE ?", ['%Đơn gốc: ' . $row['code'] . '%']);
 
         $court = q_one('SELECT owner_id, name FROM courts WHERE id = ?', [$row['court_id']]);
@@ -82,18 +125,20 @@ run_api([
         if ($ownerId > 0) {
             push_notification(
                 $ownerId,
-                'Khách hủy đơn #' . $row['code'],
-                ($row['customer_name'] ?: 'Khách') . ' đã hủy đơn ngày ' . date('d/m/Y', strtotime($row['booking_date'])) . '. Lý do: ' . $reason,
-                'booking',
+                $hasDeposit ? ('Khách hủy sân — Chờ hoàn cọc #' . $row['code']) : ('Khách hủy đơn #' . $row['code']),
+                $hasDeposit
+                    ? (($row['customer_name'] ?: 'Khách') . ' đã hủy đơn ngày ' . date('d/m/Y', strtotime($row['booking_date'])) . '. Vui lòng hoàn cọc thủ công ' . number_format($refundAmount, 0, ',', '.') . 'đ' . ($bankInfo ? " về {$bankInfo}" : '') . '.')
+                    : (($row['customer_name'] ?: 'Khách') . ' đã hủy đơn ngày ' . date('d/m/Y', strtotime($row['booking_date'])) . '. Lý do: ' . $reason),
+                $hasDeposit ? 'payment' : 'booking',
                 '/chu-san?tab=bookings',
                 'ow_cancel:' . $row['code'],
                 'owner',
-                ['ownerPref' => 'cancel', 'bookingId' => $row['id'], 'bookingCode' => $row['code']]
+                ['ownerPref' => 'cancel', 'bookingId' => $row['id'], 'bookingCode' => $row['code'], 'amount' => $refundAmount]
             );
         }
         notify_admins(
-            'Khách hủy đơn #' . $row['code'],
-            ($row['customer_name'] ?: 'Khách') . ' đã hủy đơn tại ' . ($row['court_name'] ?: 'sân') . '. Lý do: ' . $reason,
+            $hasDeposit ? ('Khách hủy sân — Chờ hoàn cọc #' . $row['code']) : ('Khách hủy đơn #' . $row['code']),
+            ($row['customer_name'] ?: 'Khách') . ' đã hủy đơn tại ' . ($row['court_name'] ?: 'sân') . '. Lý do: ' . $reason . ($hasDeposit ? (' (Chờ hoàn cọc ' . number_format($refundAmount, 0, ',', '.') . 'đ)') : ''),
             'booking',
             '/quan-tri?tab=bookings',
             'adm_cancel:' . $row['code'],
@@ -101,48 +146,7 @@ run_api([
             'bookings'
         );
 
-        // Nếu đơn đã cọc hoặc thanh toán -> tự động tạo bản ghi hoàn cọc vào bảng refunds
-        if (in_array($row['payment_status'], ['paid', 'deposit_paid'], true)) {
-            $refundAmount = $row['payment_status'] === 'paid' ? (int) $row['total_price'] : (int) $row['deposit_amount'];
-            $bank = in_str('refundBank');
-            $acc = in_str('refundAccount');
-            $accName = in_str('refundName');
-            $bankInfo = trim($bank . ' ' . $acc . ' (' . $accName . ')');
-            $refNote = 'Hoàn cọc hủy trước ' . CANCEL_CUTOFF_HOURS . 'h' . ($bankInfo ? ": $bankInfo" : '');
-            $refId = uid('ref-');
-            q('INSERT INTO refunds (id, owner_id, booking_code, customer_name, court_name, amount, method, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW())', [
-                $refId,
-                $ownerId,
-                $row['code'],
-                $accName ?: ($row['customer_name'] ?: 'Khách hàng'),
-                $row['court_name'],
-                $refundAmount,
-                'transfer',
-                $refNote,
-            ]);
-
-            if ($ownerId > 0) {
-                push_notification(
-                    $ownerId,
-                    'Yêu cầu hoàn cọc đơn #' . $row['code'],
-                    'Khách hàng ' . ($row['customer_name'] ?: 'Khách') . ' đã hủy đơn trước giờ chơi. Cần hoàn ' . number_format($refundAmount, 0, ',', '.') . 'đ qua STK: ' . ($bankInfo ?: 'Chưa nhập STK'),
-                    'payment',
-                    '/chu-san?tab=payments',
-                    'ow_ref:' . $refId,
-                    'owner',
-                    ['bookingId' => $row['id'], 'bookingCode' => $row['code'], 'amount' => $refundAmount]
-                );
-            }
-            notify_admins(
-                'Yêu cầu hoàn cọc đơn #' . $row['code'],
-                ($row['customer_name'] ?: 'Khách hàng') . ' hủy đơn tại ' . ($row['court_name'] ?: 'sân') . ', cần hoàn ' . number_format($refundAmount, 0, ',', '.') . 'đ.',
-                'payment',
-                '/quan-tri?tab=payments',
-                'adm_ref:' . $refId,
-                ['bookingCode' => $row['code'], 'amount' => $refundAmount],
-                'payments'
-            );
-        }
+        // Không tự động tạo phiếu đã hoàn cọc — chuyển sang trạng thái chờ chủ sân hoàn tiền cọc thủ công.
 
         $mapped = map_booking(q_one(BOOKING_SELECT . ' WHERE b.id = ?', [$row['id']]));
         require_once __DIR__ . '/../includes/mailer.php';

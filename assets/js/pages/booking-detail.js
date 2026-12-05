@@ -42,8 +42,13 @@ if (b) {
     `<p class="mt-2.5 flex items-start gap-1.5 rounded-md px-3 py-2.5 text-[11px] leading-relaxed ${ok ? 'border border-primary-300 bg-primary-50/70 text-foreground-800' : 'border border-accent-300 bg-accent-50 text-accent-900'}"><i class="mt-0.5 ${ok ? 'ri-checkbox-circle-line text-primary-600' : 'ri-error-warning-line text-accent-700'}" aria-hidden="true"></i><span>${esc(text)}</span></p>`;
   const chip = (icon, text) => `<span class="inline-flex items-center gap-1.5 rounded-md border border-background-200 bg-background-50 px-3 py-1.5 text-xs text-foreground-700"><i class="${icon}" aria-hidden="true"></i>${esc(text)}</span>`;
 
-  const deposit = b.paymentStatus === 'paid' ? b.totalPrice : (b.depositAmount || Math.round(b.totalPrice * 0.3));
+  const deposit = b.refundInfo?.amount || (b.paymentStatus === 'paid' ? b.totalPrice : (b.depositAmount || Math.round(b.totalPrice * 0.3)));
   const remainder = Math.max(0, b.totalPrice - deposit);
+  const refundHighlightBadge = b.paymentStatus === 'refund_pending'
+    ? `<span class="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-[11px] font-bold text-amber-800"><i class="ri-time-line" aria-hidden="true"></i>Chờ hoàn tiền cọc (${formatVnd(deposit)})</span>`
+    : b.paymentStatus === 'refunded'
+      ? `<span class="inline-flex items-center gap-1 rounded-full border border-emerald-300 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800"><i class="ri-checkbox-circle-fill" aria-hidden="true"></i>Đã hoàn cọc (${formatVnd(deposit)})</span>`
+      : '';
 
   const statusBadgeHtml = isApprovedWaitingDeposit
     ? `<span class="inline-flex items-center gap-1.5 rounded-full border border-accent-300 bg-accent-50 px-2.5 py-1 text-xs font-bold text-accent-900 animate-pulse"><span class="h-1.5 w-1.5 rounded-full bg-accent-500"></span>Chờ chuyển cọc (<span data-countdown="${esc(b.holdExpiresAt || '')}">${formatCountdown(secondsLeft)}</span>)</span>`
@@ -131,7 +136,7 @@ if (b) {
                  <button type="button" data-download class="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-background-300 px-3.5 py-2.5 text-xs font-semibold text-foreground-800 transition-colors hover:border-primary-400 hover:text-primary-700"><i class="ri-download-2-line text-sm" aria-hidden="true"></i>Tải ảnh vé</button>
                  <button type="button" onclick="window.print()" class="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-background-300 px-3.5 py-2.5 text-xs font-semibold text-foreground-800 transition-colors hover:border-primary-400 hover:text-primary-700"><i class="ri-printer-line text-sm" aria-hidden="true"></i>In vé</button>`
               : isCancelled
-              ? `<span class="inline-flex items-center gap-1.5 rounded-md bg-rose-50 px-3 py-2 text-xs leading-relaxed text-rose-700 border border-accent-200"><i class="ri-error-warning-line text-sm" aria-hidden="true"></i><b>${esc(cancelActorText)}:</b> ${esc(cancelReasonText)}</span>`
+              ? `<div class="flex flex-wrap items-center gap-2"><span class="inline-flex items-center gap-1.5 rounded-md bg-rose-50 px-3 py-2 text-xs leading-relaxed text-rose-700 border border-accent-200"><i class="ri-error-warning-line text-sm" aria-hidden="true"></i><b>${esc(cancelActorText)}:</b> ${esc(cancelReasonText)}</span>${refundHighlightBadge}</div>`
               : `<span class="inline-flex items-center gap-1.5 rounded-md bg-accent-50 px-3 py-2 text-xs leading-relaxed text-accent-900 border border-accent-200"><i class="ri-time-line text-sm text-accent-700" aria-hidden="true"></i>Yêu cầu đang chờ chủ sân kiểm tra và duyệt lịch. Vé check-in sẽ mở sau khi hoàn tất cọc.</span>`
           }</div>
         </div>
@@ -152,9 +157,13 @@ if (b) {
     },
     {
       title: `Thanh toán cọc giữ sân (${HOLD_MINUTES} phút)`,
-      note: confirmed ? 'Đã nhận tiền cọc thành công' : isApprovedWaitingDeposit ? (expired ? `Đã hết thời gian ${HOLD_MINUTES} phút chuyển cọc` : `Vui lòng chuyển cọc trong vòng ${HOLD_MINUTES} phút`) : 'Mở khi chủ sân duyệt đơn',
-      done: confirmed,
-      pending: isApprovedWaitingDeposit,
+      note: b.paymentStatus === 'refunded'
+        ? `Chủ sân đã hoàn tiền cọc ${formatVnd(deposit)}`
+        : b.paymentStatus === 'refund_pending'
+          ? `Đơn đã hủy — Đang chờ chủ sân hoàn tiền cọc (${formatVnd(deposit)})`
+          : confirmed ? 'Đã nhận tiền cọc thành công' : isApprovedWaitingDeposit ? (expired ? `Đã hết thời gian ${HOLD_MINUTES} phút chuyển cọc` : `Vui lòng chuyển cọc trong vòng ${HOLD_MINUTES} phút`) : 'Mở khi chủ sân duyệt đơn',
+      done: confirmed || b.paymentStatus === 'refunded',
+      pending: isApprovedWaitingDeposit || b.paymentStatus === 'refund_pending',
       danger: expired && isPending,
     },
     {
@@ -181,7 +190,7 @@ if (b) {
     <div class="grid grid-cols-1 gap-3 border-t border-background-200 p-5 sm:grid-cols-2">
       <div class="rounded-md border border-background-200 bg-background-50 p-3.5"><p class="text-xs font-bold uppercase tracking-wide text-foreground-500">Thông tin liên hệ</p><p class="mt-2 text-sm font-semibold text-foreground-950">${esc(b.customerName || 'Khách hàng')}</p>${b.customerPhone ? `<p class="mt-0.5 text-xs text-foreground-600">${esc(b.customerPhone)}</p>` : ''}${b.customerEmail ? `<p class="text-xs text-foreground-600">${esc(b.customerEmail)}</p>` : ''}${b.note ? `<p class="mt-2 border-t border-background-200 pt-2 text-xs leading-relaxed text-foreground-600"><span class="font-semibold text-foreground-800">Ghi chú: </span>${esc(b.note)}</p>` : ''}</div>
       <div class="rounded-md border border-background-200 bg-background-50 p-3.5"><p class="text-xs font-bold uppercase tracking-wide text-foreground-500">Thanh toán</p><div class="mt-2 space-y-2 text-sm">
-        <div class="flex items-start justify-between gap-3 text-foreground-600"><span>Hình thức</span><span class="text-right font-medium text-foreground-900">${esc(b.payment)}</span></div>
+        <div class="flex items-start justify-between gap-3 text-foreground-600"><span>Hình thức</span><span class="text-right font-medium text-foreground-900">${refundHighlightBadge || esc(b.payment)}</span></div>
         <div class="flex items-center justify-between gap-3 text-foreground-600"><span>Tiền sân (${durLabel})</span><span class="text-right text-foreground-900">${formatVnd(courtFeeOnly)}</span></div>
         ${Array.isArray(b.extras) && b.extras.length > 0 ? `
           <div class="space-y-1 border-t border-dashed border-background-200 pt-2 text-xs">
@@ -200,15 +209,26 @@ if (b) {
         ` : ''}
         ${b.discount ? `<div class="flex items-center justify-between gap-3 text-accent-700"><span class="flex items-center gap-1"><i class="ri-coupon-3-line" aria-hidden="true"></i>Mã ${esc(b.promoCode || '')}</span><span class="text-right font-semibold">-${formatVnd(b.discount)}</span></div>` : ''}
         <div class="flex items-center justify-between gap-3 border-t border-background-200 pt-2 text-foreground-800"><span class="font-semibold">Tổng tiền sân</span><span class="font-heading font-bold text-foreground-950">${formatVnd(b.totalPrice)}</span></div>
-        <div class="flex items-center justify-between gap-3 rounded bg-accent-50/80 px-2.5 py-1.5 text-xs dark:bg-accent-950/40">
+        ${b.paymentStatus === 'refund_pending' ? `
+          <div class="flex items-center justify-between gap-3 rounded border border-amber-300 bg-amber-50 px-2.5 py-2 text-xs text-amber-900">
+            <span class="font-bold"><i class="ri-time-line mr-1"></i>Chờ hoàn tiền cọc:</span>
+            <span class="font-heading font-extrabold">${formatVnd(deposit)}</span>
+          </div>
+          ${b.refundInfo && (b.refundInfo.bankAccount || b.refundInfo.account) ? `<p class="text-[11px] text-foreground-600">TK nhận hoàn: <b>${esc(b.refundInfo.bankName || b.refundInfo.bank || '')}</b> · <span class="font-mono font-semibold">${esc(b.refundInfo.bankAccount || b.refundInfo.account)}</span> (${esc(b.refundInfo.bankHolder || b.refundInfo.name || '')})</p>` : ''}`
+        : b.paymentStatus === 'refunded' ? `
+          <div class="flex items-center justify-between gap-3 rounded border border-emerald-300 bg-emerald-50 px-2.5 py-2 text-xs text-emerald-900">
+            <span class="font-bold"><i class="ri-checkbox-circle-fill mr-1"></i>Đã hoàn cọc:</span>
+            <span class="font-heading font-extrabold">${formatVnd(deposit)}</span>
+          </div>`
+        : `<div class="flex items-center justify-between gap-3 rounded bg-accent-50/80 px-2.5 py-1.5 text-xs dark:bg-accent-950/40">
           <span class="font-medium text-accent-900 dark:text-accent-200">${b.paymentStatus === 'paid' ? 'Đã thanh toán (100%):' : 'Tiền cọc đã thanh toán:'}</span>
           <span class="font-heading font-bold text-accent-700 dark:text-accent-300">${formatVnd(deposit)}</span>
         </div>
-        ${b.paymentStatus !== 'paid' ? `
+        ${b.paymentStatus !== 'paid' && !isCancelled ? `
           <div class="flex items-center justify-between gap-3 border-t border-dashed border-background-200 pt-1.5 text-xs text-foreground-600">
             <span>Còn lại thanh toán tại sân:</span>
             <span class="font-heading text-sm font-extrabold text-primary-600 dark:text-primary-400">${formatVnd(remainder)}</span>
-          </div>` : ''}
+          </div>` : ''}`}
       </div></div>
     </div>
     <div class="border-t border-background-200 p-5"><p class="text-xs font-bold uppercase tracking-wide text-foreground-500">Trạng thái đơn</p>

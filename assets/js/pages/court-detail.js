@@ -2,9 +2,11 @@
 import { $, $$, PAGE, api, esc, url, statusBadge, formatVnd, toast } from '../core/ui.js';
 import { bindFavoriteButtons, courtCard } from '../core/components.js';
 import { openReviewModal } from '../core/reviewModal.js';
+import { openReportModal } from '../core/reportModal.js';
 import { buildDaySlots, pricePerHourAt } from '../lib/courtPricing.js';
 import { formatLongDate, isPastSlot, toIsoDate } from '../lib/format.js';
-import { subscribeSlots } from '../core/realtime.js';
+import { readMyBookingCodes } from '../lib/myBookings.js';
+import { subscribeSlots, createLivePulseBadge } from '../core/realtime.js';
 
 const court = PAGE.court;
 const gallery = PAGE.gallery || [];
@@ -96,7 +98,7 @@ related.innerHTML = (PAGE.related || []).map(courtCard).join('');
 bindFavoriteButtons(related);
 
 // ---- Đánh giá ----
-const rv = { list: [], loading: true, error: '', star: null, tags: [], expanded: false, success: '' };
+const rv = { list: [], loading: true, error: '', star: null, tags: [], expanded: false, success: '', eligibility: null };
 
 function summarize(list) {
   const dist = [5, 4, 3, 2, 1].map((star) => ({ star, count: list.filter((r) => Math.round(r.rating) === star).length }));
@@ -131,14 +133,37 @@ function renderReviews() {
   const visible = rv.expanded ? filtered : filtered.slice(0, 3);
   const remaining = filtered.length - 3;
 
+  const elg = rv.eligibility;
+  const canReview = Boolean(elg?.canReview);
+  const headerAction = rv.loading
+    ? ''
+    : canReview
+      ? `<button type="button" data-write-review class="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md bg-primary-500 px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-primary-600"><i class="ri-star-smile-line" aria-hidden="true"></i>Viết đánh giá</button>`
+      : elg?.alreadyReviewed
+        ? `<span class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-primary-200 bg-primary-50 px-3.5 py-2 text-xs font-semibold text-primary-800"><i class="ri-checkbox-circle-line" aria-hidden="true"></i>Bạn đã đánh giá sân này</span>`
+        : elg?.hasUpcoming
+          ? `<span class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-secondary-200 bg-secondary-50 px-3.5 py-2 text-xs font-medium text-secondary-900"><i class="ri-time-line" aria-hidden="true"></i>Mở đánh giá sau giờ chơi</span>`
+          : `<span class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-background-300 bg-background-50 px-3.5 py-2 text-xs font-medium text-foreground-600"><i class="ri-lock-line" aria-hidden="true"></i>Cần trải nghiệm sân để đánh giá</span>`;
+
+  const viewerNotice = !rv.loading && elg && !canReview
+    ? elg.alreadyReviewed
+      ? `<p class="mt-3 flex items-start gap-2 rounded-md border border-primary-200 bg-primary-50/70 px-3.5 py-2.5 text-xs leading-relaxed text-primary-900"><i class="ri-checkbox-circle-line mt-0.5 text-primary-600" aria-hidden="true"></i><span>Bạn đã đánh giá lượt chơi tại ${esc(court.name)}. Khi bạn đặt và hoàn thành lượt chơi mới, quyền đánh giá sẽ tự động mở lại.</span></p>`
+      : elg.hasUpcoming
+        ? `<p class="mt-3 flex items-start gap-2 rounded-md border border-secondary-200 bg-secondary-50 px-3.5 py-2.5 text-xs leading-relaxed text-secondary-900"><i class="ri-time-line mt-0.5 text-secondary-700" aria-hidden="true"></i><span>Bạn đang có lịch đặt tại ${esc(court.name)}. Sau khi lượt chơi kết thúc, bạn có thể viết đánh giá ngay tại đây hoặc trong mục <b>Tài khoản → Lịch sử</b>.</span></p>`
+        : !elg.loggedIn
+          ? `<p class="mt-3 flex items-start gap-2 rounded-md border border-background-200 bg-background-50 px-3.5 py-2.5 text-xs leading-relaxed text-foreground-700"><i class="ri-eye-line mt-0.5 text-foreground-500" aria-hidden="true"></i><span>Bạn chưa trải nghiệm sân này nên chỉ có thể xem đánh giá. Đã từng đặt sân? <a href="${url(`/dang-nhap?redirect=${encodeURIComponent(`/san/${court.slug}`)}`)}" class="font-semibold text-primary-700 underline hover:text-primary-800">Đăng nhập</a> để mở quyền đánh giá, hoặc <a href="${url(`/dat-san/${court.slug}`)}" class="font-semibold text-primary-700 underline hover:text-primary-800">đặt sân ngay</a>.</span></p>`
+          : `<p class="mt-3 flex items-start gap-2 rounded-md border border-background-200 bg-background-50 px-3.5 py-2.5 text-xs leading-relaxed text-foreground-700"><i class="ri-eye-line mt-0.5 text-foreground-500" aria-hidden="true"></i><span>Bạn chưa có lượt chơi nào đã hoàn thành tại ${esc(court.name)} nên hiện chỉ xem được đánh giá. <a href="${url(`/dat-san/${court.slug}`)}" class="font-semibold text-primary-700 underline hover:text-primary-800">Đặt sân để trải nghiệm</a> và chia sẻ cảm nhận nhé.</span></p>`
+    : '';
+
   $('#reviews').innerHTML = `
     <div class="flex flex-wrap items-start justify-between gap-3">
       <div class="min-w-0">
         <h2 class="font-heading text-base font-bold text-foreground-950">Đánh giá từ khách hàng</h2>
-        <p class="mt-1.5 text-xs leading-relaxed text-foreground-500">Chia sẻ cảm nhận của bạn chỉ với vài giây — không cần mã đơn. Đánh giá của khách đã đặt sân qua website được gắn nhãn “Đã chơi”, và chủ sân thường phản hồi ngay dưới mỗi cảm nhận.</p>
+        <p class="mt-1.5 text-xs leading-relaxed text-foreground-500">Chỉ khách hàng đã đặt sân và hoàn thành lượt chơi tại ${esc(court.name)} mới có thể gửi đánh giá. Mọi người đều có thể xem toàn bộ nhận xét thực tế bên dưới.</p>
       </div>
-      <button type="button" data-write-review class="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md bg-primary-500 px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-primary-600"><i class="ri-star-smile-line" aria-hidden="true"></i>Viết đánh giá</button>
+      ${headerAction}
     </div>
+    ${viewerNotice}
     ${rv.success ? `<p class="mt-3 flex items-start gap-2 rounded-md border border-primary-200 bg-primary-50 px-3.5 py-2.5 text-xs leading-relaxed text-primary-900"><i class="ri-checkbox-circle-line mt-0.5" aria-hidden="true"></i>${esc(rv.success)}</p>` : ''}
     ${rv.loading ? `<div class="mt-4 flex items-center gap-2 rounded-md border border-background-200 bg-background-50 px-4 py-3 text-xs text-foreground-600"><i class="ri-loader-4-line animate-spin text-base text-primary-600" aria-hidden="true"></i>Đang tải đánh giá của khách...</div>` : ''}
     ${!rv.loading && rv.error ? `<div class="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-md border border-accent-200 bg-accent-50 px-4 py-3"><p class="flex items-start gap-2 text-xs leading-relaxed text-accent-900"><i class="ri-error-warning-line mt-0.5" aria-hidden="true"></i>${esc(rv.error)}</p><button type="button" data-reload class="cursor-pointer whitespace-nowrap rounded-md border border-accent-300 bg-white px-3 py-1.5 text-xs font-semibold text-accent-900 transition-colors hover:bg-accent-100">Thử lại</button></div>` : ''}
@@ -192,7 +217,7 @@ function renderReviews() {
       : ''
     }
     ${!rv.loading && !has && !rv.error
-      ? `<div class="mt-4 rounded-md border border-dashed border-background-300 bg-background-50 px-4 py-6 text-center"><span class="mx-auto flex h-11 w-11 items-center justify-center rounded-full bg-white text-foreground-400"><i class="ri-chat-3-line text-xl" aria-hidden="true"></i></span><p class="mt-2.5 text-sm font-semibold text-foreground-900">Sân này chưa có đánh giá nào</p><p class="mx-auto mt-1 max-w-md text-xs leading-relaxed text-foreground-500">Bạn đã chơi tại ${esc(court.name)}? Hãy là người đầu tiên chia sẻ cảm nhận về sân cho cộng đồng cùng xem.</p><button type="button" data-write-review class="mt-3 inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-primary-300 bg-white px-3.5 py-2 text-xs font-semibold text-primary-700 transition-colors hover:bg-primary-50"><i class="ri-edit-2-line" aria-hidden="true"></i>Đánh giá sân này</button></div>`
+      ? `<div class="mt-4 rounded-md border border-dashed border-background-300 bg-background-50 px-4 py-6 text-center"><span class="mx-auto flex h-11 w-11 items-center justify-center rounded-full bg-white text-foreground-400"><i class="ri-chat-3-line text-xl" aria-hidden="true"></i></span><p class="mt-2.5 text-sm font-semibold text-foreground-900">Sân này chưa có đánh giá nào</p><p class="mx-auto mt-1 max-w-md text-xs leading-relaxed text-foreground-500">${canReview ? `Bạn đã trải nghiệm tại ${esc(court.name)}! Hãy là người đầu tiên chia sẻ cảm nhận về sân cho cộng đồng cùng xem.` : `Chỉ khách hàng đã đặt sân và hoàn thành lượt chơi tại ${esc(court.name)} mới có thể gửi đánh giá đầu tiên.`}</p>${canReview ? `<button type="button" data-write-review class="mt-3 inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-primary-300 bg-white px-3.5 py-2 text-xs font-semibold text-primary-700 transition-colors hover:bg-primary-50"><i class="ri-edit-2-line" aria-hidden="true"></i>Đánh giá sân này</button>` : `<a href="${url(`/dat-san/${court.slug}`)}" class="mt-3 inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-primary-500 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-primary-600"><i class="ri-calendar-check-line" aria-hidden="true"></i>Đặt sân để trải nghiệm</a>`}</div>`
       : ''
     }
     ${!rv.loading && has && filtered.length === 0
@@ -210,7 +235,10 @@ function renderReviews() {
                   <p class="flex flex-wrap items-center gap-1.5 text-sm font-semibold text-foreground-950">${esc(r.name)}${r.verified ? '<span class="inline-flex items-center gap-0.5 rounded-full bg-primary-50 px-1.5 py-0.5 text-[10px] font-semibold text-primary-700"><i class="ri-verified-badge-line" aria-hidden="true"></i>Đã chơi</span>' : ''}</p>
                   <p class="text-[11px] text-foreground-500">${esc(r.bookingLabel)} · ${esc(r.dateLabel)}</p>
                 </div>
-                <div class="flex items-center gap-0.5">${starsHtml(r.rating)}</div>
+                <div class="flex items-center gap-2">
+                  <div class="flex items-center gap-0.5">${starsHtml(r.rating)}</div>
+                  <button type="button" data-report-review="${r.id}" data-author="${esc(r.name)}" title="Báo cáo đánh giá vi phạm" class="cursor-pointer rounded p-1 text-xs text-foreground-400 transition-colors hover:bg-background-100 hover:text-accent-600"><i class="ri-flag-line" aria-hidden="true"></i></button>
+                </div>
               </div>
               ${r.comment ? `<p class="mt-2 text-sm leading-relaxed text-foreground-700">${esc(r.comment)}</p>` : ''}
               ${r.tags.length ? `<div class="mt-2 flex flex-wrap gap-1.5">${r.tags.map((t) => `<button type="button" data-tag-filter="${esc(t)}" class="cursor-pointer rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors ${rv.tags.includes(t) ? 'bg-primary-500 text-white' : 'bg-background-100 text-foreground-600 hover:bg-primary-50 hover:text-primary-700'}">${esc(t)}</button>`).join('')}</div>` : ''}
@@ -221,7 +249,7 @@ function renderReviews() {
       : ''
     }
     ${!rv.loading && remaining > 0 ? `<div class="mt-1 border-t border-background-200 pt-4"><button type="button" data-expand-reviews class="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-background-300 bg-background-50 px-3.5 py-2 text-xs font-semibold text-foreground-800 transition-colors hover:border-primary-300 hover:text-primary-700"><i class="${rv.expanded ? 'ri-arrow-up-s-line' : 'ri-arrow-down-s-line'}" aria-hidden="true"></i>${rv.expanded ? 'Thu gọn đánh giá' : `Xem thêm ${remaining} đánh giá khác`}</button></div>` : ''}
-    <p class="mt-4 flex items-start gap-1.5 border-t border-background-200 pt-3 text-[11px] leading-relaxed text-foreground-500"><i class="ri-information-line mt-0.5" aria-hidden="true"></i>Đánh giá được đăng ngay sau khi gửi và hiển thị công khai. Nhãn “Đã chơi” cho biết đánh giá đó đến từ một đơn đặt sân đã hoàn thành tại ${esc(court.name)}.</p>`;
+    <p class="mt-4 flex items-start gap-1.5 border-t border-background-200 pt-3 text-[11px] leading-relaxed text-foreground-500"><i class="ri-information-line mt-0.5" aria-hidden="true"></i>Chỉ khách hàng đã hoàn thành lượt chơi tại ${esc(court.name)} mới có quyền gửi đánh giá. Nhãn “Đã chơi” xác nhận đánh giá đến từ một đơn đặt sân thực tế.</p>`;
 }
 
 async function loadReviews() {
@@ -229,7 +257,18 @@ async function loadReviews() {
   rv.error = '';
   renderReviews();
   try {
-    rv.list = await api('reviews', 'list', { slug: court.slug }, 'GET');
+    const [list, eligibility] = await Promise.all([
+      api('reviews', 'list', { slug: court.slug }, 'GET'),
+      api('reviews', 'eligibility', { slug: court.slug, codes: readMyBookingCodes() }).catch(() => ({
+        canReview: false,
+        eligibleBookings: [],
+        alreadyReviewed: false,
+        hasUpcoming: false,
+        loggedIn: Boolean(window.APP?.user),
+      })),
+    ]);
+    rv.list = list;
+    rv.eligibility = eligibility;
   } catch (error) {
     rv.error = 'Chưa tải được đánh giá của khách. ' + error.message;
   }
@@ -239,11 +278,21 @@ async function loadReviews() {
 
 $('#reviews').addEventListener('click', (event) => {
   const t = event.target;
+  const rep = t.closest('[data-report-review]');
+  if (rep) {
+    return openReportModal({
+      targetType: 'review',
+      targetId: rep.dataset.reportReview,
+      targetLabel: `Đánh giá của ${rep.dataset.author} tại ${court.name}`,
+    });
+  }
   if (t.closest('[data-write-review]')) {
+    if (!rv.eligibility?.canReview) return;
     rv.success = '';
     return openReviewModal({
       courtName: court.name,
       courtSlug: court.slug,
+      eligibleBookings: rv.eligibility.eligibleBookings || [],
       onSubmitted: (review) => {
         rv.success = `Cảm ơn ${review.name}! Đánh giá ${review.rating} sao của bạn đã được đăng công khai trên trang sân.`;
         loadReviews();

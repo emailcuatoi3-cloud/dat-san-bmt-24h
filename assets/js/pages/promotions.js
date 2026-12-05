@@ -57,76 +57,145 @@ const meta = {
 const day = (iso) => iso.split('-').reverse().join('/');
 const isGoldenHour = (p) => Boolean(p.startTime && p.endTime);
 
+function formatCompactVnd(val) {
+  const n = Number(val) || 0;
+  if (n >= 1000 && n % 1000 === 0) return `${n / 1000}K`;
+  return `${n.toLocaleString('vi-VN')}đ`;
+}
+
+function formatShortDateRange(startIso, endIso) {
+  if (!startIso && !endIso) return 'Không thời hạn';
+  if (!startIso) return `HSD ${day(endIso)}`;
+  if (!endIso) return `Từ ${day(startIso)}`;
+  const [sy, sm, sd] = startIso.split('-');
+  const [ey, em, ed] = endIso.split('-');
+  return sy === ey ? `${sd}/${sm} – ${ed}/${em}/${ey}` : `${sd}/${sm}/${sy} – ${ed}/${em}/${ey}`;
+}
+
+function formatWeekdayCompact(weekdays) {
+  if (!Array.isArray(weekdays) || weekdays.length === 0 || weekdays.length >= 7) return '';
+  const sorted = [...weekdays].map(Number).sort((a, b) => a - b);
+  const contiguous = sorted.every((v, i) => i === 0 || v === sorted[i - 1] + 1);
+  if (contiguous && sorted.length >= 3) {
+    return `${WEEKDAY_SHORT[sorted[0]]}–${WEEKDAY_SHORT[sorted[sorted.length - 1]]}`;
+  }
+  return sorted.map((d) => WEEKDAY_SHORT[d]).join(', ');
+}
+
 function card(p) {
   const state = promotionState(p);
-  const [label, tone, dot] = meta[state];
+  const [label, , dot] = meta[state];
   const copied = st.copied === p.code;
   const saved = st.saved.has(p.code);
-  const headline = p.discountType === 'percent' ? `${p.discountValue}%` : `${Math.round(p.discountValue / 1000)}K`;
+  const golden = isGoldenHour(p);
+  const headline = p.discountType === 'percent' ? `${p.discountValue}%` : formatCompactVnd(p.discountValue);
+  const capHint = p.discountType === 'percent'
+    ? (p.maxDiscount > 0 ? `Tối đa ${formatCompactVnd(p.maxDiscount)}` : 'Giảm trực tiếp')
+    : (p.minOrder > 0 ? `Đơn từ ${formatCompactVnd(p.minOrder)}` : 'Áp dụng mọi đơn');
   const claimed = p.claimedCount !== undefined && p.claimedCount !== null ? p.claimedCount : (p.savedCount || 0);
   const remaining = p.usageLimit ? (p.remainingCount !== undefined && p.remainingCount !== null ? p.remainingCount : Math.max(0, p.usageLimit - claimed)) : null;
   const isSoldOut = remaining !== null && remaining <= 0;
-  const metaParts = [
-    `<span class="inline-flex items-center gap-1"><i class="ri-calendar-line text-foreground-400" aria-hidden="true"></i>${day(p.startDate).slice(0, 5)}–${day(p.endDate)}</span>`,
-    p.startTime && p.endTime ? `<span class="inline-flex items-center gap-1 font-semibold text-accent-700"><i class="ri-time-line" aria-hidden="true"></i>${p.startTime}–${p.endTime}</span>` : '',
-    p.weekdays.length > 0 && p.weekdays.length < 7 ? `<span class="inline-flex items-center gap-1"><i class="ri-calendar-event-line text-foreground-400" aria-hidden="true"></i>${p.weekdays.map((d) => WEEKDAY_SHORT[d]).join(', ')}</span>` : '',
-    p.minOrder > 0 ? `<span class="inline-flex items-center gap-1"><i class="ri-shopping-bag-3-line text-foreground-400" aria-hidden="true"></i>Đơn từ ${p.minOrder.toLocaleString('vi-VN')}đ</span>` : '',
-    p.ownerName ? `<span class="inline-flex items-center gap-1 truncate max-w-[160px]" title="${esc(p.ownerName)}"><i class="ri-store-2-line text-foreground-400 shrink-0" aria-hidden="true"></i><span class="truncate">${esc(p.ownerName)}</span></span>` : '',
-  ].filter(Boolean).join('');
+  const isUrgent = remaining !== null && remaining > 0 && remaining <= 5;
+  const remainPct = p.usageLimit ? Math.max(0, Math.min(100, Math.round((remaining / p.usageLimit) * 100))) : 100;
+  const savedExp = (savedMap.get(p.code) && savedMap.get(p.code).expiresAt) || '';
+  const hoursValid = p.countdownHours || 24;
+  const heroTone = isSoldOut || state !== 'active'
+    ? (state === 'upcoming' ? 'promo-hero-std opacity-90' : 'promo-hero-muted')
+    : (golden ? 'promo-hero-gold' : 'promo-hero-std');
+  const weekdayLabel = formatWeekdayCompact(p.weekdays);
+  const chipCls = 'inline-flex items-center gap-1 rounded-md border border-background-200 bg-background-50 px-2 py-1 text-[11px] font-medium text-foreground-700';
 
-  return `<article class="flex h-full flex-col overflow-hidden rounded-lg border border-background-200 bg-white transition-shadow hover:shadow-md">
-    <div class="flex items-center justify-between gap-2 bg-foreground-950 px-3.5 py-2.5">
-      <div class="min-w-0">
-        <div class="flex items-baseline gap-1.5">
-          <span class="font-heading text-xl font-extrabold leading-none text-background-50">${headline}</span>
-          <span class="text-[11px] font-semibold text-background-300">${p.discountType === 'percent' ? 'giảm giá' : 'đ'}</span>
-          ${isGoldenHour(p) ? '<span class="rounded bg-accent-500/20 px-1.5 py-0.5 text-[10px] font-bold text-accent-300">Giờ vàng</span>' : ''}
+  const countdownHtml = saved
+    ? `<div class="promo-cd-active rounded-lg border px-3 py-2">
+        <div class="flex items-center justify-between gap-2">
+          <span class="flex items-center gap-1.5 text-[11px] font-bold text-accent-800">
+            <i class="ri-timer-flash-fill animate-pulse text-sm text-accent-600" aria-hidden="true"></i>Hiệu lực còn lại
+          </span>
+          <span data-voucher-countdown="${esc(savedExp)}" class="rounded-md bg-accent-500 px-2 py-0.5 font-mono text-xs font-black tracking-tight text-[#041310] shadow-sm">${formatVoucherCountdown(savedExp)}</span>
         </div>
-        <p class="mt-0.5 truncate text-[11px] text-background-200">${esc(describeDiscount(p))}</p>
-      </div>
-      <span class="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold ${tone}"><span class="h-1.5 w-1.5 rounded-full ${dot}"></span>${label}</span>
-    </div>
-    <div class="flex flex-1 flex-col gap-2 p-3.5">
-      <div class="min-w-0">
-        <h3 class="font-heading text-sm font-bold leading-snug text-foreground-950 line-clamp-1" title="${esc(p.title)}">${esc(p.title)}</h3>
-        ${p.description ? `<p class="mt-0.5 text-xs text-foreground-500 line-clamp-1" title="${esc(p.description)}">${esc(p.description)}</p>` : ''}
-      </div>
-      <button type="button" data-copy-code="${esc(p.code)}" title="Sao chép mã giảm giá" class="flex w-full cursor-pointer items-center justify-between gap-2 rounded-md border border-dashed border-primary-300 bg-primary-50 px-2.5 py-1.5 transition-colors hover:border-primary-500">
-        <span class="flex min-w-0 items-center gap-1.5"><i class="ri-coupon-3-line shrink-0 text-sm text-primary-600" aria-hidden="true"></i><span class="truncate font-mono text-xs font-extrabold tracking-widest text-primary-800">${esc(p.code)}</span></span>
-        <span class="flex shrink-0 items-center gap-1 text-[11px] font-semibold text-primary-700"><i class="${copied ? 'ri-check-line' : 'ri-file-copy-line'}" aria-hidden="true"></i>${copied ? 'Đã chép' : 'Sao chép'}</span>
-      </button>
-      <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] leading-snug text-foreground-600">${metaParts}</div>
-      ${p.usageLimit ? `
-        <div class="rounded border ${isSoldOut ? 'border-accent-200 bg-accent-50/70' : 'border-background-200 bg-background-50'} px-2 py-1.5 text-[11px]">
-          <div class="flex items-center justify-between gap-2 mb-1">
-            <span class="font-bold flex items-center gap-1 ${isSoldOut ? 'text-accent-800' : (remaining <= 5 ? 'text-accent-700' : 'text-foreground-700')}">
-              <i class="ri-fire-fill ${isSoldOut || remaining <= 5 ? 'text-accent-600' : 'text-primary-600'}"></i>
-              <span data-remaining-code="${esc(p.code)}" class="font-mono font-extrabold ${isSoldOut || remaining <= 5 ? 'text-accent-700' : 'text-primary-700'}">Còn ${remaining}/${p.usageLimit}</span>
+        ${p.usageLimit ? `
+          <div class="mt-2 flex items-center gap-2 text-[10px] font-semibold text-foreground-600">
+            <div class="h-1.5 flex-1 overflow-hidden rounded-full bg-background-200">
+              <div data-remaining-bar="${esc(p.code)}" class="h-full rounded-full bg-accent-500 transition-all duration-300" style="width:${remainPct}%"></div>
+            </div>
+            <span data-remaining-code="${esc(p.code)}" class="shrink-0 font-mono font-bold text-foreground-800">Còn ${remaining}/${p.usageLimit}</span>
+          </div>
+        ` : ''}
+      </div>`
+    : (p.usageLimit
+      ? `<div class="${isSoldOut || isUrgent ? 'promo-cd-urgent' : 'promo-cd-quota'} rounded-lg border px-3 py-2">
+          <div class="flex items-center justify-between gap-2">
+            <span class="flex items-center gap-1.5 text-[11px] font-bold ${isSoldOut || isUrgent ? 'text-accent-800' : 'text-foreground-800'}">
+              <i class="${isSoldOut ? 'ri-error-warning-fill text-accent-600' : isUrgent ? 'ri-fire-fill animate-pulse text-accent-600' : 'ri-fire-fill text-amber-500'} text-sm" aria-hidden="true"></i>
+              <span data-remaining-code="${esc(p.code)}" class="font-mono font-extrabold">${isSoldOut ? 'Hết lượt' : `Còn ${remaining}/${p.usageLimit} lượt`}</span>
             </span>
-            <span class="text-[10px] font-semibold text-foreground-500">${isSoldOut ? '<span class="text-accent-700 font-bold">Đã hết lượt</span>' : (remaining <= 5 ? '<span class="text-accent-600 font-bold">Sắp hết!</span>' : `Đã lưu ${claimed}`)}</span>
+            <span class="inline-flex items-center gap-1 rounded-full ${isSoldOut ? 'bg-accent-200 text-accent-900' : isUrgent ? 'bg-accent-500 text-[#041310] font-extrabold' : 'promo-cd-pill'} px-2 py-0.5 text-[10px] font-bold">
+              <i class="ri-timer-line" aria-hidden="true"></i>${isSoldOut ? 'Đã hết' : isUrgent ? 'Sắp hết!' : `${hoursValid}h khi lưu`}
+            </span>
           </div>
-          <div class="h-1 w-full rounded-full bg-background-200 overflow-hidden">
-            <div data-remaining-bar="${esc(p.code)}" class="h-full rounded-full ${isSoldOut ? 'bg-accent-600' : (remaining <= 5 ? 'bg-gradient-to-r from-amber-500 to-accent-600' : 'bg-gradient-to-r from-primary-500 to-primary-600')} transition-all duration-300" style="width: ${Math.min(100, Math.round(((p.usageLimit - remaining) / p.usageLimit) * 100))}%"></div>
+          <div class="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-background-200">
+            <div data-remaining-bar="${esc(p.code)}" class="h-full rounded-full ${isSoldOut ? 'bg-accent-600' : isUrgent ? 'bg-accent-500' : 'bg-primary-500'} transition-all duration-300" style="width:${remainPct}%"></div>
           </div>
+        </div>`
+      : `<div class="promo-cd-quota flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-[11px]">
+          <span class="flex items-center gap-1.5 font-bold text-foreground-800"><i class="ri-timer-flash-line text-sm text-amber-500" aria-hidden="true"></i>Kích hoạt khi lưu ví</span>
+          <span class="promo-cd-pill rounded-full px-2 py-0.5 font-mono text-[10px] font-extrabold">Hiệu lực ${hoursValid}h</span>
+        </div>`);
+
+  return `<article class="promo-card flex h-full flex-col overflow-hidden rounded-xl border border-background-200 bg-white">
+    <div class="${heroTone} relative px-4 py-3.5 text-white">
+      <div class="flex items-center justify-between gap-2">
+        <span class="inline-flex items-center gap-1 rounded-full ${golden ? 'bg-amber-400/20 text-amber-300' : 'bg-white/10 text-white/85'} px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider">
+          <i class="${golden ? 'ri-sun-fill text-amber-300' : 'ri-price-tag-3-fill text-amber-400'}" aria-hidden="true"></i>${golden ? `Giờ vàng ${p.startTime}–${p.endTime}` : 'Mã ưu đãi'}
+        </span>
+        <span class="inline-flex shrink-0 items-center gap-1 rounded-full ${state === 'active' && !isSoldOut ? 'bg-emerald-500/20 text-emerald-200' : 'bg-white/15 text-white/90'} px-2 py-0.5 text-[10px] font-bold">
+          <span class="h-1.5 w-1.5 rounded-full ${isSoldOut ? 'bg-rose-400' : dot}"></span>${isSoldOut ? 'Hết lượt' : label}
+        </span>
+      </div>
+      <div class="mt-2.5 flex flex-wrap items-baseline justify-between gap-2">
+        <div class="flex items-baseline gap-2">
+          <span class="font-heading text-3xl font-black leading-none tracking-tight text-white">${headline}</span>
+          <span class="text-xs font-bold uppercase tracking-wider text-amber-300">GIẢM</span>
         </div>
-      ` : ''}
-      ${saved ? `
-        <div class="flex items-center justify-between rounded border border-accent-200 bg-accent-50/90 px-2 py-1 text-[11px] text-accent-900">
-          <span class="flex items-center gap-1 font-bold"><i class="ri-timer-flash-line animate-pulse text-accent-600"></i>Đếm ngược:</span>
-          <span data-voucher-countdown="${(savedMap.get(p.code) && savedMap.get(p.code).expiresAt) || ''}" class="font-mono font-extrabold text-accent-700">${formatVoucherCountdown((savedMap.get(p.code) && savedMap.get(p.code).expiresAt) || '')}</span>
+        <span class="rounded-md bg-white/10 px-2 py-1 text-[11px] font-semibold text-white/90">${esc(capHint)}</span>
+      </div>
+    </div>
+
+    <div class="promo-tear flex flex-1 flex-col border-t border-dashed border-background-300 px-4 pb-4">
+      <button type="button" data-copy-code="${esc(p.code)}" title="Sao chép mã giảm giá" class="promo-code-strip ${copied ? 'is-copied' : ''} mt-3 flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border border-dashed px-3 py-2 transition-colors">
+        <span class="flex min-w-0 items-center gap-2">
+          <i class="promo-code-icon ri-coupon-3-fill shrink-0 text-base" aria-hidden="true"></i>
+          <span class="promo-code-text truncate font-mono text-sm font-black tracking-widest">${esc(p.code)}</span>
+        </span>
+        <span class="promo-code-btn inline-flex shrink-0 items-center gap-1 rounded px-2 py-0.5 text-[11px] font-bold">
+          <i class="${copied ? 'ri-check-line' : 'ri-file-copy-line'}" aria-hidden="true"></i>${copied ? 'Đã chép' : 'Sao chép'}
+        </span>
+      </button>
+
+      <div class="mt-3">
+        <h3 class="font-heading text-[15px] font-extrabold leading-snug text-foreground-950 line-clamp-1" title="${esc(p.title)}">${esc(p.title)}</h3>
+        <p class="mt-1 line-clamp-2 min-h-[2.25rem] text-xs leading-relaxed text-foreground-600">${esc(p.description || describeConditions(p))}</p>
+      </div>
+
+      <div class="mt-2.5 flex flex-wrap gap-1.5">
+        <span class="${chipCls}"><i class="ri-calendar-line text-foreground-400" aria-hidden="true"></i>${formatShortDateRange(p.startDate, p.endDate)}</span>
+        ${weekdayLabel ? `<span class="${chipCls}"><i class="ri-calendar-event-line text-amber-500" aria-hidden="true"></i>${weekdayLabel}</span>` : ''}
+        ${p.minOrder > 0 && p.discountType === 'percent' ? `<span class="${chipCls}"><i class="ri-shopping-bag-3-line text-foreground-400" aria-hidden="true"></i>Từ ${formatCompactVnd(p.minOrder)}</span>` : ''}
+        <span class="${chipCls} max-w-full"><i class="ri-store-2-line shrink-0 text-foreground-400" aria-hidden="true"></i><span class="truncate">${esc(p.ownerName || 'Hệ thống BMT 24H')}</span></span>
+      </div>
+
+      <div class="mt-auto pt-3 space-y-2.5">
+        ${countdownHtml}
+        <div class="flex items-center gap-2">
+          ${isSoldOut && !saved
+            ? `<button type="button" disabled class="inline-flex flex-1 cursor-not-allowed items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-background-200 bg-background-100 px-3 py-2 text-xs font-semibold text-foreground-400"><i class="ri-close-circle-line"></i>Hết lượt</button>`
+            : `<button type="button" data-save-voucher="${esc(p.code)}" class="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border ${saved ? 'border-primary-300 bg-primary-50 text-primary-800' : 'border-background-300 bg-white text-foreground-800 hover:border-primary-400 hover:text-primary-700'} px-3 py-2 text-xs font-semibold transition-colors"><i class="${saved ? 'ri-check-line' : 'ri-wallet-3-line'}" aria-hidden="true"></i>${saved ? 'Đã lưu ví' : 'Lưu ví'}</button>`
+          }
+          ${state === 'active' && !isSoldOut
+            ? `<a href="${url(`/dat-san?promo=${encodeURIComponent(p.code)}`)}" class="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-amber-400 px-3 py-2 text-xs font-bold text-[#422006] transition-colors hover:bg-amber-500">Đặt sân ngay<i class="ri-arrow-right-line" aria-hidden="true"></i></a>`
+            : `<span class="inline-flex flex-1 cursor-not-allowed items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-background-200 px-3 py-2 text-xs font-bold text-foreground-500">${isSoldOut ? 'Hết số lượng' : state === 'upcoming' ? 'Chưa tới ngày' : 'Tạm dừng'}</span>`
+          }
         </div>
-      ` : `
-        <p class="flex items-center gap-1 text-[11px] text-foreground-500"><i class="ri-timer-line text-foreground-400"></i>Hiệu lực ${p.countdownHours || 24}h sau khi lưu ví</p>
-      `}
-      <div class="mt-auto flex items-center gap-2 pt-1">
-        ${isSoldOut && !saved
-          ? `<button type="button" disabled class="inline-flex flex-1 cursor-not-allowed items-center justify-center gap-1 whitespace-nowrap rounded-md border border-background-200 bg-background-100 px-2.5 py-1.5 text-xs font-semibold text-foreground-400"><i class="ri-close-circle-line"></i>Hết lượt</button>`
-          : `<button type="button" data-save-voucher="${esc(p.code)}" class="inline-flex flex-1 cursor-pointer items-center justify-center gap-1 whitespace-nowrap rounded-md border ${saved ? 'border-primary-300 bg-primary-50 text-primary-800' : 'border-background-300 bg-white text-foreground-800 hover:border-primary-400 hover:text-primary-700'} px-2.5 py-1.5 text-xs font-semibold transition-colors"><i class="${saved ? 'ri-check-line' : 'ri-wallet-3-line'}" aria-hidden="true"></i>${saved ? 'Đã lưu ví' : 'Lưu ví'}</button>`
-        }
-        ${state === 'active'
-          ? `<a href="${url(`/dat-san?promo=${encodeURIComponent(p.code)}`)}" class="inline-flex flex-1 cursor-pointer items-center justify-center gap-1 whitespace-nowrap rounded-md bg-primary-500 px-2.5 py-1.5 text-xs font-bold text-white transition-colors hover:bg-primary-600">Đặt sân<i class="ri-arrow-right-line" aria-hidden="true"></i></a>`
-          : `<span class="inline-flex flex-1 cursor-not-allowed items-center justify-center gap-1 whitespace-nowrap rounded-md bg-background-200 px-2.5 py-1.5 text-xs font-bold text-foreground-500">${state === 'upcoming' ? 'Chưa mở' : 'Tạm dừng'}</span>`
-        }
       </div>
     </div>
   </article>`;
@@ -592,7 +661,7 @@ function renderCheckResult(promo, state, message) {
   const isSaved = st.saved.has(promo.code);
 
   resultBox.innerHTML = `
-    <div class="rounded-lg border-2 border-primary-400/40 bg-gradient-to-r from-primary-50/50 via-white to-background-50 p-4 sm:p-5 shadow-sm transition-all duration-300">
+    <div class="rounded-lg border border-primary-300 bg-background-50 p-4 sm:p-5 shadow-sm transition-all duration-300">
       <div class="flex flex-wrap items-center justify-between gap-2 border-b border-background-200 pb-3">
         <div class="flex items-center gap-2">
           <span class="flex h-6 w-6 items-center justify-center rounded-full ${isExhausted ? 'bg-accent-500 text-white' : 'bg-primary-500 text-white'} text-xs">
@@ -609,11 +678,12 @@ function renderCheckResult(promo, state, message) {
       <div class="mt-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div class="min-w-0 flex-1">
           <div class="flex flex-wrap items-center gap-3">
-            <span class="rounded-md border-2 border-dashed ${isExhausted ? 'border-accent-400 bg-accent-50 text-accent-800' : 'border-primary-400 bg-white text-primary-700'} px-3 py-1 font-mono text-base sm:text-lg font-extrabold tracking-widest">
-              ${esc(promo.code)}
+            <span class="promo-code-strip ${isExhausted ? 'border-accent-400 opacity-80' : ''} inline-flex items-center gap-2 rounded-md border-2 border-dashed px-3 py-1 font-mono text-base sm:text-lg font-extrabold tracking-widest">
+              <i class="promo-code-icon ri-coupon-3-fill text-base" aria-hidden="true"></i>
+              <span class="promo-code-text">${esc(promo.code)}</span>
             </span>
             <span class="font-heading text-xl sm:text-2xl font-extrabold text-foreground-950">
-              ${headline} <span class="text-xs sm:text-sm font-semibold text-foreground-500">${promo.discountType === 'percent' ? 'giảm giá' : promo.discountType === 'gift' ? '' : 'đ'}</span>
+              <span class="text-amber-500">${headline}</span> <span class="text-xs sm:text-sm font-semibold text-foreground-500">${promo.discountType === 'percent' ? 'giảm giá' : promo.discountType === 'gift' ? '' : 'đ'}</span>
             </span>
           </div>
 
@@ -633,12 +703,12 @@ function renderCheckResult(promo, state, message) {
             </div>
           ` : ''}
           ${isSaved ? `
-            <div class="mt-2.5 flex items-center gap-2 rounded-md border border-accent-200 bg-accent-50/90 px-2.5 py-1 text-xs text-accent-900">
-              <span class="font-bold flex items-center gap-1"><i class="ri-timer-flash-line animate-pulse text-accent-600"></i>Đang đếm ngược:</span>
-              <span data-voucher-countdown="${(savedMap.get(promo.code) && savedMap.get(promo.code).expiresAt) || ''}" class="font-mono font-extrabold text-accent-700">${formatVoucherCountdown((savedMap.get(promo.code) && savedMap.get(promo.code).expiresAt) || '')}</span>
+            <div class="promo-cd-active mt-2.5 flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs text-accent-900">
+              <span class="font-bold flex items-center gap-1.5"><i class="ri-timer-flash-fill animate-pulse text-accent-600"></i>Hiệu lực còn lại</span>
+              <span data-voucher-countdown="${(savedMap.get(promo.code) && savedMap.get(promo.code).expiresAt) || ''}" class="rounded-md bg-accent-500 px-2 py-0.5 font-mono text-xs font-black text-[#041310]">${formatVoucherCountdown((savedMap.get(promo.code) && savedMap.get(promo.code).expiresAt) || '')}</span>
             </div>
           ` : `
-            <p class="mt-2 text-[11px] text-foreground-500"><i class="ri-timer-line mr-1 text-foreground-400"></i>Bắt đầu đếm ngược ${promo.countdownHours || 24} giờ khi bạn lưu mã vào ví</p>
+            <div class="promo-cd-quota mt-2.5 inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold text-foreground-800"><i class="ri-timer-flash-line text-amber-500"></i>Kích hoạt đếm ngược <b>${promo.countdownHours || 24} giờ</b> khi lưu vào ví</div>
           `}
           <p class="mt-2 text-xs font-semibold ${isExhausted ? 'text-accent-700' : 'text-primary-700'} flex items-center gap-1.5"><i class="${isExhausted ? 'ri-error-warning-line text-accent-600' : 'ri-checkbox-circle-line text-primary-600'}"></i>${esc(message || (isExhausted ? 'Mã ưu đãi này đã hết lượt sử dụng.' : 'Mã ưu đãi sẵn sàng áp dụng!'))}</p>
         </div>
