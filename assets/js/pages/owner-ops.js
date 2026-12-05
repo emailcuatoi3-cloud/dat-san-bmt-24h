@@ -660,8 +660,10 @@ export function openBookingDetail(b) {
   if (['pending', 'confirmed'].includes(b.status)) {
     btns.push(`<button type="button" data-act="reschedule" class="${BTN_OUT}"><i class="ri-calendar-event-line"></i>Đổi giờ</button>`);
   }
-  // Nút xem hóa đơn trực tiếp cho thu ngân / quản lý
-  btns.push(`<button type="button" data-act="invoice" class="${BTN_OUT}"><i class="ri-bill-line"></i>Hóa đơn</button>`);
+  // Nút xem hóa đơn trực tiếp cho thu ngân / quản lý (chỉ áp dụng cho đơn chưa hủy)
+  if (b.status !== 'cancelled') {
+    btns.push(`<button type="button" data-act="invoice" class="${BTN_OUT}"><i class="ri-bill-line"></i>Hóa đơn</button>`);
+  }
   if ((b.depositAmount > 0 || ['deposit_paid', 'paid', 'deposit_claimed', 'refund_pending', 'refunded'].includes(b.paymentStatus)) && (b.status === 'cancelled' || b.paymentStatus === 'refunded')) {
     if (b.paymentStatus === 'refunded') {
       btns.push(`<span class="inline-flex items-center gap-1 rounded border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-xs font-bold text-emerald-800"><i class="ri-checkbox-circle-fill"></i>Đã hoàn cọc</span>`);
@@ -1518,6 +1520,10 @@ function bindBookingActions(root = main()) {
     const b = find(el.dataset.refund);
     if (b) openRefundModal(b);
   });
+  on(target, 'click', '[data-invoice]', (e, el) => {
+    const b = find(el.dataset.invoice);
+    if (b) openInvoiceModal(bookingToInvoice(b));
+  });
 }
 
 // =====================================================================
@@ -1754,7 +1760,8 @@ export function renderBookings() {
     .filter((b) => !bf.court || b.courtId === bf.court)
     .filter((b) => !bf.date || b.date === bf.date)
     .filter((b) => !bf.todayOnly || b.date === TODAY)
-    .filter((b) => !q || `${b.code} ${b.customerName} ${b.customerPhone}`.toLowerCase().includes(q));
+    .filter((b) => !q || `${b.code} ${b.customerName} ${b.customerPhone}`.toLowerCase().includes(q))
+    .sort((a, b) => (b.createdAt || b.date || '').localeCompare(a.createdAt || a.date || '') || (b.date || '').localeCompare(a.date || ''));
   const waiting = S.bookings.filter((b) => b.date === TODAY && b.status === 'confirmed' && !b.checkedInAt);
   const tabs = [['all', 'Tất cả'], ['pending', 'Chờ duyệt'], ['confirmed', 'Đã xác nhận'], ['completed', 'Hoàn thành'], ['cancelled', 'Đã hủy']];
 
@@ -1799,13 +1806,15 @@ export function renderBookings() {
         <td class="px-4 py-3"><div class="flex flex-wrap justify-end gap-1.5">${
           b.status === 'pending'
             ? !b.approvedAt
-              ? `<button type="button" data-detail="${b.id}" class="${BTN_SM}">Chi tiết</button><button type="button" data-edit="${b.id}" class="${BTN_SM}">Sửa</button><button type="button" data-reject="${b.id}" class="${BTN_SM}">Từ chối</button><button type="button" data-approve="${b.id}" class="${BTN_SM_PRI}">Duyệt</button>`
-              : `<button type="button" data-detail="${b.id}" class="${BTN_SM}">Chi tiết</button><button type="button" data-edit="${b.id}" class="${BTN_SM}">Sửa</button><button type="button" data-cancel="${b.id}" class="${BTN_SM}">Hủy</button>`
+              ? `<button type="button" data-detail="${b.id}" class="${BTN_SM}">Chi tiết</button><button type="button" data-invoice="${b.id}" class="${BTN_SM}" title="Xem &amp; in hóa đơn"><i class="ri-bill-line"></i>Hóa đơn</button><button type="button" data-edit="${b.id}" class="${BTN_SM}">Sửa</button><button type="button" data-reject="${b.id}" class="${BTN_SM}">Từ chối</button><button type="button" data-approve="${b.id}" class="${BTN_SM_PRI}">Duyệt</button>`
+              : `<button type="button" data-detail="${b.id}" class="${BTN_SM}">Chi tiết</button><button type="button" data-invoice="${b.id}" class="${BTN_SM}" title="Xem &amp; in hóa đơn"><i class="ri-bill-line"></i>Hóa đơn</button><button type="button" data-edit="${b.id}" class="${BTN_SM}">Sửa</button><button type="button" data-cancel="${b.id}" class="${BTN_SM}">Hủy</button>`
             : b.status === 'confirmed'
-              ? `<button type="button" data-detail="${b.id}" class="${BTN_SM}">Chi tiết</button><button type="button" data-edit="${b.id}" class="${BTN_SM}">Sửa</button>${!b.checkedInAt ? `<button type="button" data-checkin="${b.id}" class="${BTN_SM_PRI}">Check-in</button>` : ''}<button type="button" data-cancel="${b.id}" class="${BTN_SM}">Hủy</button>`
+              ? `<button type="button" data-detail="${b.id}" class="${BTN_SM}">Chi tiết</button><button type="button" data-invoice="${b.id}" class="${BTN_SM}" title="Xem &amp; in hóa đơn"><i class="ri-bill-line"></i>Hóa đơn</button><button type="button" data-edit="${b.id}" class="${BTN_SM}">Sửa</button>${!b.checkedInAt ? `<button type="button" data-checkin="${b.id}" class="${BTN_SM_PRI}">Check-in</button>` : ''}<button type="button" data-cancel="${b.id}" class="${BTN_SM}">Hủy</button>`
               : b.status === 'cancelled' && needsManualRefund(b)
                 ? `<button type="button" data-refund="${b.id}" class="inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-md border border-amber-400 bg-amber-50 px-2.5 py-1.5 text-xs font-bold text-amber-900 transition-colors hover:bg-amber-100"><i class="ri-hand-coin-line"></i>Hoàn cọc tay</button><button type="button" data-detail="${b.id}" class="${BTN_SM}">Chi tiết</button>`
-                : `<button type="button" data-detail="${b.id}" class="${BTN_SM}">Chi tiết</button>`
+                : b.status === 'cancelled'
+                  ? `<button type="button" data-detail="${b.id}" class="${BTN_SM}">Chi tiết</button>`
+                  : `<button type="button" data-detail="${b.id}" class="${BTN_SM}">Chi tiết</button><button type="button" data-invoice="${b.id}" class="${BTN_SM}" title="Xem &amp; in hóa đơn"><i class="ri-bill-line"></i>Hóa đơn</button>`
         }</div></td></tr>`).join('')}</tbody></table></div>`
       : `<div class="p-4">${emptyState('ri-calendar-close-line', 'Không có đơn phù hợp', 'Thử đổi bộ lọc hoặc xem tất cả đơn.')}</div>`}
   </div>`;

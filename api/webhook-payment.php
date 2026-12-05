@@ -174,8 +174,9 @@ if (!empty($court['owner_id'])) {
     );
 }
 
-// 3. Tự động gửi Email vé điện tử
+// 3. Tự động gửi Email vé điện tử & báo chủ sân đã nhận cọc
 send_booking_ticket_email($updatedBooking);
+@send_owner_booking_email($updatedBooking, 'deposit_paid');
 
 echo json_encode([
     'success' => true,

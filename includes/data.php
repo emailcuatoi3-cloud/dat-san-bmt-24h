@@ -504,7 +504,7 @@ function auto_cancel_expired_holds(): void
         ensure_sitemap_schema();
     }
     $expiredRows = q_all(
-        "SELECT b.id, b.code, b.court_id, b.court_name, b.customer_id, b.customer_name, b.customer_phone, b.booking_date, b.start_slot, b.extras, b.action_log, c.owner_id
+        "SELECT b.id, b.code, b.court_id, b.court_name, b.customer_id, b.customer_name, b.customer_phone, b.customer_email, b.booking_date, b.start_slot, b.duration_minutes, b.slots, b.total_price, b.deposit_amount, b.payment_status, b.extras, b.action_log, c.owner_id
          FROM bookings b
          LEFT JOIN courts c ON c.id = b.court_id
          WHERE b.source = 'online' AND b.status IN ('pending', 'confirmed') AND b.payment_status = 'unpaid'
@@ -557,6 +557,9 @@ function auto_cancel_expired_holds(): void
                     'bookings'
                 );
             }
+            require_once __DIR__ . '/mailer.php';
+            @send_booking_status_email($er, 'cancelled', 'Hết thời gian giữ chỗ (15 phút) do chưa thanh toán tiền cọc.', 'system');
+            @send_owner_booking_email($er, 'cancelled', 'Khách hàng quá hạn giữ chỗ 15 phút chưa thanh toán cọc');
         }
     }
 
@@ -1273,7 +1276,13 @@ function create_owner_request(array $user, array $d): array
             'accounts'
         );
     }
-    return map_owner_request(q_one('SELECT * FROM owner_requests WHERE id = ?', [$id]));
+    $mappedReq = map_owner_request(q_one('SELECT * FROM owner_requests WHERE id = ?', [$id]));
+    if ($mappedReq) {
+        require_once __DIR__ . '/mailer.php';
+        @send_owner_request_submitted_email($mappedReq);
+        @send_owner_request_admin_email($mappedReq);
+    }
+    return $mappedReq;
 }
 
 // ======================= DỊCH VỤ & BIẾN THỂ (ĐA THUỘC TÍNH) =======================

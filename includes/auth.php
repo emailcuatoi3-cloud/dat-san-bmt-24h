@@ -59,7 +59,13 @@ function current_staff(): ?array
     // Tự động đồng bộ quyền, sân phụ trách và chức vụ mới nhất từ CSDL
     $st = q_one('SELECT * FROM owner_staff WHERE id = ?', [$_SESSION['staff_id']]);
     if ($st) {
+        if (($st['status'] ?? 'active') !== 'active') {
+            unset($_SESSION['staff_id'], $_SESSION['staff_owner_id'], $_SESSION['staff_court_id'], $_SESSION['staff_name'], $_SESSION['staff_email'], $_SESSION['staff_phone'], $_SESSION['staff_role_name'], $_SESSION['staff_permissions']);
+            return null;
+        }
         $_SESSION['staff_name'] = (string) $st['full_name'];
+        $_SESSION['staff_email'] = (string) ($st['email'] ?? '');
+        $_SESSION['staff_phone'] = (string) ($st['phone'] ?? '');
         $_SESSION['staff_role_name'] = (string) $st['role_name'];
         $_SESSION['staff_court_id'] = !empty($st['court_id']) ? (string) $st['court_id'] : null;
         $_SESSION['staff_permissions'] = is_array($st['permissions']) ? $st['permissions'] : jd($st['permissions'] ?? '[]');
@@ -289,8 +295,12 @@ function public_profile(?array $u): ?array
         'favorites' => jd($u['favorites']),
         'createdAt' => iso($u['created_at']),
     ];
-    if (is_staff()) {
-        $p['staff'] = current_staff();
+    if (is_staff() && ($st = current_staff())) {
+        $p['fullName'] = $st['name'];
+        $p['email'] = $st['email'];
+        $p['phone'] = $st['phone'];
+        $p['role'] = 'staff';
+        $p['staff'] = $st;
     }
     return $p;
 }

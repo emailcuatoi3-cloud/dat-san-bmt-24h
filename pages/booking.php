@@ -44,6 +44,27 @@ if ($u) {
     }
 }
 
+$rebookCode = strtoupper(trim((string) ($_GET['rebook'] ?? '')));
+$rebookPayload = null;
+if ($rebookCode !== '') {
+    $rbRow = q_one(BOOKING_SELECT . ' WHERE b.code = ?', [$rebookCode]);
+    if ($rbRow) {
+        $rbMapped = map_booking($rbRow);
+        $offsetDays = max(0, min(30, (int) ($_GET['offset'] ?? 0)));
+        $rebookPayload = [
+            'code' => $rbMapped['code'],
+            'courtSlug' => $rbMapped['courtSlug'] ?: '',
+            'courtName' => $rbMapped['courtName'],
+            'date' => $rbMapped['date'],
+            'startSlot' => $rbMapped['startSlot'],
+            'durationMinutes' => $rbMapped['durationMinutes'],
+            'extras' => is_array($rbMapped['extras']) ? $rbMapped['extras'] : [],
+            'paymentMethod' => $rbMapped['paymentMethod'] ?: 'vietqr',
+            'offsetDays' => $offsetDays,
+        ];
+    }
+}
+
 render_page([
     'title' => 'Đặt sân - ' . SITE_NAME,
     'script' => 'pages/booking.js',
@@ -55,11 +76,12 @@ render_page([
         'ownerServiceSettings' => (object) owner_service_settings_map(),
         'promotions' => $bookingPromos,
         'preset' => [
-            'slug' => $params[0] ?? '',
+            'slug' => $params[0] ?? ($rebookPayload['courtSlug'] ?? ''),
             'date' => $_GET['date'] ?? '',
             'slot' => $_GET['slot'] ?? '',
             'promo' => $_GET['promo'] ?? '',
         ],
+        'rebookBooking' => $rebookPayload,
         'contact' => $u ? ['name' => $u['full_name'], 'phone' => preg_replace('/\D/', '', $u['phone']), 'email' => $u['email']] : null,
     ],
 ], function () {

@@ -46,7 +46,7 @@ run_api([
             if ($st['status'] === 'inactive') fail('Tài khoản nhân viên này đang tạm khóa hoặc đã nghỉ việc tại cơ sở.');
             login_staff($st);
             $redirect = in_str('redirect');
-            $target = get_auth_redirect_target($redirect !== '' ? $redirect : null, 'staff');
+            $target = ($redirect !== '' && str_starts_with($redirect, '/chu-san')) ? $redirect : '/chu-san';
             unset($_SESSION['auth_redirect']);
             return ['redirect' => url($target), 'role' => 'staff'];
         }

@@ -4,8 +4,8 @@
  * - Xử lý popup phóng to mã QR check-in, tải ảnh vé PNG, xuất file lịch .ics và chia sẻ link
  */
 /** Chi tiết đơn: vé QR, tóm tắt, nhắc lịch (Google Calendar / .ics), link chia sẻ. */
-import { $, PAGE, esc, openModal, statusBadge, formatVnd, api } from '../core/ui.js';
-import { ticketData, ticketQrUrl, downloadTicket } from '../core/ticket.js';
+import { $, PAGE, esc, url, openModal, statusBadge, formatVnd, api } from '../core/ui.js';
+import { ticketData, ticketQrUrl, downloadTicket, downloadQrImage, copyTicketCode } from '../core/ticket.js';
 import { formatLongDate, formatRelativeDay, formatShortDate, slotEndTime } from '../lib/format.js';
 import { buildBookingShareUrl, buildGoogleCalendarUrl, downloadBookingIcs, formatTimeUntil, getSessionWindow } from '../lib/bookingCalendar.js';
 import { cancelPolicyShort, formatCancelDeadline, isBeforeCancelCutoff } from '../lib/cancelPolicy.js';
@@ -128,15 +128,26 @@ if (b) {
         }
         <div class="min-w-0 flex-1">
           <p class="text-xs font-medium text-foreground-500">Mã vé điện tử</p>
-          <p class="mt-0.5 font-heading text-xl font-extrabold tracking-wide text-primary-700">${esc(b.code)}</p>
+          <div class="mt-0.5 flex flex-wrap items-center gap-2">
+            <p class="font-mono text-xl font-extrabold tracking-wide text-primary-700 select-all">${esc(b.code)}</p>
+            <button type="button" data-copy-code class="inline-flex cursor-pointer items-center gap-1 rounded-md border border-primary-300 bg-primary-50/70 px-2.5 py-1 text-xs font-semibold text-primary-800 transition-colors hover:bg-primary-100"><i class="ri-file-copy-line text-sm" aria-hidden="true"></i><span>Sao chép mã</span></button>
+          </div>
           <dl class="mt-3 space-y-2 text-sm"><div><dt class="text-xs text-foreground-500">Sân</dt><dd class="font-semibold text-foreground-950">${esc(b.courtName)}</dd></div><div><dt class="text-xs text-foreground-500">Thời gian</dt><dd class="font-semibold text-foreground-950">${startSlotStr} - ${endTime} (${durLabel}) · ${formatLongDate(b.date)}</dd></div></dl>
           <div class="mt-3 flex flex-wrap gap-2">${
             confirmed
               ? `<button type="button" data-open-qr class="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md bg-primary-500 px-3.5 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-primary-600"><i class="ri-qr-scan-2-line text-sm" aria-hidden="true"></i>Mở vé QR nhanh</button>
+                 <button type="button" data-download-qr class="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-primary-300 bg-primary-50/70 px-3.5 py-2.5 text-xs font-semibold text-primary-800 transition-colors hover:bg-primary-100 disabled:opacity-70"><i class="ri-qr-code-line text-sm" aria-hidden="true"></i>Tải mã QR</button>
                  <button type="button" data-download class="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-background-300 px-3.5 py-2.5 text-xs font-semibold text-foreground-800 transition-colors hover:border-primary-400 hover:text-primary-700"><i class="ri-download-2-line text-sm" aria-hidden="true"></i>Tải ảnh vé</button>
-                 <button type="button" onclick="window.print()" class="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-background-300 px-3.5 py-2.5 text-xs font-semibold text-foreground-800 transition-colors hover:border-primary-400 hover:text-primary-700"><i class="ri-printer-line text-sm" aria-hidden="true"></i>In vé</button>`
+                 <button type="button" onclick="window.print()" class="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-background-300 px-3.5 py-2.5 text-xs font-semibold text-foreground-800 transition-colors hover:border-primary-400 hover:text-primary-700"><i class="ri-printer-line text-sm" aria-hidden="true"></i>In vé</button>
+                 ${b.status === 'completed' ? `<a href="${url(`/dat-san/${encodeURIComponent(b.courtSlug || '')}?rebook=${encodeURIComponent(b.code)}&offset=7`)}" class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-accent-500 px-3.5 py-2.5 text-xs font-bold text-background-950 transition-colors hover:bg-accent-600"><i class="ri-refresh-line text-sm" aria-hidden="true"></i>Đặt lại sân</a>` : ''}`
               : isCancelled
-              ? `<div class="flex flex-wrap items-center gap-2"><span class="inline-flex items-center gap-1.5 rounded-md bg-rose-50 px-3 py-2 text-xs leading-relaxed text-rose-700 border border-accent-200"><i class="ri-error-warning-line text-sm" aria-hidden="true"></i><b>${esc(cancelActorText)}:</b> ${esc(cancelReasonText)}</span>${refundHighlightBadge}</div>`
+              ? `<div class="flex flex-col gap-2.5 w-full">
+                  <div class="flex flex-wrap items-center gap-2"><span class="inline-flex items-center gap-1.5 rounded-md bg-rose-50 px-3 py-2 text-xs leading-relaxed text-rose-700 border border-accent-200"><i class="ri-error-warning-line text-sm" aria-hidden="true"></i><b>${esc(cancelActorText)}:</b> ${esc(cancelReasonText)}</span>${refundHighlightBadge}</div>
+                  <div class="flex flex-wrap gap-2">
+                    <a href="${url(`/dat-san/${encodeURIComponent(b.courtSlug || '')}?rebook=${encodeURIComponent(b.code)}`)}" class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-accent-500 px-4 py-2.5 text-xs font-bold text-background-950 transition-colors hover:bg-accent-600"><i class="ri-refresh-line text-sm" aria-hidden="true"></i>Đặt lại sân</a>
+                    <a href="${url(`/dat-san/${encodeURIComponent(b.courtSlug || '')}?rebook=${encodeURIComponent(b.code)}&offset=7`)}" class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-primary-300 bg-primary-50 px-3.5 py-2.5 text-xs font-semibold text-primary-800 transition-colors hover:bg-primary-100"><i class="ri-calendar-check-line text-sm" aria-hidden="true"></i>Đặt lại tuần sau</a>
+                  </div>
+                </div>`
               : `<span class="inline-flex items-center gap-1.5 rounded-md bg-accent-50 px-3 py-2 text-xs leading-relaxed text-accent-900 border border-accent-200"><i class="ri-time-line text-sm text-accent-700" aria-hidden="true"></i>Yêu cầu đang chờ chủ sân kiểm tra và duyệt lịch. Vé check-in sẽ mở sau khi hoàn tất cọc.</span>`
           }</div>
         </div>
@@ -329,6 +340,8 @@ if (b) {
       }
       return;
     }
+    if (t.closest('[data-copy-code]')) return copyTicketCode(b.code, t.closest('[data-copy-code]'));
+    if (t.closest('[data-download-qr]')) return downloadQrImage(data.qrUrl, b.code, t.closest('[data-download-qr]'));
     if (t.closest('[data-open-qr]')) return openQrModal();
     if (t.closest('#ticket-card [data-download]')) return doDownload($('#ticket-card'));
     if (t.closest('[data-ics]')) {

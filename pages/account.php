@@ -8,6 +8,7 @@
  * TÀI KHOẢN CỦA TÔI — /tai-khoan?tab=overview|upcoming|history|invoices|favorites|profile
  * Đã đăng nhập: lấy đơn theo tài khoản + số điện thoại. Khách vãng lai: theo mã vé lưu trên thiết bị.
  */
+if (is_staff()) redirect('/chu-san');
 $u = current_user();
 $tabs = ['profile', 'password', 'history', 'recurring', 'favorites', 'vouchers', 'notifications', 'overview', 'upcoming', 'invoices'];
 $rawTab = $_GET['tab'] ?? 'history';

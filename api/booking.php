@@ -549,6 +549,7 @@ run_api([
         $created = booking_by_code($bookingCode);
         if ($created) {
             @send_booking_request_email($created);
+            @send_owner_booking_email($created, 'new_booking');
             if (!empty($court['ownerId'])) {
                 push_notification(
                     (int) $court['ownerId'],
@@ -691,6 +692,7 @@ run_api([
         $updated = booking_by_code($row['code']);
         if ($updated) {
             @send_booking_status_email($updated, 'cancelled', 'Khách hàng tự hủy giữ sân trước khi chuyển cọc', 'customer');
+            @send_owner_booking_email($updated, 'cancelled', 'Khách hàng tự hủy giữ sân trước khi chuyển cọc');
         }
         return true;
     },
@@ -783,9 +785,10 @@ run_api([
                             );
                         }
 
-                        // Gửi email vé điện tử
+                        // Gửi email vé điện tử & báo chủ sân đã nhận cọc
                         require_once __DIR__ . '/../includes/mailer.php';
                         send_booking_ticket_email($updatedBooking);
+                        @send_owner_booking_email($updatedBooking, 'deposit_paid');
 
                         return ['confirmed' => true, 'booking' => booking_by_code($b['code'])];
                     }
@@ -819,6 +822,7 @@ run_api([
                     push_notification((int) $court['owner_id'], 'Đơn #' . $b['code'] . ' đã xác nhận cọc', 'Khách ' . ($updated['customer_name'] ?: 'Khách') . ' đã hoàn tất thanh toán.', 'payment', '/chu-san?tab=bookings', 'paid_owner:' . $b['code'], 'owner', ['bookingId' => $b['id'], 'bookingCode' => $b['code']]);
                 }
                 @send_booking_ticket_email($updated);
+                @send_owner_booking_email($updated, 'deposit_paid');
             }
         }
         return ['confirmed' => true, 'booking' => booking_by_code($b['code'])];
