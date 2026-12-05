@@ -1,7 +1,7 @@
 <?php
 /**
  * Module: Dịch vụ Trợ lý Chatbot AI Đặt Sân BMT 24H
- * Hỗ trợ đa nhà cung cấp: Google Gemini API & OpenAI API
+ * Hỗ trợ đa nhà cung cấp: Google Gemini API, OpenAI API & DeepSeek API
  * Tích hợp ngữ cảnh dữ liệu sân thể thao thời gian thực từ MySQL PDO
  * Cơ chế Fallback ngoại tuyến an toàn tuyệt đối, không lộ khóa API hay lỗi máy chủ
  */
@@ -50,7 +50,36 @@ function build_venue_context(): string
         $lines[] = "• Bản đồ sân (/ban-do): Xem trực quan vị trí toàn bộ sân quanh Buôn Ma Thuột.";
         $lines[] = "• Tìm sân (/tim-san), Sân yêu thích & Ví voucher (/tai-khoan).";
 
-        // 1. Đọc danh sách sân thể thao thực tế từ CSDL
+        // 1. Đọc tình trạng đặt sân & khóa giờ hôm nay (khung giờ tối 17:00 trở đi)
+        $today = date('Y-m-d');
+        $todayBookings = q_all(
+            "SELECT court_id, slots FROM bookings WHERE booking_date = ? AND status <> 'cancelled'",
+            [$today]
+        );
+        $todayBlocked = q_all(
+            "SELECT court_id, slot FROM blocked_slots WHERE block_date = ?",
+            [$today]
+        );
+        $bookedEveningByCourt = [];
+        foreach ($todayBookings as $tb) {
+            $cid = $tb['court_id'];
+            $slots = json_decode((string)($tb['slots'] ?? '[]'), true);
+            if (!is_array($slots)) continue;
+            foreach ($slots as $sl) {
+                if (strcmp((string)$sl, '17:00') >= 0) {
+                    $bookedEveningByCourt[$cid][] = (string)$sl;
+                }
+            }
+        }
+        foreach ($todayBlocked as $blk) {
+            $cid = $blk['court_id'];
+            $sl = (string)$blk['slot'];
+            if (strcmp($sl, '17:00') >= 0) {
+                $bookedEveningByCourt[$cid][] = $sl;
+            }
+        }
+
+        // 2. Đọc danh sách sân thể thao thực tế từ CSDL kèm khung giờ tối còn trống
         $courts = q_all("SELECT id, name, sport, sport_label, area, address, price_per_hour, peak_price, open_time, close_time, field_types, rating, review_count
                          FROM courts
                          WHERE deleted_at IS NULL AND status = 'active'
@@ -58,14 +87,14 @@ function build_venue_context(): string
 
         $footballPrices = [];
         $badmintonPrices = [];
-        $courtNamesById = [];
+        $eveningPool = ['17:00', '18:00', '19:00', '20:00', '21:00'];
+        $nowTs = time();
 
         $lines[] = "";
-        $lines[] = "DANH SÁCH SÂN VÀ GIÁ TẠI BUÔN MA THUỘT (" . count($courts) . " cụm sân đang hoạt động):";
+        $lines[] = "DANH SÁCH SÂN, GIÁ VÀ KHUNG GIỜ TRỐNG TỐI NAY ({$today} — " . count($courts) . " cụm sân đang hoạt động):";
 
         if (!empty($courts)) {
             foreach ($courts as $c) {
-                $courtNamesById[$c['id']] = $c['name'];
                 $isBadminton = ($c['sport'] === 'badminton');
                 $sport = $c['sport_label'] ?: ($isBadminton ? 'Cầu lông' : 'Bóng đá');
                 $pBase = (int) $c['price_per_hour'];
@@ -92,7 +121,16 @@ function build_venue_context(): string
                 }
                 $typeInfo = !empty($typeLabels) ? (' | Loại: ' . implode(', ', array_slice($typeLabels, 0, 3))) : '';
                 $ratingInfo = ((float)$c['rating'] > 0) ? (" | Đánh giá: {$c['rating']}★ ({$c['review_count']})") : '';
-                $lines[] = "• {$c['name']} ({$sport} - {$c['area']}, {$c['address']}): {$priceStr} | Mở cửa: {$hours}{$typeInfo}{$ratingInfo}";
+
+                $takenForCourt = $bookedEveningByCourt[$c['id']] ?? [];
+                $freeEvening = array_values(array_filter($eveningPool, function ($sl) use ($takenForCourt, $today, $nowTs) {
+                    return !in_array($sl, $takenForCourt, true) && strtotime("{$today} {$sl}") > $nowTs;
+                }));
+                $freeInfo = !empty($freeEvening)
+                    ? (' | Trống tối nay: ' . implode(', ', $freeEvening))
+                    : ' | Trống tối nay: Hết khung giờ tối';
+
+                $lines[] = "• {$c['name']} ({$sport} - {$c['area']}, {$c['address']}): {$priceStr} | Mở cửa: {$hours}{$typeInfo}{$ratingInfo}{$freeInfo}";
             }
         } else {
             $lines[] = "• Hệ thống đang cập nhật danh sách sân hoạt động tại Buôn Ma Thuột.";
@@ -107,49 +145,6 @@ function build_venue_context(): string
                 $rangeParts[] = 'Cầu lông: ' . number_format(min($badmintonPrices), 0, ',', '.') . 'đ - ' . number_format(max($badmintonPrices), 0, ',', '.') . 'đ/h';
             }
             $lines[] = "→ Khoảng giá thực tế trong CSDL: " . implode('; ', $rangeParts) . ".";
-        }
-
-        // 2. Đọc tình trạng đặt sân & khóa giờ hôm nay (khung giờ tối 17:00 trở đi)
-        $today = date('Y-m-d');
-        $todayBookings = q_all(
-            "SELECT court_id, slots FROM bookings WHERE booking_date = ? AND status <> 'cancelled'",
-            [$today]
-        );
-        $todayBlocked = q_all(
-            "SELECT court_id, slot FROM blocked_slots WHERE block_date = ?",
-            [$today]
-        );
-        $bookedEveningByCourt = [];
-        foreach ($todayBookings as $tb) {
-            $cid = $tb['court_id'];
-            $slots = json_decode((string)($tb['slots'] ?? '[]'), true);
-            if (!is_array($slots)) continue;
-            foreach ($slots as $sl) {
-                if (strcmp((string)$sl, '17:00') >= 0) {
-                    $bookedEveningByCourt[$cid][] = $sl;
-                }
-            }
-        }
-        foreach ($todayBlocked as $blk) {
-            $cid = $blk['court_id'];
-            $sl = (string)$blk['slot'];
-            if (strcmp($sl, '17:00') >= 0) {
-                $bookedEveningByCourt[$cid][] = $sl;
-            }
-        }
-        $lines[] = "";
-        $lines[] = "TÌNH TRẠNG ĐẶT SÂN HÔM NAY ({$today}):";
-        if (empty($bookedEveningByCourt)) {
-            $lines[] = "• Hầu hết các cụm sân vẫn còn rất nhiều khung giờ trống (kể cả buổi tối 17:00 - 22:00). Khách có thể vào trang Đặt sân để xem chi tiết từng sân con theo thời gian thực.";
-        } else {
-            $busyNotes = [];
-            foreach ($bookedEveningByCourt as $cid => $sls) {
-                $cname = $courtNamesById[$cid] ?? $cid;
-                $uniqueSls = array_values(array_unique($sls));
-                sort($uniqueSls);
-                $busyNotes[] = "{$cname} đã có lịch ở khung: " . implode(', ', array_slice($uniqueSls, 0, 5));
-            }
-            $lines[] = "• Một số khung giờ tối đã có đơn đặt: " . implode('; ', $busyNotes) . ". Các khung giờ khác và các sân còn lại vẫn đang mở đặt trực tiếp trên web.";
         }
 
         // 3. Đọc danh sách khuyến mãi / voucher đang chạy từ CSDL
@@ -207,8 +202,8 @@ function build_venue_context(): string
         $lines[] = "QUY TẮC TƯ VẤN (BẮT BUỘC):";
         $lines[] = "1. CHỈ TRẢ LỜI DỰA TRÊN DỮ LIỆU THỰC TẾ Ở TRÊN. Tuyệt đối không bịa đặt hoặc phủ nhận những tính năng đã ghi ở mục TÍNH NĂNG ĐÃ TÍCH HỢP (như Vòng quay ưu đãi, Ví voucher, Lịch cố định, Ngẫu nhiên chia đội, Bản đồ sân).";
         $lines[] = "2. TUYỆT ĐỐI KHÔNG tự bịa ra tên miền hay đường dẫn web dạng https://... (vì hệ thống không dùng tên miền cố định đó). Khi hướng dẫn khách mở trang, chỉ nêu tên mục trên website (ví dụ: mục Ưu đãi → Vòng quay ưu đãi, hoặc Tài khoản → Ví voucher) và nhắc khách bấm vào nút gợi ý bên dưới.";
-        $lines[] = "3. Trả lời bằng tiếng Việt tự nhiên, NGẮN GỌN, SÚC TÍCH, đúng trọng tâm câu hỏi (dưới 150 từ).";
-        $lines[] = "4. Khi khách hỏi giá hoặc tìm sân nói chung: nêu đúng khoảng giá thực tế từ CSDL theo từng môn và chọn gợi ý 3-4 sân tiêu biểu; nếu hỏi 1 sân/khu vực cụ thể thì nêu đầy đủ giá, địa chỉ, giờ mở cửa của sân đó.";
+        $lines[] = "3. Trả lời bằng tiếng Việt tự nhiên, chi tiết và rõ ràng theo từng gạch đầu dòng (`- `), dùng `**in đậm**` cho tiêu đề/tên sân (không dùng `*chữ nghiêng*`), gọn gàng khoảng 150-220 từ.";
+        $lines[] = "4. CÔNG BẰNG, KHÔNG ưu tiên hay nêu bật riêng bất kỳ 1 sân nào (tuyệt đối không viết kiểu 'Riêng sân X đã kín...'). Khi khách hỏi chung về giá sân, tìm sân hoặc sân trống tối nay: dựa trực tiếp vào dữ liệu CSDL ở trên, nêu khoảng giá theo môn và liệt kê chi tiết đồng đều nhiều sân (ví dụ 3 sân bóng đá + 3 sân cầu lông, hoặc 4-5 sân của môn khách hỏi, sắp xếp khách quan theo giá từ thấp đến cao) kèm tên sân, khu vực/địa chỉ, giá/giờ và khung giờ còn trống tối nay. Khi khách hỏi đích danh 1 sân hoặc 1 khu vực cụ thể thì nêu đầy đủ toàn bộ chi tiết của sân/khu vực đó.";
         $lines[] = "5. Khi khách hỏi về Vòng quay ưu đãi hoặc mã giảm giá: khẳng định website đã có sẵn tính năng tại mục Ưu đãi → Vòng quay ưu đãi, nêu rõ thể lệ (mỗi 48h quay 1 lần khi đăng nhập), các phần thưởng (QUAY10, QUAY20K, QUAY50K, NUOCFREE, QUAY15, THEM30P) và giới thiệu ngắn 2-3 mã khuyến mãi đang chạy ở trên.";
         $lines[] = "6. Luôn kết thúc câu trả lời hoàn chỉnh, mời khách đặt sân hoặc liên hệ Hotline {$hotline}.";
 
@@ -274,7 +269,7 @@ function format_gemini_payload(string $message, string $systemPrompt, array $his
 }
 
 /**
- * Định dạng payload cho OpenAI API
+ * Định dạng payload cho OpenAI-compatible Chat Completions API (OpenAI, DeepSeek)
  */
 function format_openai_payload(string $message, string $systemPrompt, array $history = [], string $model = 'gpt-4o-mini'): array
 {
@@ -310,6 +305,27 @@ function format_openai_payload(string $message, string $systemPrompt, array $his
 }
 
 /**
+ * Định dạng payload cho DeepSeek API (tương thích chuẩn OpenAI Chat Completions)
+ */
+function format_deepseek_payload(string $message, string $systemPrompt, array $history = [], string $model = 'deepseek-chat'): array
+{
+    $resolvedModel = trim($model) !== '' ? trim($model) : 'deepseek-chat';
+    $payload = format_openai_payload($message, $systemPrompt, $history, $resolvedModel);
+
+    // deepseek-reasoner không dùng temperature theo tài liệu DeepSeek API
+    if (str_contains($resolvedModel, 'reasoner')) {
+        unset($payload['temperature']);
+        $payload['max_tokens'] = 4096;
+    } else {
+        // Tắt suy luận ẩn (thinking) trên model thường để phản hồi nhanh (~3-4s)
+        $payload['max_tokens'] = 1024;
+        $payload['thinking'] = ['type' => 'disabled'];
+    }
+
+    return $payload;
+}
+
+/**
  * Trích xuất câu trả lời văn bản từ phản hồi Gemini API
  */
 function parse_gemini_response($raw): ?string
@@ -339,7 +355,7 @@ function parse_gemini_response($raw): ?string
 }
 
 /**
- * Trích xuất câu trả lời văn bản từ phản hồi OpenAI API
+ * Trích xuất câu trả lời văn bản từ phản hồi OpenAI / DeepSeek API
  */
 function parse_openai_response($raw): ?string
 {
@@ -351,6 +367,14 @@ function parse_openai_response($raw): ?string
     }
 
     return null;
+}
+
+/**
+ * Trích xuất câu trả lời văn bản từ phản hồi DeepSeek API
+ */
+function parse_deepseek_response($raw): ?string
+{
+    return parse_openai_response($raw);
 }
 
 /**
@@ -437,14 +461,13 @@ function call_gemini_api(string $apiKey, string $model, array $payload): ?string
 }
 
 /**
- * Gọi OpenAI API qua cURL với thời gian chờ tối ưu (kết nối <= 3s, timeout <= 6s)
+ * Gọi API chuẩn OpenAI Chat Completions (OpenAI, DeepSeek) qua cURL
  */
-function call_openai_api(string $apiKey, string $model, array $payload): ?string
+function call_openai_compatible_api(string $url, string $providerLabel, string $apiKey, array $payload, int $connectTimeout = 3, int $timeout = 6): ?string
 {
     $apiKey = trim($apiKey);
     if ($apiKey === '') return null;
 
-    $url = 'https://api.openai.com/v1/chat/completions';
     $ch = curl_init($url);
     if (!$ch) return null;
 
@@ -458,8 +481,8 @@ function call_openai_api(string $apiKey, string $model, array $payload): ?string
             'Content-Type: application/json; charset=utf-8',
             'Authorization: Bearer ' . $apiKey,
         ],
-        CURLOPT_CONNECTTIMEOUT => 3, // Giảm từ 5s xuống 3s
-        CURLOPT_TIMEOUT => 6,        // Giảm từ 15s xuống 6s
+        CURLOPT_CONNECTTIMEOUT => $connectTimeout,
+        CURLOPT_TIMEOUT => $timeout,
         CURLOPT_SSL_VERIFYPEER => false,
         CURLOPT_IPRESOLVE => CURL_IPRESOLVE_V4,
         CURLOPT_NOSIGNAL => 1,
@@ -471,11 +494,45 @@ function call_openai_api(string $apiKey, string $model, array $payload): ?string
     curl_close($ch);
 
     if ($raw === false || $httpCode !== 200) {
-        error_log("OpenAI API call failed (HTTP {$httpCode}). Curl error: {$curlErr}");
+        error_log("{$providerLabel} API call failed (HTTP {$httpCode}). Curl error: {$curlErr}");
         return null;
     }
 
     return parse_openai_response($raw);
+}
+
+/**
+ * Chuẩn hóa URL endpoint OpenAI-compatible (/chat/completions)
+ */
+function chatbot_normalize_chat_completions_url(string $baseUrl, string $defaultUrl): string
+{
+    $clean = trim($baseUrl);
+    if ($clean === '') {
+        return $defaultUrl;
+    }
+    $clean = rtrim($clean, '/');
+    if (str_ends_with($clean, '/chat/completions')) {
+        return $clean;
+    }
+    return $clean . '/chat/completions';
+}
+
+/**
+ * Gọi OpenAI API qua cURL với thời gian chờ tối ưu (kết nối <= 3s, timeout <= 6s)
+ */
+function call_openai_api(string $apiKey, string $model, array $payload, string $baseUrl = ''): ?string
+{
+    $url = chatbot_normalize_chat_completions_url($baseUrl, 'https://api.openai.com/v1/chat/completions');
+    return call_openai_compatible_api($url, 'OpenAI', $apiKey, $payload, 3, 6);
+}
+
+/**
+ * Gọi DeepSeek API qua cURL với thời gian chờ tối ưu (kết nối <= 4s, timeout <= 25s)
+ */
+function call_deepseek_api(string $apiKey, string $model, array $payload, string $baseUrl = ''): ?string
+{
+    $url = chatbot_normalize_chat_completions_url($baseUrl, 'https://api.deepseek.com/chat/completions');
+    return call_openai_compatible_api($url, 'DeepSeek', $apiKey, $payload, 4, 25);
 }
 
 /**
@@ -583,10 +640,94 @@ function chatbot_check_custom_qa(string $message): ?array
 }
 
 /**
+ * Trả về model mặc định tương ứng với từng nhà cung cấp AI
+ */
+function chatbot_default_model(string $provider): string
+{
+    $defaults = [
+        'openai' => 'gpt-4o-mini',
+        'deepseek' => 'deepseek-chat',
+        'gemini' => 'gemini-flash-lite-latest',
+    ];
+    return $defaults[strtolower(trim($provider))] ?? 'gemini-flash-lite-latest';
+}
+
+/**
+ * Tổng hợp cấu hình nhà cung cấp AI hiện hành (CSDL ưu tiên hơn .env, hỗ trợ override khi test)
+ */
+function chatbot_resolve_config(?string $providerOverride = null, ?string $keyOverride = null, ?string $modelOverride = null, ?string $baseUrlOverride = null): array
+{
+    $settings = system_settings_all();
+    $envProvider = defined('CHATBOT_PROVIDER') ? strtolower(trim((string) CHATBOT_PROVIDER)) : 'gemini';
+    $savedProvider = !empty($settings['ai_provider']) ? strtolower(trim((string) $settings['ai_provider'])) : $envProvider;
+
+    $provider = ($providerOverride !== null && trim($providerOverride) !== '')
+        ? strtolower(trim($providerOverride))
+        : $savedProvider;
+
+    if (!in_array($provider, ['gemini', 'openai', 'deepseek'], true)) {
+        $provider = 'gemini';
+    }
+
+    $apiKey = ($keyOverride !== null)
+        ? trim($keyOverride)
+        : (!empty($settings['ai_api_key']) ? trim((string) $settings['ai_api_key']) : (defined('CHATBOT_API_KEY') ? trim((string) CHATBOT_API_KEY) : ''));
+
+    if ($modelOverride !== null && trim($modelOverride) !== '') {
+        $model = trim($modelOverride);
+    } elseif ($providerOverride !== null && trim($providerOverride) !== '' && $provider !== $savedProvider) {
+        // Khi test nhanh nhà cung cấp mới mà chưa nhập model, dùng model mặc định của nhà cung cấp đó
+        $model = chatbot_default_model($provider);
+    } elseif (!empty($settings['ai_model'])) {
+        $model = trim((string) $settings['ai_model']);
+    } elseif ($provider === $envProvider && defined('CHATBOT_MODEL') && trim((string) CHATBOT_MODEL) !== '') {
+        $model = trim((string) CHATBOT_MODEL);
+    } else {
+        $model = chatbot_default_model($provider);
+    }
+
+    if ($baseUrlOverride !== null) {
+        $baseUrl = trim($baseUrlOverride);
+    } elseif (!empty($settings['ai_base_url'])) {
+        $baseUrl = trim((string) $settings['ai_base_url']);
+    } elseif ($provider === $envProvider && defined('CHATBOT_BASE_URL')) {
+        $baseUrl = trim((string) CHATBOT_BASE_URL);
+    } else {
+        $baseUrl = '';
+    }
+
+    return [
+        'provider' => $provider,
+        'api_key' => $apiKey,
+        'model' => $model,
+        'base_url' => $baseUrl,
+        'enabled' => ($settings['ai_enabled'] ?? '1') !== '0',
+        'settings' => $settings,
+    ];
+}
+
+/**
+ * Định tuyến gọi API theo nhà cung cấp (Gemini, OpenAI hoặc DeepSeek)
+ */
+function chatbot_dispatch_provider(string $provider, string $apiKey, string $model, string $message, string $systemPrompt, array $history = [], string $baseUrl = ''): ?string
+{
+    if ($provider === 'openai') {
+        $payload = format_openai_payload($message, $systemPrompt, $history, $model);
+        return call_openai_api($apiKey, $model, $payload, $baseUrl);
+    }
+    if ($provider === 'deepseek') {
+        $payload = format_deepseek_payload($message, $systemPrompt, $history, $model);
+        return call_deepseek_api($apiKey, $model, $payload, $baseUrl);
+    }
+    $payload = format_gemini_payload($message, $systemPrompt, $history);
+    return call_gemini_api($apiKey, $model, $payload);
+}
+
+/**
  * Điều phối xử lý câu hỏi khách hàng:
  * 1. Kiểm tra Q&A tùy chỉnh
  * 2. Kiểm tra trạng thái AI và API Key
- * 3. Định tuyến tới Gemini hoặc OpenAI
+ * 3. Định tuyến tới Gemini, OpenAI hoặc DeepSeek
  * 4. Fallback an toàn nếu có lỗi
  */
 function chatbot_reply(string $message, array $history = []): array
@@ -612,8 +753,8 @@ function chatbot_reply(string $message, array $history = []): array
     }
 
     // 2. Lấy cấu hình AI hiện hành (ưu tiên cấu hình CSDL, sau đó đến .env/hằng số)
-    $settings = system_settings_all();
-    if (($settings['ai_enabled'] ?? '1') === '0') {
+    $cfg = chatbot_resolve_config();
+    if (!$cfg['enabled']) {
         return [
             'text' => 'Tính năng Trợ lý AI hiện đang tạm tắt để bảo trì. Quý khách vui lòng tra cứu sân hoặc liên hệ Hotline để được hỗ trợ.',
             'provider' => 'offline',
@@ -625,19 +766,10 @@ function chatbot_reply(string $message, array $history = []): array
         ];
     }
 
-    $provider = !empty($settings['ai_provider']) 
-        ? strtolower(trim($settings['ai_provider'])) 
-        : (defined('CHATBOT_PROVIDER') ? CHATBOT_PROVIDER : 'gemini');
-
-    $apiKey = !empty($settings['ai_api_key']) 
-        ? trim($settings['ai_api_key']) 
-        : (defined('CHATBOT_API_KEY') ? CHATBOT_API_KEY : '');
-
-    $model = !empty($settings['ai_model']) 
-        ? trim($settings['ai_model']) 
-        : (defined('CHATBOT_MODEL') && CHATBOT_MODEL !== '' 
-            ? CHATBOT_MODEL 
-            : ($provider === 'openai' ? 'gpt-4o-mini' : 'gemini-flash-lite-latest'));
+    $provider = $cfg['provider'];
+    $apiKey = $cfg['api_key'];
+    $model = $cfg['model'];
+    $baseUrl = $cfg['base_url'];
 
     // Nếu không có API Key, chuyển sang chế độ Fallback tư vấn ngoại tuyến an toàn
     if ($apiKey === '') {
@@ -647,16 +779,7 @@ function chatbot_reply(string $message, array $history = []): array
     // 3. Thực hiện gọi API trực tiếp
     try {
         $context = build_venue_context();
-        $replyText = null;
-
-        if ($provider === 'openai') {
-            $payload = format_openai_payload($msg, $context, $history, $model);
-            $replyText = call_openai_api($apiKey, $model, $payload);
-        } else {
-            // Mặc định: Google Gemini
-            $payload = format_gemini_payload($msg, $context, $history);
-            $replyText = call_gemini_api($apiKey, $model, $payload);
-        }
+        $replyText = chatbot_dispatch_provider($provider, $apiKey, $model, $msg, $context, $history, $baseUrl);
 
         if ($replyText !== null && trim($replyText) !== '') {
             $msgLower = mb_strtolower($msg, 'UTF-8');
@@ -688,48 +811,27 @@ function chatbot_reply(string $message, array $history = []): array
  */
 function chatbot_status(): array
 {
-    $settings = system_settings_all();
-    $provider = !empty($settings['ai_provider']) 
-        ? strtolower(trim($settings['ai_provider'])) 
-        : (defined('CHATBOT_PROVIDER') ? CHATBOT_PROVIDER : 'gemini');
-
-    $apiKey = !empty($settings['ai_api_key']) 
-        ? trim($settings['ai_api_key']) 
-        : (defined('CHATBOT_API_KEY') ? CHATBOT_API_KEY : '');
-
-    $model = !empty($settings['ai_model']) 
-        ? trim($settings['ai_model']) 
-        : (defined('CHATBOT_MODEL') && CHATBOT_MODEL !== '' 
-            ? CHATBOT_MODEL 
-            : ($provider === 'openai' ? 'gpt-4o-mini' : 'gemini-flash-lite-latest'));
-
-    $enabled = ($settings['ai_enabled'] ?? '1') !== '0';
+    $cfg = chatbot_resolve_config();
 
     return [
-        'provider' => $provider,
-        'configured' => !empty($apiKey),
-        'model' => $model,
-        'enabled' => $enabled,
+        'provider' => $cfg['provider'],
+        'configured' => $cfg['api_key'] !== '',
+        'model' => $cfg['model'],
+        'base_url' => $cfg['base_url'],
+        'enabled' => $cfg['enabled'],
     ];
 }
 
 /**
  * Kiểm tra kết nối tới nhà cung cấp AI (hoặc xác nhận chế độ fallback khi chưa có key)
  */
-function chatbot_test_connection(?string $providerOverride = null, ?string $keyOverride = null, ?string $modelOverride = null): array
+function chatbot_test_connection(?string $providerOverride = null, ?string $keyOverride = null, ?string $modelOverride = null, ?string $baseUrlOverride = null): array
 {
-    $settings = system_settings_all();
-    $provider = $providerOverride 
-        ? strtolower(trim($providerOverride)) 
-        : (!empty($settings['ai_provider']) ? strtolower(trim($settings['ai_provider'])) : (defined('CHATBOT_PROVIDER') ? CHATBOT_PROVIDER : 'gemini'));
-
-    $apiKey = ($keyOverride !== null) 
-        ? trim($keyOverride) 
-        : (!empty($settings['ai_api_key']) ? trim($settings['ai_api_key']) : (defined('CHATBOT_API_KEY') ? CHATBOT_API_KEY : ''));
-
-    $model = $modelOverride 
-        ? trim($modelOverride) 
-        : (!empty($settings['ai_model']) ? trim($settings['ai_model']) : (defined('CHATBOT_MODEL') && CHATBOT_MODEL !== '' ? CHATBOT_MODEL : ($provider === 'openai' ? 'gpt-4o-mini' : 'gemini-flash-lite-latest')));
+    $cfg = chatbot_resolve_config($providerOverride, $keyOverride, $modelOverride, $baseUrlOverride);
+    $provider = $cfg['provider'];
+    $apiKey = $cfg['api_key'];
+    $model = $cfg['model'];
+    $baseUrl = $cfg['base_url'];
 
     if ($apiKey === '') {
         return [
@@ -746,15 +848,7 @@ function chatbot_test_connection(?string $providerOverride = null, ?string $keyO
     try {
         $testPrompt = "Bạn là trợ lý kiểm tra kết nối hệ thống.";
         $testMsg = "Xin chào, phản hồi 'OK' nếu bạn nhận được tin này.";
-        $reply = null;
-
-        if ($provider === 'openai') {
-            $payload = format_openai_payload($testMsg, $testPrompt, [], $model);
-            $reply = call_openai_api($apiKey, $model, $payload);
-        } else {
-            $payload = format_gemini_payload($testMsg, $testPrompt, []);
-            $reply = call_gemini_api($apiKey, $model, $payload);
-        }
+        $reply = chatbot_dispatch_provider($provider, $apiKey, $model, $testMsg, $testPrompt, [], $baseUrl);
 
         $latency = (int) round((microtime(true) - $startTime) * 1000);
 

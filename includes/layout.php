@@ -109,7 +109,7 @@ function render_head(array $opt): void
       #site-header nav > a, #site-header nav > button { padding-left: 0.45rem; padding-right: 0.45rem; font-size: 0.8125rem; }
     }
     @media (min-width: 1380px) {
-      #site-header nav { justify-content: center; gap: 0.125rem; }
+      #site-header nav { justify-content: flex-start; justify-content: safe center; gap: 0.125rem; }
       #site-header nav > a, #site-header nav > button { padding-left: 0.5rem; padding-right: 0.5rem; font-size: 0.8125rem; }
     }
     @media (min-width: 1420px) {
@@ -125,7 +125,7 @@ function render_head(array $opt): void
     @media (min-width: 1660px) {
       .hdr-brand-sub { display: block; }
       .hdr-search-input { width: 156px; }
-      #site-header nav { justify-content: center; gap: 0.25rem; }
+      #site-header nav { justify-content: flex-start; justify-content: safe center; gap: 0.25rem; }
       #site-header nav > a, #site-header nav > button { padding-left: 0.625rem; padding-right: 0.625rem; font-size: 0.875rem; }
     }
   </style>
@@ -278,9 +278,9 @@ function render_site_header(bool $tr): void
 
     // Cấu trúc điều hướng bám sát Sitemap Client
     $navMain = [
-        ['/', 'Trang chủ', ''],
-        ['/tim-san', 'Sân bóng đá', 'football'],
-        ['/tim-san', 'Sân cầu lông', 'badminton'],
+        ['/', 'Trang chủ', '', 'Home'],
+        ['/tim-san', 'Sân bóng đá', 'football', 'Football'],
+        ['/tim-san', 'Sân cầu lông', 'badminton', 'Badminton'],
     ];
     $promoMenu = [
         ['/uu-dai', 'Mã giảm giá & ưu đãi giờ vàng', 'ri-coupon-3-line', 'Săn voucher giảm giá & ưu đãi khung giờ thấp điểm'],
@@ -321,16 +321,16 @@ function render_site_header(bool $tr): void
       </div>
       <div class="flex flex-col justify-center leading-tight">
         <div class="flex items-center gap-1.5">
-          <span <?= tcls($tr, 'text-white', 'text-foreground-950', 'font-heading text-sm sm:text-base md:text-lg font-black tracking-tight leading-none whitespace-nowrap group-hover:text-primary-400 transition-colors') ?>>ĐẶT SÂN BMT</span>
+          <span data-i18n-en="BMT BOOKING" <?= tcls($tr, 'text-white', 'text-foreground-950', 'font-heading text-sm sm:text-base md:text-lg font-black tracking-tight leading-none whitespace-nowrap group-hover:text-primary-400 transition-colors') ?>>ĐẶT SÂN BMT</span>
           <span class="inline-flex items-center justify-center rounded-md bg-gradient-to-r from-primary-500 to-emerald-500 px-1.5 py-0.5 text-[10px] md:text-xs font-black tracking-wider text-white shadow-sm ring-1 ring-white/20">24H</span>
         </div>
-        <span class="hdr-brand-sub mt-0.5 text-[10px] md:text-[11px] font-semibold text-primary-400 tracking-wider whitespace-nowrap">ĐẶT SÂN THỂ THAO BUÔN MA THUỘT</span>
+        <span data-i18n-en="BUON MA THUOT SPORTS BOOKING" class="hdr-brand-sub mt-0.5 text-[10px] md:text-[11px] font-semibold text-primary-400 tracking-wider whitespace-nowrap">ĐẶT SÂN THỂ THAO BUÔN MA THUỘT</span>
       </div>
     </a>
 
     <nav class="hdr-desktop-nav min-w-0 flex-1 items-center justify-start gap-0.5" aria-label="Điều hướng chính">
       <?php foreach ($navMain as $item): ?>
-        <a href="<?= url($item[0] . ($item[2] && $item[2] !== 'all' ? '?sport=' . $item[2] : '')) ?>" <?= $navLink($isActive($item)) ?>><?= e($item[1]) ?></a>
+        <a href="<?= url($item[0] . ($item[2] && $item[2] !== 'all' ? '?sport=' . $item[2] : '')) ?>" data-i18n-en="<?= e($item[3]) ?>" <?= $navLink($isActive($item)) ?>><?= e($item[1]) ?></a>
       <?php endforeach; ?>
       <a href="<?= url('/uu-dai') ?>" data-nav-toggle="nav-promo-panel" aria-expanded="false" aria-haspopup="menu" <?= $navLink($promoActive) ?>>
         <span class="flex items-center gap-0.5">Ưu đãi <i class="ri-arrow-down-s-line text-sm" aria-hidden="true"></i></span>
@@ -404,14 +404,14 @@ function render_site_header(bool $tr): void
         <div class="relative" data-dropdown>
           <a href="<?= url('/tai-khoan') ?>" data-dropdown-toggle aria-expanded="false" aria-haspopup="menu" title="<?= e($u['full_name'] ?: $short) ?>" <?= tcls($tr, 'text-white hover:bg-white/15', 'text-foreground-800 hover:bg-background-100', 'flex cursor-pointer items-center gap-1 rounded-md py-1 px-1.5 transition-colors') ?>>
             <span class="flex h-7 w-7 items-center justify-center rounded-full bg-primary-500 text-xs font-bold text-white"><?= e($initials) ?></span>
-            <span class="hdr-wide-only max-w-[96px] truncate whitespace-nowrap text-sm font-semibold"><?= e($short) ?></span>
+            <span data-i18n-romanize class="hdr-wide-only max-w-[96px] truncate whitespace-nowrap text-sm font-semibold"><?= e($short) ?></span>
             <i class="ri-arrow-down-s-line text-base" aria-hidden="true"></i>
           </a>
           <div data-dropdown-menu role="menu" class="absolute right-0 top-[calc(100%+10px)] hidden w-[272px] overflow-hidden rounded-xl border border-background-200 bg-background-50 shadow-xl">
             <a href="<?= url('/tai-khoan') ?>" role="menuitem" class="flex items-center gap-2.5 border-b border-background-200 bg-background-100 px-3.5 py-3.5 transition-colors hover:bg-background-200/70 group" title="Xem thông tin tài khoản">
               <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-primary-500 text-xs font-bold text-white transition-transform group-hover:scale-105"><?= e($initials) ?></span>
               <span class="min-w-0">
-                <span class="block truncate text-sm font-semibold text-foreground-950 transition-colors group-hover:text-primary-600"><?= e($u['full_name'] ?: $short) ?></span>
+                <span data-i18n-romanize class="block truncate text-sm font-semibold text-foreground-950 transition-colors group-hover:text-primary-600"><?= e($u['full_name'] ?: $short) ?></span>
                 <span class="mt-0.5 block truncate text-xs text-foreground-500"><?= e($u['email']) ?></span>
               </span>
               <span class="ml-auto shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-bold <?= $isAdmin ? 'bg-accent-100 text-accent-800' : ($isOwner ? 'bg-primary-100 text-primary-800' : 'bg-secondary-200 text-secondary-900') ?>"><?= $isAdmin ? 'Quản trị' : ($isOwner ? 'Chủ sân' : 'Khách hàng') ?></span>
@@ -533,7 +533,7 @@ function render_site_header(bool $tr): void
         <?php if ($u): ?>
           <a href="<?= url('/tai-khoan') ?>" class="flex items-center gap-2.5 rounded-md bg-background-100 px-3 py-2.5 transition-colors hover:bg-background-200" title="Xem thông tin tài khoản">
             <span class="flex h-8 w-8 items-center justify-center rounded-full bg-primary-500 text-xs font-bold text-white"><?= e($initials) ?></span>
-            <span class="min-w-0"><span class="block truncate text-sm font-semibold text-foreground-900"><?= e($u['full_name'] ?: $short) ?></span><span class="block truncate text-xs text-foreground-500"><?= e($u['email']) ?></span></span>
+            <span class="min-w-0"><span data-i18n-romanize class="block truncate text-sm font-semibold text-foreground-900"><?= e($u['full_name'] ?: $short) ?></span><span class="block truncate text-xs text-foreground-500"><?= e($u['email']) ?></span></span>
             <i class="ri-arrow-right-s-line ml-auto text-foreground-400" aria-hidden="true"></i>
           </a>
           <button type="button" data-logout class="flex w-full cursor-pointer items-center justify-center gap-2 rounded-md border border-accent-300 bg-accent-50 px-3 py-2.5 text-sm font-semibold text-accent-700 transition-colors hover:bg-accent-100"><i class="ri-logout-box-r-line text-base" aria-hidden="true"></i>Đăng xuất</button>
@@ -606,10 +606,10 @@ function render_site_footer(): void
           <img src="<?= site_logo() ?>" alt="Logo Đặt Sân BMT 24H" class="w-12 h-12 rounded-xl object-contain drop-shadow-md transition-transform group-hover:scale-105">
           <div class="flex flex-col justify-center leading-tight">
             <div class="flex items-center gap-1.5">
-              <span class="font-heading text-lg font-black tracking-tight text-foreground-950">ĐẶT SÂN BMT</span>
+              <span data-i18n-en="BMT BOOKING" class="font-heading text-lg font-black tracking-tight text-foreground-950">ĐẶT SÂN BMT</span>
               <span class="inline-flex items-center justify-center rounded-md bg-gradient-to-r from-primary-500 to-emerald-500 px-1.5 py-0.5 text-xs font-black tracking-wider text-white shadow-sm">24H</span>
             </div>
-            <span class="mt-0.5 text-xs font-semibold text-primary-600 tracking-wider">ĐẶT SÂN THỂ THAO BUÔN MA THUỘT</span>
+            <span data-i18n-en="BUON MA THUOT SPORTS BOOKING" class="mt-0.5 text-xs font-semibold text-primary-600 tracking-wider">ĐẶT SÂN THỂ THAO BUÔN MA THUỘT</span>
           </div>
         </a>
         <p class="text-sm leading-relaxed text-foreground-600">Nền tảng đặt sân bóng đá và sân cầu lông trực tuyến tại Buôn Ma Thuột, Đắk Lắk. Kết nối người chơi với hơn 30 sân thể thao chất lượng trong vài thao tác.</p>
@@ -642,7 +642,7 @@ function render_site_footer(): void
   </div>
   <div class="border-t border-background-200">
     <div class="w-full px-4 md:px-8 py-5 flex flex-col sm:flex-row items-center justify-between gap-3">
-      <p class="text-xs text-foreground-500">© <?= date('Y') ?> <?= e($cfg['site_name'] ?: SITE_NAME) ?>. Tất cả các quyền được bảo lưu.</p>
+      <p class="text-xs text-foreground-500">© <?= date('Y') ?> <span data-no-i18n><?= e($cfg['site_name'] ?: SITE_NAME) ?></span>. Tất cả các quyền được bảo lưu.</p>
       <div class="flex flex-wrap items-center justify-center gap-5 text-xs text-foreground-500">
         <a href="<?= url('/gioi-thieu#chinh-sach') ?>" class="hover:text-primary-600 transition-colors">Chính sách đặt, hủy, hoàn cọc</a>
         <a href="<?= url('/gioi-thieu#faq') ?>" class="hover:text-primary-600 transition-colors">Câu hỏi thường gặp</a>

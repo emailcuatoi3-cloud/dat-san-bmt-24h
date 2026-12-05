@@ -58,3 +58,47 @@ npx tailwindcss@3.4.17 -c tailwind.config.js -i assets/css/input.css -o assets/c
 ## Ghi chú
 - Đăng nhập bằng Google/Facebook và gửi email quên mật khẩu là bản demo (liên kết đặt lại hiển thị ngay trên màn hình).
 - Mật khẩu lưu bằng `password_hash`; mọi giá tiền, mã giảm giá, trùng lịch đều được kiểm tra lại ở máy chủ.
+
+## Dịch ngôn ngữ tự động (VI → EN)
+
+Thêm text hoặc tính năng mới **không cần sửa file từ điển nữa**. Hệ thống dịch theo 4 tầng,
+tầng trên thắng tầng dưới:
+
+| Tầng | Nguồn | Ghi chú |
+|---|---|---|
+| 1 | `assets/js/i18n/dictionary.js`, `contentDictionary.js` | bản dịch tinh chỉnh tay có sẵn |
+| 2 | `database/i18n/en.json` | **bản dịch dùng chung cả nhóm, commit lên git** |
+| 3 | bảng `i18n_translations` | cache cục bộ trên máy mỗi người |
+| 4 | AI (Gemini/OpenAI, dùng chung `CHATBOT_API_KEY`) | chỉ chạy khi 3 tầng trên đều không có |
+
+### Làm việc nhóm trên git
+
+Bản dịch mới do AI sinh ra được ghi thẳng vào `database/i18n/en.json`, nên quy trình là:
+
+1. Ai có khóa AI trong `.env` thì mở web, bấm **EN**, lướt qua các trang vừa làm xong.
+2. `git status` sẽ thấy `database/i18n/en.json` thay đổi → commit và push file này.
+3. Người khác `git pull` là có ngay toàn bộ bản dịch: **không cần khóa AI, không cần import lại CSDL,
+   không cần chạy lệnh gì.**
+
+Câu nào dịch sai thì mở `database/i18n/en.json` sửa tay rồi commit — file này luôn thắng CSDL
+và AI không bao giờ ghi đè lên nó. File được sắp xếp theo khóa, mỗi câu một dòng nên git diff dễ đọc
+và ít xung đột; nếu có xung đột thì giữ cả hai dòng là xong.
+
+Nếu quên commit file đó cũng không sao: người khác vẫn dùng được web, chỗ nào thiếu bản dịch
+thì hiện tiếng Việt chứ không lỗi.
+
+### Khi viết giao diện
+
+- Thêm `data-no-i18n` vào thẻ nào không muốn dịch (tên riêng, mã đơn, dữ liệu thô).
+- Số, tiền, giờ, ngày, email, URL đã được tự động bỏ qua và bảo vệ khỏi bị AI đổi định dạng.
+
+### Công cụ cho quản trị viên
+
+- `POST api/i18n.php?action=set` với `{ lang, source, target }` → sửa một câu, ghi vào cả file lẫn CSDL.
+- `POST api/i18n.php?action=forget` với `{ lang, source }` → xoá để dịch lại (bỏ `source` thì xoá sạch).
+
+### Cấu hình
+
+Xem `.env.example`: `I18N_AUTO_TRANSLATE`, `I18N_AI_TRANSLATE`, `I18N_AI_BATCH_SIZE`,
+`I18N_AI_MAX_PER_MINUTE`, `I18N_MAX_TEXTS_PER_REQUEST`.
+Chưa có khóa AI thì web vẫn chạy bình thường: dùng bản dịch trong file, chỗ nào thiếu giữ tiếng Việt.

@@ -27,7 +27,7 @@ function assert_test(string $name, bool $condition, string $detail = ''): void
 }
 
 echo "====================================================================\n";
-echo "   BẮT ĐẦU KIỂM THỬ TỰ ĐỘNG CHATBOT AI (GEMINI & OPENAI & FALLBACK)\n";
+echo "   BẮT ĐẦU KIỂM THỬ TỰ ĐỘNG CHATBOT AI (GEMINI, OPENAI, DEEPSEEK & FALLBACK)\n";
 echo "====================================================================\n\n";
 
 // ---------------------------------------------------------------------
@@ -122,6 +122,29 @@ assert_test("OpenAI message 3 có vai trò 'user' chứa câu hỏi hiện tại
 assert_test("OpenAI chỉ định temperature và max_tokens", isset($openaiPayload['temperature']) && isset($openaiPayload['max_tokens']));
 
 // ---------------------------------------------------------------------
+// TEST 4B: Kiểm tra định dạng Payload cho DeepSeek API
+// ---------------------------------------------------------------------
+echo "\n[4B] KIỂM TRA ĐỊNH DẠNG PAYLOAD DEEPSEEK API...\n";
+
+$deepseekPayload = format_deepseek_payload("Tư vấn sân cầu lông", $context, $mockHistory, 'deepseek-chat');
+assert_test("DeepSeek payload chỉ định đúng model (deepseek-chat)", ($deepseekPayload['model'] ?? '') === 'deepseek-chat');
+assert_test("DeepSeek messages là mảng gồm 4 phần tử (1 system + 2 history + 1 hiện tại)", is_array($deepseekPayload['messages']) && count($deepseekPayload['messages']) === 4);
+assert_test("DeepSeek message 0 có vai trò 'system' chứa ngữ cảnh", ($deepseekPayload['messages'][0]['role'] ?? '') === 'system' && $deepseekPayload['messages'][0]['content'] === $context);
+assert_test("DeepSeek message 2 có vai trò 'assistant'", ($deepseekPayload['messages'][2]['role'] ?? '') === 'assistant');
+assert_test("DeepSeek message 3 có vai trò 'user' chứa câu hỏi hiện tại", ($deepseekPayload['messages'][3]['role'] ?? '') === 'user' && $deepseekPayload['messages'][3]['content'] === 'Tư vấn sân cầu lông');
+assert_test("DeepSeek chat chỉ định temperature và max_tokens", isset($deepseekPayload['temperature']) && isset($deepseekPayload['max_tokens']));
+
+$deepseekReasonerPayload = format_deepseek_payload("So sánh giá sân", $context, $mockHistory, 'deepseek-reasoner');
+assert_test("DeepSeek reasoner chỉ định đúng model (deepseek-reasoner)", ($deepseekReasonerPayload['model'] ?? '') === 'deepseek-reasoner');
+assert_test("DeepSeek reasoner tự bỏ temperature theo đặc tả API", !isset($deepseekReasonerPayload['temperature']));
+assert_test("Model mặc định của deepseek là deepseek-chat", chatbot_default_model('deepseek') === 'deepseek-chat');
+
+assert_test("Chuẩn hóa URL rỗng trả về endpoint mặc định", chatbot_normalize_chat_completions_url('', 'https://api.deepseek.com/chat/completions') === 'https://api.deepseek.com/chat/completions');
+assert_test("Chuẩn hóa URL gốc thêm /chat/completions", chatbot_normalize_chat_completions_url('https://xai247.xyz/v1', 'https://api.deepseek.com/chat/completions') === 'https://xai247.xyz/v1/chat/completions');
+assert_test("Chuẩn hóa URL có dấu / cuối không bị lặp dấu /", chatbot_normalize_chat_completions_url('https://xai247.xyz/v1/', 'https://api.deepseek.com/chat/completions') === 'https://xai247.xyz/v1/chat/completions');
+assert_test("Chuẩn hóa URL đã đủ /chat/completions giữ nguyên", chatbot_normalize_chat_completions_url('https://xai247.xyz/v1/chat/completions', 'https://api.deepseek.com/chat/completions') === 'https://xai247.xyz/v1/chat/completions');
+
+// ---------------------------------------------------------------------
 // TEST 5: Kiểm tra bộ phân giải phản hồi (Response Parsers)
 // ---------------------------------------------------------------------
 echo "\n[5] KIỂM TRA BỘ PHÂN GIẢI PHẢN HỒI (PARSERS)...\n";
@@ -161,6 +184,21 @@ assert_test("OpenAI parser trích xuất đúng nội dung choices[0].message.co
 $openaiEmptyParsed = parse_openai_response('{"error": {"message": "Invalid key"}}');
 assert_test("OpenAI parser xử lý an toàn khi payload báo lỗi (trả về null)", $openaiEmptyParsed === null);
 
+// Parser DeepSeek
+$deepseekSampleJson = json_encode([
+    'choices' => [
+        [
+            'message' => [
+                'role' => 'assistant',
+                'content' => "Sân cầu lông Tân Lợi mở cửa 05:00 - 22:30 mỗi ngày."
+            ]
+        ]
+    ]
+]);
+$deepseekParsed = parse_deepseek_response($deepseekSampleJson);
+assert_test("DeepSeek parser trích xuất đúng nội dung choices[0].message.content", $deepseekParsed === "Sân cầu lông Tân Lợi mở cửa 05:00 - 22:30 mỗi ngày.");
+assert_test("DeepSeek parser xử lý an toàn khi payload báo lỗi (trả về null)", parse_deepseek_response('{"error": {"message": "Unauthorized"}}') === null);
+
 // ---------------------------------------------------------------------
 // TEST 6: Kiểm tra siêu dữ liệu trạng thái Chatbot (chatbot_status)
 // ---------------------------------------------------------------------
@@ -194,6 +232,14 @@ $connTestEmpty = chatbot_test_connection('gemini', '', 'gemini-1.5-flash');
 assert_test("Kiểm tra kết nối khi chưa có key trả về ok = true", $connTestEmpty['ok'] === true);
 assert_test("Kiểm tra kết nối khi chưa có key chỉ định connected = false", $connTestEmpty['connected'] === false);
 assert_test("Kiểm tra kết nối khi chưa có key báo chế độ fallback ngoại tuyến", $connTestEmpty['fallback'] === true);
+
+$expectedDeepSeekModel = (defined('CHATBOT_PROVIDER') && CHATBOT_PROVIDER === 'deepseek' && defined('CHATBOT_MODEL') && CHATBOT_MODEL !== '')
+    ? CHATBOT_MODEL
+    : 'deepseek-chat';
+$connTestDeepSeekEmpty = chatbot_test_connection('deepseek', '', '');
+assert_test("Kiểm tra kết nối DeepSeek khi chưa có key trả về provider = deepseek", ($connTestDeepSeekEmpty['provider'] ?? '') === 'deepseek');
+assert_test("Kiểm tra kết nối DeepSeek khi chưa có key chọn đúng model cấu hình/mặc định", ($connTestDeepSeekEmpty['model'] ?? '') === $expectedDeepSeekModel);
+assert_test("Kiểm tra kết nối DeepSeek khi chưa có key báo fallback an toàn", ($connTestDeepSeekEmpty['fallback'] ?? false) === true && ($connTestDeepSeekEmpty['connected'] ?? true) === false);
 
 // ---------------------------------------------------------------------
 // TEST 9: Kiểm tra điều phối API Endpoint thực tế (api/chatbot.php)
@@ -229,7 +275,7 @@ if (!empty($jsonStatus['data']['configured']) && ($jsonMsg['data']['fallback'] ?
 assert_test("API action=message trả về JSON ok = true", ($jsonMsg['ok'] ?? false) === true);
 if (!empty($jsonStatus['data']['configured']) && ($jsonMsg['data']['fallback'] ?? true) === false) {
     assert_test("API action=message trả về phản hồi AI trực tuyến (fallback = false)", ($jsonMsg['data']['fallback'] ?? true) === false);
-    assert_test("API action=message trả về provider AI hợp lệ (gemini/openai)", in_array($jsonMsg['data']['provider'] ?? '', ['gemini', 'openai']));
+    assert_test("API action=message trả về provider AI hợp lệ (gemini/openai/deepseek)", in_array($jsonMsg['data']['provider'] ?? '', ['gemini', 'openai', 'deepseek']));
 } else {
     assert_test("API action=message tự động kích hoạt fallback an toàn khi kết nối AI gián đoạn", ($jsonMsg['data']['fallback'] ?? false) === true);
     assert_test("API action=message trả về provider = offline khi fallback", ($jsonMsg['data']['provider'] ?? '') === 'offline');

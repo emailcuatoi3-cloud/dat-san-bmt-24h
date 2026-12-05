@@ -2,7 +2,7 @@
  * Script chạy trên MỌI trang: thanh menu, giao diện sáng/tối, ngôn ngữ, đăng xuất.
  */
 import { $, $$, APP, api, toast, url } from './ui.js';
-import { applyLanguage, getStoredLanguage, initDomLanguage, persistLanguage, watchDomChanges } from '../i18n/domTranslator.js';
+import { applyLanguage, getStoredLanguage, initDomLanguage, persistLanguage, watchDomChanges } from '../i18n/domTranslator.js?v=20261204_03';
 import { mountSiteNotificationBell } from './notificationCenter.js?v=20261203_04';
 
 // ---------------- Giao diện sáng / tối ----------------
@@ -284,7 +284,7 @@ document.addEventListener('click', async (event) => {
     Object.keys(localStorage).forEach((k) => {
       if (k.includes('_open')) localStorage.removeItem(k);
     });
-  } catch (e) {}
+  } catch (e) { }
   try {
     await api('auth', 'logout', {});
   } catch {
@@ -339,7 +339,7 @@ try {
       sessionStorage.setItem('bmt24h_auth_return_url', fullPrev);
     }
   }
-} catch (e) {}
+} catch (e) { }
 
 // Đồng bộ chiều cao thanh Ghost Login (khi quản trị viên đang giả lập tài khoản)
 const ghostBanner = document.getElementById('ghost-login-banner');
