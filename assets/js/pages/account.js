@@ -175,7 +175,7 @@ function bookingItem(b) {
         ${isPaidOrDeposited ? btn(`data-view="${b.id}"`, 'ri-qr-code-line', 'Vé QR', 'border border-primary-200 bg-primary-50 text-primary-800 hover:border-primary-400') : ''}
         ${canCancel ? btn(`data-cancel="${b.id}"`, 'ri-close-circle-line', 'Hủy đơn', 'border border-accent-300 text-accent-800 hover:bg-accent-50') : ''}
         ${b.status === 'completed' ? (st.reviewed.has(b.code) ? '<span class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-primary-50 px-3 py-2 text-xs font-semibold text-primary-700"><i class="ri-checkbox-circle-line" aria-hidden="true"></i>Đã đánh giá</span>' : btn(`data-review="${b.id}"`, 'ri-star-smile-line', 'Đánh giá sân', 'border border-accent-300 bg-accent-50 text-accent-800 hover:bg-accent-100')) : ''}
-        ${b.status === 'completed' || b.status === 'cancelled' ? `<a href="${url(`/dat-san/${b.courtSlug}`)}" class="ml-auto inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-primary-500 px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-primary-600"><i class="ri-refresh-line" aria-hidden="true"></i>Đặt lại sân</a>` : ''}
+        ${b.status === 'completed' || b.status === 'cancelled' ? `<a href="${url(`/dat-san/${encodeURIComponent(b.courtSlug || '')}?rebook=${encodeURIComponent(b.code)}`)}" class="ml-auto inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-primary-500 px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-primary-600"><i class="ri-refresh-line" aria-hidden="true"></i>Đặt lại sân</a>` : ''}
       </div>
     </div></div></article>`;
 }

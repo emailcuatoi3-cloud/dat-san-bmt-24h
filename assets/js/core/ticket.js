@@ -1,7 +1,7 @@
 /**
  * Vé điện tử: dữ liệu ảnh vé, tải ảnh vé, xem trước ảnh vé, hộp chia sẻ vé.
  */
-import { esc, openModal } from './ui.js';
+import { esc, openModal, toast } from './ui.js';
 import { renderTicketImageBlob, saveTicketImage } from '../lib/ticketImage.js';
 import { SHARE_CHANNELS, buildTicketShareText, copyTicketText, shareTicketNative } from '../lib/ticketShare.js';
 import { buildTicketQrUrl, HOTLINE } from '../lib/payment.js';
@@ -39,6 +39,51 @@ export async function downloadTicket(data) {
   saveTicketImage(blob, data.code);
   openTicketPreview(URL.createObjectURL(blob), data.code);
   return 'Ảnh vé đã sẵn sàng. Trên điện thoại, nhấn giữ vào ảnh để lưu vào Thư viện ảnh.';
+}
+
+/** Tải nhanh ảnh mã QR PNG trực tiếp về máy */
+export async function downloadQrImage(qrUrl, code, btn = null) {
+  if (btn) btn.disabled = true;
+  try {
+    const res = await fetch(qrUrl, { mode: 'cors' });
+    if (!res.ok) throw new Error('Không tải được ảnh mã QR. Vui lòng thử lại.');
+    const blob = await res.blob();
+    const objectUrl = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = objectUrl;
+    link.download = `ma-qr-${code}.png`;
+    link.rel = 'noopener';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 6000);
+    toast('Đã tải ảnh mã QR về máy.');
+    return true;
+  } catch (error) {
+    toast(error.message || 'Chưa tải được ảnh mã QR.', 'error');
+    return false;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+/** Sao chép nhanh mã vé vào clipboard và hiển thị phản hồi trên nút bấm */
+export async function copyTicketCode(code, btn = null) {
+  const ok = await copyTicketText(code);
+  if (!ok) {
+    toast('Chưa sao chép tự động được, vui lòng bôi đen mã để chép.', 'error');
+    return false;
+  }
+  toast(`Đã sao chép mã vé ${code}`);
+  if (btn) {
+    if (!btn.dataset.origHtml) btn.dataset.origHtml = btn.innerHTML;
+    btn.innerHTML = '<i class="ri-check-line text-sm text-primary-600" aria-hidden="true"></i><span>Đã chép</span>';
+    clearTimeout(btn._copyTimer);
+    btn._copyTimer = setTimeout(() => {
+      if (btn.dataset.origHtml) btn.innerHTML = btn.dataset.origHtml;
+    }, 2000);
+  }
+  return true;
 }
 
 export function openTicketPreview(imageUrl, code) {

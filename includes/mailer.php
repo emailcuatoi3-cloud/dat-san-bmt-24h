@@ -646,3 +646,378 @@ function send_smtp_mail(string $to, string $subject, string $html, ?string &$err
     @fclose($socket);
     return true;
 }
+
+function mail_esc(string $value): string
+{
+    return htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+}
+
+function mail_app_link(string $path = '/'): string
+{
+    $origin = function_exists('oauth_app_origin') ? oauth_app_origin() : '';
+    if ($origin === '') return '';
+    return rtrim($origin, '/') . '/' . ltrim($path, '/');
+}
+
+/**
+ * Chuẩn hóa dữ liệu đơn đặt sân (hỗ trợ cả định dạng map_booking camelCase lẫn dòng SQL snake_case)
+ */
+function mail_booking_extract(array $b): array
+{
+    $slots = $b['slots'] ?? [];
+    if (is_string($slots)) {
+        $slots = json_decode($slots, true) ?: [];
+    }
+    $customerId = (int) ($b['customerId'] ?? $b['customer_id'] ?? 0);
+    $toEmail = trim((string) ($b['customerEmail'] ?? $b['customer_email'] ?? ''));
+    if (!$toEmail && $customerId > 0) {
+        $toEmail = trim((string) q_val('SELECT email FROM users WHERE id = ?', [$customerId]));
+    }
+    $total = (int) ($b['totalPrice'] ?? $b['total_price'] ?? 0);
+    $deposit = (int) ($b['depositAmount'] ?? $b['deposit_amount'] ?? 0);
+    $rawDate = (string) ($b['date'] ?? $b['booking_date'] ?? 'now');
+
+    return [
+        'id' => (string) ($b['id'] ?? ''),
+        'code' => (string) ($b['code'] ?? ''),
+        'courtId' => (string) ($b['courtId'] ?? $b['court_id'] ?? ''),
+        'courtName' => (string) ($b['courtName'] ?? $b['court_name'] ?? 'Sân thể thao'),
+        'customerName' => (string) ($b['customerName'] ?? $b['customer_name'] ?? 'Quý khách'),
+        'customerPhone' => (string) ($b['customerPhone'] ?? $b['customer_phone'] ?? ''),
+        'customerEmail' => $toEmail,
+        'dateLabel' => date('d/m/Y', strtotime($rawDate)),
+        'startSlot' => (string) ($b['startSlot'] ?? $b['start_slot'] ?? ($slots[0] ?? '18:00')),
+        'duration' => (int) ($b['durationMinutes'] ?? $b['duration_minutes'] ?? 60),
+        'total' => $total,
+        'deposit' => $deposit,
+        'totalFmt' => number_format($total, 0, ',', '.') . 'đ',
+        'depositFmt' => number_format($deposit, 0, ',', '.') . 'đ',
+        'paymentStatus' => (string) ($b['paymentStatus'] ?? $b['payment_status'] ?? 'unpaid'),
+    ];
+}
+
+/**
+ * Khung giao diện Email HTML thống nhất của Đặt Sân BMT 24H
+ */
+function render_email_layout(string $subtitle, string $bodyHtml, string $tone = 'green', string $pageTitle = ''): string
+{
+    $gradients = [
+        'green' => 'linear-gradient(135deg,#059669 0%,#10b981 100%)',
+        'rose' => 'linear-gradient(135deg,#e11d48 0%,#f43f5e 100%)',
+        'amber' => 'linear-gradient(135deg,#d97706 0%,#f59e0b 100%)',
+    ];
+    $headerBg = $gradients[$tone] ?? $gradients['green'];
+    $safeTitle = mail_esc($pageTitle ?: $subtitle);
+    $safeSub = mail_esc($subtitle);
+    $siteName = mail_esc(defined('SITE_NAME') ? SITE_NAME : 'ĐẶT SÂN BMT 24H');
+    $hotline = mail_esc(defined('HOTLINE') ? HOTLINE : '0262 399 8888');
+
+    return <<<HTML
+<!DOCTYPE html>
+<html lang="vi">
+<head><meta charset="UTF-8"><title>{$safeTitle}</title></head>
+<body style="margin:0;padding:20px 0;background-color:#f4f6f8;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#1e293b;">
+  <table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0">
+    <tr><td align="center">
+      <table role="presentation" width="100%" style="max-width:600px;background-color:#ffffff;border-radius:12px;overflow:hidden;border:1px solid #e2e8f0;">
+        <tr>
+          <td style="background:{$headerBg};padding:24px;text-align:center;color:#ffffff;">
+            <h1 style="margin:0;font-size:20px;font-weight:800;letter-spacing:.3px;">{$siteName}</h1>
+            <p style="margin:6px 0 0;font-size:13px;opacity:.92;">{$safeSub}</p>
+          </td>
+        </tr>
+        <tr>
+          <td style="padding:24px;">
+            {$bodyHtml}
+            <p style="margin:20px 0 0;padding-top:16px;border-top:1px solid #f1f5f9;font-size:12px;color:#64748b;">
+              Email tự động từ hệ thống Đặt Sân BMT 24H · Hotline hỗ trợ: <strong style="color:#059669;">{$hotline}</strong>
+            </p>
+          </td>
+        </tr>
+      </table>
+    </td></tr>
+  </table>
+</body>
+</html>
+HTML;
+}
+
+/**
+ * Lưu bản xem trước HTML và gửi email an toàn (ưu tiên SMTP, fallback PHP mail)
+ */
+function send_app_mail(string $toEmail, string $rawSubject, string $html, string $previewName = '', ?string &$errorOut = null): bool
+{
+    if ($previewName !== '') {
+        $dir = __DIR__ . '/../uploads/emails';
+        if (!is_dir($dir)) {
+            @mkdir($dir, 0777, true);
+        }
+        $safePreview = preg_replace('/[^a-zA-Z0-9._-]/', '_', $previewName);
+        @file_put_contents($dir . '/' . $safePreview . '.html', $html);
+    }
+
+    $toEmail = trim($toEmail);
+    if (!$toEmail || !filter_var($toEmail, FILTER_VALIDATE_EMAIL)) {
+        $errorOut = 'Email người nhận không hợp lệ.';
+        return false;
+    }
+
+    $subject = '=?UTF-8?B?' . base64_encode($rawSubject) . '?=';
+    try {
+        if (SMTP_USER && SMTP_PASS) {
+            return send_smtp_mail($toEmail, $subject, $html, $errorOut);
+        }
+        $headers = [
+            'MIME-Version: 1.0',
+            'Content-type: text/html; charset=UTF-8',
+            'From: ' . SMTP_FROM_NAME . ' <' . (SMTP_USER ?: 'no-reply@datsanbmt24h.vn') . '>',
+            'X-Mailer: PHP/' . phpversion(),
+        ];
+        return @mail($toEmail, $subject, $html, implode("\r\n", $headers));
+    } catch (Throwable $e) {
+        $errorOut = $e->getMessage();
+        error_log('[Mail] ' . $errorOut);
+        return false;
+    }
+}
+
+/**
+ * Gửi email thông báo cho Chủ sân (đơn mới / khách hủy đơn / đã thanh toán cọc)
+ */
+function send_owner_booking_email(array $booking, string $event = 'new_booking', string $reason = ''): bool
+{
+    $info = mail_booking_extract($booking);
+    if ($info['courtId'] === '') return false;
+
+    $owner = q_one(
+        'SELECT u.id, u.email, u.full_name, u.business_name
+         FROM courts c JOIN users u ON u.id = c.owner_id
+         WHERE c.id = ? LIMIT 1',
+        [$info['courtId']]
+    );
+    if (!$owner || empty($owner['email'])) return false;
+
+    $ownerId = (int) $owner['id'];
+    if (function_exists('owner_allows_notif')) {
+        if ($event === 'new_booking' && !owner_allows_notif($ownerId, 'new_booking')) return false;
+        if ($event === 'cancelled' && !owner_allows_notif($ownerId, 'cancel')) return false;
+    }
+
+    $ownerName = mail_esc((string) ($owner['full_name'] ?: $owner['business_name'] ?: 'Chủ sân'));
+    $code = mail_esc($info['code']);
+    $court = mail_esc($info['courtName']);
+    $cust = mail_esc($info['customerName']);
+    $phone = mail_esc($info['customerPhone'] ?: '—');
+    $safeReason = mail_esc($reason ?: 'Khách hàng thực hiện hủy lịch');
+
+    if ($event === 'cancelled') {
+        $tone = 'rose';
+        $subtitle = "Khách hủy đơn đặt sân #{$info['code']}";
+        $subject = "Khách hủy đơn #{$info['code']} - {$info['courtName']}";
+        $lead = "Khách hàng <strong>{$cust}</strong> vừa hủy lịch đặt sân. Khung giờ này đã được mở lại trên lịch sân.";
+        $extraRow = "<tr><td style=\"padding:8px 0;color:#64748b;\">Lý do hủy:</td><td style=\"padding:8px 0;font-weight:700;color:#be123c;\">{$safeReason}</td></tr>";
+    } elseif ($event === 'deposit_paid') {
+        $tone = 'green';
+        $subtitle = "Đơn #{$info['code']} đã xác nhận tiền cọc";
+        $subject = "Đã nhận cọc đơn #{$info['code']} - {$info['courtName']}";
+        $lead = "Khách hàng <strong>{$cust}</strong> đã hoàn tất thanh toán cọc <strong>{$info['depositFmt']}</strong>. Lịch sân đã được khóa chính thức.";
+        $extraRow = "<tr><td style=\"padding:8px 0;color:#64748b;\">Đã thanh toán:</td><td style=\"padding:8px 0;font-weight:700;color:#059669;\">{$info['depositFmt']}</td></tr>";
+    } else {
+        $tone = 'amber';
+        $subtitle = "Đơn đặt sân mới #{$info['code']} chờ duyệt";
+        $subject = "Đơn đặt sân mới #{$info['code']} - {$info['courtName']}";
+        $lead = "Khách hàng <strong>{$cust}</strong> vừa gửi yêu cầu đặt sân mới. Vui lòng kiểm tra và bấm duyệt để giữ sân cho khách.";
+        $extraRow = "<tr><td style=\"padding:8px 0;color:#64748b;\">Tiền cọc dự kiến:</td><td style=\"padding:8px 0;font-weight:700;color:#b45309;\">{$info['depositFmt']}</td></tr>";
+    }
+
+    $manageUrl = mail_app_link('/chu-san?tab=bookings');
+    $ctaHtml = $manageUrl !== ''
+        ? "<div style=\"margin-top:20px;\"><a href=\"" . mail_esc($manageUrl) . "\" style=\"display:inline-block;background-color:#059669;color:#ffffff;text-decoration:none;padding:11px 20px;border-radius:8px;font-size:13px;font-weight:700;\">Mở danh sách đơn đặt sân</a></div>"
+        : '';
+
+    $body = <<<HTML
+      <p style="margin:0 0 12px;font-size:15px;">Xin chào <strong>{$ownerName}</strong>,</p>
+      <p style="margin:0 0 18px;font-size:14px;line-height:1.6;color:#475569;">{$lead}</p>
+      <table role="presentation" width="100%" style="border-collapse:collapse;font-size:13px;">
+        <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;width:140px;">Mã đơn:</td><td style="padding:8px 0;font-weight:700;color:#059669;">#{$code}</td></tr>
+        <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;">Sân:</td><td style="padding:8px 0;font-weight:700;">{$court}</td></tr>
+        <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;">Khách hàng:</td><td style="padding:8px 0;font-weight:600;">{$cust} ({$phone})</td></tr>
+        <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;">Ngày &amp; giờ chơi:</td><td style="padding:8px 0;font-weight:600;">{$info['startSlot']} ({$info['duration']} phút) · {$info['dateLabel']}</td></tr>
+        <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;">Tổng tiền sân:</td><td style="padding:8px 0;font-weight:700;">{$info['totalFmt']}</td></tr>
+        {$extraRow}
+      </table>
+      {$ctaHtml}
+HTML;
+
+    $html = render_email_layout($subtitle, $body, $tone, $subject);
+    return send_app_mail((string) $owner['email'], $subject . ' - ' . SITE_NAME, $html, ($info['code'] ?: 'booking') . "_owner_{$event}");
+}
+
+/**
+ * Gửi email thông báo đã hoàn tiền cọc cho Khách hàng
+ */
+function send_booking_refund_email(array $booking, int $amount, string $methodLabel, string $note = ''): bool
+{
+    $info = mail_booking_extract($booking);
+    if ($info['customerEmail'] === '') return false;
+
+    $name = mail_esc($info['customerName']);
+    $code = mail_esc($info['code']);
+    $court = mail_esc($info['courtName']);
+    $amountFmt = number_format($amount, 0, ',', '.') . 'đ';
+    $safeMethod = mail_esc($methodLabel);
+    $safeNote = mail_esc($note);
+    $noteRow = $safeNote !== ''
+        ? "<tr><td style=\"padding:8px 0;color:#64748b;\">Ghi chú:</td><td style=\"padding:8px 0;color:#334155;\">{$safeNote}</td></tr>"
+        : '';
+
+    $subject = "Đã hoàn tiền cọc đơn #{$info['code']} - " . SITE_NAME;
+    $body = <<<HTML
+      <p style="margin:0 0 12px;font-size:15px;">Xin chào <strong>{$name}</strong>,</p>
+      <p style="margin:0 0 18px;font-size:14px;line-height:1.6;color:#475569;">
+        Chủ sân đã xác nhận hoàn trả tiền cọc cho đơn đặt sân đã hủy của bạn với thông tin như sau:
+      </p>
+      <table role="presentation" width="100%" style="border-collapse:collapse;font-size:13px;">
+        <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;width:150px;">Mã đơn:</td><td style="padding:8px 0;font-weight:700;color:#059669;">#{$code}</td></tr>
+        <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;">Sân:</td><td style="padding:8px 0;font-weight:700;">{$court}</td></tr>
+        <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;">Số tiền đã hoàn:</td><td style="padding:8px 0;font-weight:800;color:#059669;">{$amountFmt}</td></tr>
+        <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;">Hình thức:</td><td style="padding:8px 0;font-weight:600;">{$safeMethod}</td></tr>
+        {$noteRow}
+      </table>
+HTML;
+
+    $html = render_email_layout("Đã hoàn cọc đơn #{$info['code']}", $body, 'green', $subject);
+    return send_app_mail($info['customerEmail'], $subject, $html, ($info['code'] ?: 'booking') . '_refund');
+}
+
+/**
+ * Gửi email xác nhận đã tiếp nhận hồ sơ đăng ký chủ sân
+ */
+function send_owner_request_submitted_email(array $req): bool
+{
+    $toEmail = trim((string) ($req['email'] ?? $req['user_email'] ?? ''));
+    if ($toEmail === '') return false;
+
+    $contactName = mail_esc((string) ($req['contactName'] ?? $req['contact_name'] ?? 'Quý đối tác'));
+    $business = mail_esc((string) ($req['businessName'] ?? $req['business_name'] ?? 'Cơ sở thể thao'));
+    $address = mail_esc((string) ($req['address'] ?? ''));
+    $phone = mail_esc((string) ($req['phone'] ?? ''));
+    $sports = mail_esc((string) ($req['sportsLabel'] ?? $req['sports'] ?? 'Thể thao'));
+    $count = (int) ($req['courtCount'] ?? $req['court_count'] ?? 1);
+    $reqId = (string) ($req['id'] ?? 'owner_req');
+
+    $subject = 'Đã tiếp nhận hồ sơ đăng ký chủ sân - ' . SITE_NAME;
+    $body = <<<HTML
+      <p style="margin:0 0 12px;font-size:15px;">Xin chào <strong>{$contactName}</strong>,</p>
+      <p style="margin:0 0 18px;font-size:14px;line-height:1.6;color:#475569;">
+        Hệ thống đã tiếp nhận yêu cầu đăng ký đối tác chủ sân cho cơ sở <strong>{$business}</strong>. Quản trị viên sẽ kiểm tra thông tin và phản hồi qua email ngay khi duyệt.
+      </p>
+      <table role="presentation" width="100%" style="border-collapse:collapse;font-size:13px;">
+        <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;width:150px;">Tên cơ sở / sân:</td><td style="padding:8px 0;font-weight:700;">{$business}</td></tr>
+        <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;">Loại hình &amp; số sân:</td><td style="padding:8px 0;font-weight:600;">{$sports} · {$count} sân</td></tr>
+        <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;">Số điện thoại:</td><td style="padding:8px 0;font-weight:600;">{$phone}</td></tr>
+        <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;">Địa chỉ:</td><td style="padding:8px 0;">{$address}</td></tr>
+        <tr><td style="padding:8px 0;color:#64748b;">Trạng thái:</td><td style="padding:8px 0;font-weight:700;color:#b45309;">Đang chờ quản trị viên xét duyệt</td></tr>
+      </table>
+HTML;
+
+    $html = render_email_layout('Tiếp nhận đăng ký đối tác chủ sân', $body, 'amber', $subject);
+    return send_app_mail($toEmail, $subject, $html, $reqId . '_submitted');
+}
+
+/**
+ * Gửi email thông báo cho Quản trị viên khi có hồ sơ đăng ký chủ sân mới
+ */
+function send_owner_request_admin_email(array $req): bool
+{
+    $admins = q_all("SELECT email, full_name FROM users WHERE role = 'admin' AND status = 'active' AND email <> ''");
+    if (!$admins) return false;
+
+    $contactName = mail_esc((string) ($req['contactName'] ?? $req['contact_name'] ?? ''));
+    $business = mail_esc((string) ($req['businessName'] ?? $req['business_name'] ?? ''));
+    $address = mail_esc((string) ($req['address'] ?? ''));
+    $phone = mail_esc((string) ($req['phone'] ?? ''));
+    $sports = mail_esc((string) ($req['sportsLabel'] ?? $req['sports'] ?? ''));
+    $count = (int) ($req['courtCount'] ?? $req['court_count'] ?? 1);
+    $reqId = (string) ($req['id'] ?? 'owner_req');
+    $reviewUrl = mail_app_link('/quan-tri?tab=accounts&sub=owners');
+    $ctaHtml = $reviewUrl !== ''
+        ? "<div style=\"margin-top:20px;\"><a href=\"" . mail_esc($reviewUrl) . "\" style=\"display:inline-block;background-color:#059669;color:#ffffff;text-decoration:none;padding:11px 20px;border-radius:8px;font-size:13px;font-weight:700;\">Xem &amp; duyệt hồ sơ ngay</a></div>"
+        : '';
+
+    $subject = 'Hồ sơ đăng ký chủ sân mới: ' . ($req['businessName'] ?? $req['business_name'] ?? '') . ' - ' . SITE_NAME;
+    $body = <<<HTML
+      <p style="margin:0 0 12px;font-size:15px;">Xin chào Quản trị viên,</p>
+      <p style="margin:0 0 18px;font-size:14px;line-height:1.6;color:#475569;">
+        Có một hồ sơ đăng ký làm chủ sân mới vừa được gửi lên hệ thống và đang chờ xét duyệt:
+      </p>
+      <table role="presentation" width="100%" style="border-collapse:collapse;font-size:13px;">
+        <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;width:150px;">Tên cơ sở:</td><td style="padding:8px 0;font-weight:700;">{$business}</td></tr>
+        <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;">Người liên hệ:</td><td style="padding:8px 0;font-weight:600;">{$contactName} ({$phone})</td></tr>
+        <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;">Loại hình &amp; số sân:</td><td style="padding:8px 0;">{$sports} · {$count} sân</td></tr>
+        <tr><td style="padding:8px 0;color:#64748b;">Địa chỉ:</td><td style="padding:8px 0;">{$address}</td></tr>
+      </table>
+      {$ctaHtml}
+HTML;
+
+    $html = render_email_layout('Hồ sơ đăng ký chủ sân mới', $body, 'amber', $subject);
+    $sent = false;
+    foreach ($admins as $idx => $adm) {
+        $ok = send_app_mail((string) $adm['email'], $subject, $html, $idx === 0 ? ($reqId . '_admin') : '');
+        $sent = $sent || $ok;
+    }
+    return $sent;
+}
+
+/**
+ * Gửi email thông báo kết quả duyệt đăng ký chủ sân (Thành công / Từ chối)
+ */
+function send_owner_request_result_email(array $req, bool $approved, string $note = ''): bool
+{
+    $toEmail = trim((string) ($req['email'] ?? $req['user_email'] ?? ''));
+    if ($toEmail === '') return false;
+
+    $rawBusiness = (string) ($req['businessName'] ?? $req['business_name'] ?? 'Cơ sở thể thao');
+    $contactName = mail_esc((string) ($req['contactName'] ?? $req['contact_name'] ?? 'Quý đối tác'));
+    $business = mail_esc($rawBusiness);
+    $address = mail_esc((string) ($req['address'] ?? ''));
+    $reqId = (string) ($req['id'] ?? 'owner_req');
+    $safeNote = mail_esc($note);
+
+    if ($approved) {
+        $tone = 'green';
+        $subtitle = 'Đăng ký chủ sân thành công!';
+        $subject = "Chúc mừng! Đăng ký chủ sân {$rawBusiness} thành công - " . SITE_NAME;
+        $ownerUrl = mail_app_link('/chu-san');
+        $ctaHtml = $ownerUrl !== ''
+            ? "<div style=\"margin-top:20px;\"><a href=\"" . mail_esc($ownerUrl) . "\" style=\"display:inline-block;background-color:#059669;color:#ffffff;text-decoration:none;padding:11px 20px;border-radius:8px;font-size:13px;font-weight:700;\">Mở Kênh Chủ Sân ngay</a></div>"
+            : '';
+        $lead = "Chúc mừng! Hồ sơ đăng ký cơ sở <strong>{$business}</strong> của bạn đã được quản trị viên phê duyệt. Tài khoản của bạn đã được nâng cấp lên <strong>Chủ sân</strong> và sân đầu tiên đã được khởi tạo sẵn trên hệ thống.";
+        $extraRow = "<tr><td style=\"padding:8px 0;color:#64748b;\">Trạng thái:</td><td style=\"padding:8px 0;font-weight:700;color:#059669;\">Đã duyệt · Sẵn sàng nhận đơn</td></tr>";
+    } else {
+        $tone = 'rose';
+        $subtitle = 'Hồ sơ đăng ký chủ sân chưa được duyệt';
+        $subject = 'Kết quả xét duyệt đăng ký chủ sân - ' . SITE_NAME;
+        $retryUrl = mail_app_link('/dang-ky-chu-san');
+        $ctaHtml = $retryUrl !== ''
+            ? "<div style=\"margin-top:20px;\"><a href=\"" . mail_esc($retryUrl) . "\" style=\"display:inline-block;background-color:#059669;color:#ffffff;text-decoration:none;padding:11px 20px;border-radius:8px;font-size:13px;font-weight:700;\">Cập nhật &amp; gửi lại hồ sơ</a></div>"
+            : '';
+        $lead = "Rất tiếc, hồ sơ đăng ký cơ sở <strong>{$business}</strong> chưa đáp ứng yêu cầu ở lần xét duyệt này. Bạn vui lòng xem lý do bên dưới, chỉnh sửa và gửi lại.";
+        $extraRow = "<tr><td style=\"padding:8px 0;color:#64748b;\">Lý do chưa duyệt:</td><td style=\"padding:8px 0;font-weight:700;color:#be123c;\">" . ($safeNote ?: 'Thông tin chưa đầy đủ') . "</td></tr>";
+    }
+
+    $body = <<<HTML
+      <p style="margin:0 0 12px;font-size:15px;">Xin chào <strong>{$contactName}</strong>,</p>
+      <p style="margin:0 0 18px;font-size:14px;line-height:1.6;color:#475569;">{$lead}</p>
+      <table role="presentation" width="100%" style="border-collapse:collapse;font-size:13px;">
+        <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;width:150px;">Tên cơ sở:</td><td style="padding:8px 0;font-weight:700;">{$business}</td></tr>
+        <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;">Địa chỉ:</td><td style="padding:8px 0;">{$address}</td></tr>
+        {$extraRow}
+      </table>
+      {$ctaHtml}
+HTML;
+
+    $html = render_email_layout($subtitle, $body, $tone, $subject);
+    $suffix = $approved ? 'approved' : 'rejected';
+    return send_app_mail($toEmail, $subject, $html, "{$reqId}_{$suffix}");
+}

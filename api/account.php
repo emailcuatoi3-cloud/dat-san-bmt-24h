@@ -46,7 +46,7 @@ run_api([
         auto_cancel_expired_holds();
         auto_complete_bookings();
         [$where, $params] = my_scope(in_arr('codes'));
-        $rows = q_all(BOOKING_SELECT . " WHERE b.source = 'online' AND $where ORDER BY b.booking_date DESC, b.created_at DESC", $params);
+        $rows = q_all(BOOKING_SELECT . " WHERE b.source = 'online' AND $where ORDER BY b.created_at DESC, b.booking_date DESC", $params);
         $list = array_map('map_booking', $rows);
         $codes = array_column($list, 'code');
         $reviewed = $codes ? array_column(q_all('SELECT booking_code FROM reviews WHERE booking_id IS NOT NULL AND booking_code IN (' . in_list($codes) . ')', $codes), 'booking_code') : [];
@@ -151,6 +151,7 @@ run_api([
         $mapped = map_booking(q_one(BOOKING_SELECT . ' WHERE b.id = ?', [$row['id']]));
         require_once __DIR__ . '/../includes/mailer.php';
         @send_booking_status_email($mapped, 'cancelled', $reason, 'customer');
+        @send_owner_booking_email($mapped, 'cancelled', $reason);
 
         return $mapped;
     },

@@ -6,7 +6,7 @@
  */
 
 import { $, $$, PAGE, APP, api, esc, url, cx, formatVnd, copyText, openModal, toast } from '../core/ui.js';
-import { ticketData, ticketQrUrl, downloadTicket, openShareSheet } from '../core/ticket.js';
+import { ticketData, ticketQrUrl, downloadTicket, downloadQrImage, copyTicketCode, openShareSheet } from '../core/ticket.js';
 import { buildDaySlots, calcCourtPriceForRange, calcRawCourtPriceForRange, getPriceBands, getPriceBandsInRange, lowestPrice, priceBandAt, fieldPriceStep } from '../lib/courtPricing.js';
 import { DURATION_OPTIONS, calcDeposit, endTimeOf, extraServices, formatCountdown, formatTimeRange, remainingHoldSeconds, slotsInRange, timeToMinutes } from '../lib/booking.js';
 import { formatLongDate, formatShortDate, getUpcomingDates, isPastSlot, isTodayIso, parseIsoDate, toIsoDate } from '../lib/format.js';
@@ -46,10 +46,149 @@ const S = {
   promoError: '',
   applied: null, // { promotion, discount }
   depositMode: 'deposit',
+  rebookSourceCode: '',
   booking: null,
   busy: false,
 };
 let holdTimer = 0;
+let waitingApprovalPoll = 0;
+let sepayPollingInterval = null;
+
+function stopBookingTimers() {
+  clearInterval(holdTimer);
+  clearInterval(waitingApprovalPoll);
+  clearInterval(sepayPollingInterval);
+  holdTimer = 0;
+  waitingApprovalPoll = 0;
+  sepayPollingInterval = null;
+}
+
+function addDaysIso(isoDate, days) {
+  const base = parseIsoDate(isoDate) || new Date();
+  base.setDate(base.getDate() + days);
+  return toIsoDate(base);
+}
+
+function applyRebookAttributes(source, c) {
+  if (!source || !c) return;
+  const cname = String(source.courtName || '');
+  const attrMatch = cname.match(/\(([^)]+)\)\s*$/);
+  if (attrMatch) {
+    const parts = attrMatch[1].split(' - ').map((s) => s.trim());
+    const typesList = (c.fieldTypes && c.fieldTypes.length > 0)
+      ? c.fieldTypes
+      : (c.sport === 'football' ? ['Sân 5 người', 'Sân 7 người'] : ['Sân tiêu chuẩn', 'Sân VIP']);
+    if (parts[0] && typesList.includes(parts[0])) S.fieldType = parts[0];
+    if (parts[1]) {
+      S.spaceType = (c.sport === 'badminton' || /mái che|trong nhà/i.test(parts[1])) ? 'indoor' : 'outdoor';
+    }
+    if (parts[2] && /cố định/i.test(parts[2])) {
+      S.bookingType = 'recurring';
+    } else if (parts[2]) {
+      S.bookingType = 'single';
+    }
+  }
+  const dur = Number(source.durationMinutes);
+  if ([60, 90, 120].includes(dur)) S.duration = dur;
+  if (source.paymentMethod === 'vietqr-full') S.depositMode = 'full';
+  else if (source.paymentMethod === 'vietqr') S.depositMode = 'deposit';
+  if (Array.isArray(source.extras) && source.extras.length > 0) {
+    const valid = currentServices();
+    const mappedExtras = [];
+    source.extras.forEach((ex) => {
+      if (!ex || typeof ex !== 'object') return;
+      const sv = valid.find((s) => s.id === ex.id);
+      if (!sv) return;
+      if (ex.variantId && Array.isArray(sv.variants)) {
+        const vr = sv.variants.find((v) => v.id === ex.variantId);
+        if (!vr) return;
+        mappedExtras.push({
+          id: sv.id,
+          variantId: vr.id,
+          sku: vr.sku,
+          label: sv.name,
+          variantName: vr.name,
+          price: vr.price,
+          quantity: Math.max(1, Number(ex.quantity) || 1),
+        });
+      } else {
+        mappedExtras.push({
+          id: sv.id,
+          variantId: '',
+          label: sv.name,
+          variantName: '',
+          price: sv.price,
+          quantity: Math.max(1, Number(ex.quantity) || 1),
+        });
+      }
+    });
+    if (mappedExtras.length > 0) S.extras = mappedExtras;
+  }
+}
+
+async function startRebook(sourceBooking, { offsetDays = 0, keepSlot = true, preferStep2 = true } = {}) {
+  stopBookingTimers();
+  const prevBooking = sourceBooking || S.booking;
+  const fallbackSlug = prevBooking?.courtSlug || S.courtSlug || (courts[0]?.slug || '');
+  if (fallbackSlug && courts.some((x) => x.slug === fallbackSlug)) {
+    S.courtSlug = fallbackSlug;
+  }
+  const c = court();
+  if (prevBooking && c) {
+    applyRebookAttributes(prevBooking, c);
+  }
+  if (!S.form.name && prevBooking?.customerName) S.form.name = prevBooking.customerName;
+  if (!S.form.phone && prevBooking?.customerPhone) S.form.phone = prevBooking.customerPhone;
+  if (!S.form.email && prevBooking?.customerEmail) S.form.email = prevBooking.customerEmail;
+
+  const baseDate = prevBooking?.date && prevBooking.date >= todayIso ? prevBooking.date : todayIso;
+  S.date = offsetDays > 0 ? addDaysIso(baseDate, offsetDays) : baseDate;
+  S.startSlot = keepSlot ? (prevBooking?.startSlot || S.startSlot || '') : '';
+  S.rebookSourceCode = prevBooking?.code || '';
+  S.booking = null;
+  S.error = '';
+  S.busy = true;
+  clearDraft();
+
+  // Trở về view đặt sân nếu đang mở vé điện tử
+  $('#ticket-view')?.classList.add('hidden');
+  $('#booking-header')?.classList.remove('hidden');
+  $('#booking-app')?.classList.remove('hidden');
+
+  S.step = 1;
+  renderAll();
+  await loadAvailability();
+  S.busy = false;
+
+  if (keepSlot && S.startSlot && slotState(S.startSlot) === 'free') {
+    if (preferStep2) {
+      S.step = 2;
+      renderAll();
+      saveDraft();
+      toast(
+        offsetDays > 0
+          ? `Đã giữ khung giờ ${S.startSlot} cho ngày ${formatShortDate(S.date)} — kiểm tra và đặt lại ngay!`
+          : 'Khung giờ vẫn còn trống! Kiểm tra thông tin và bấm Gửi yêu cầu đặt sân.'
+      );
+      if (S.promoCode && !S.applied) applyPromo(true);
+    } else {
+      S.error = '';
+      renderAll();
+      saveDraft();
+      toast(`Đã điền sẵn cấu hình từ đơn #${S.rebookSourceCode} — kiểm tra khung giờ rồi bấm Tiếp tục.`);
+    }
+  } else {
+    S.startSlot = '';
+    if (keepSlot) {
+      S.error = offsetDays > 0
+        ? `Khung giờ cũ ở ngày ${formatShortDate(S.date)} đã có người đặt. Mời bạn chọn khung giờ khác.`
+        : 'Khung giờ cũ đã có người đặt hoặc vừa trôi qua. Mời bạn chọn khung giờ khác bên dưới.';
+    }
+    renderAll();
+    saveDraft();
+  }
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
 
 const DRAFT_KEY = 'datsan_booking_draft';
 
@@ -661,6 +800,13 @@ function renderError() {
 }
 
 function renderNav() {
+  if (S.step === 3 && S.booking?.status === 'cancelled') {
+    $('#step-nav').innerHTML = `<div id="nav-error"></div><div class="mt-4 flex flex-col-reverse gap-2.5 border-t border-background-200 pt-5 sm:flex-row sm:items-center sm:justify-between">
+      <a href="${url('/tim-san')}" class="inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-md border border-background-300 px-4 py-2.5 text-sm font-semibold text-foreground-800 transition-colors hover:border-primary-400 hover:text-primary-700"><i class="ri-arrow-left-line" aria-hidden="true"></i>Xem danh sách sân</a>
+      <button type="button" data-rebook-now ${S.busy ? 'disabled' : ''} class="inline-flex cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-md bg-accent-500 px-5 py-3 text-sm font-bold text-background-950 transition-colors hover:bg-accent-600 disabled:cursor-not-allowed disabled:opacity-60">
+        ${S.busy ? '<i class="ri-loader-4-line animate-spin text-base" aria-hidden="true"></i>' : '<i class="ri-refresh-line" aria-hidden="true"></i>'}Đặt lại sân</button></div>`;
+    return renderError();
+  }
   if (S.step === 3) return ($('#step-nav').innerHTML = '');
   $('#step-nav').innerHTML = `<div id="nav-error"></div><div class="mt-4 flex flex-col-reverse gap-2.5 border-t border-background-200 pt-5 sm:flex-row sm:items-center sm:justify-between">
     ${S.step > 1
@@ -852,10 +998,19 @@ function renderSummary() {
 }
 
 // ======================= BƯỚC 1 =======================
+function rebookBannerHtml() {
+  if (!S.rebookSourceCode) return '';
+  return `<div class="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary-200 bg-primary-50/70 px-3.5 py-2.5 text-xs text-primary-900">
+    <span class="flex items-center gap-2"><i class="ri-refresh-line text-sm text-primary-600" aria-hidden="true"></i><span>Đang đặt lại từ đơn <b class="font-mono">#${esc(S.rebookSourceCode)}</b> — đã giữ lại sân, cấu hình &amp; dịch vụ trước đó.</span></span>
+    <button type="button" data-clear-rebook class="cursor-pointer font-semibold text-primary-700 underline hover:text-primary-900">Đặt mới hoàn toàn</button>
+  </div>`;
+}
+
 function renderStep1() {
   const f = S.filters;
   const selectCls = 'w-full cursor-pointer appearance-none rounded-md border border-background-300 bg-white py-2.5 pl-8 pr-7 text-sm text-foreground-800 focus:border-primary-400 focus:outline-none';
   $('#step-body').innerHTML = `
+    ${rebookBannerHtml()}
     <h2 class="font-heading text-lg font-bold text-foreground-950">Chọn sân và khung giờ</h2>
     <p class="mt-1 text-sm text-foreground-600">Chọn ngày, thời lượng rồi bấm vào ô giờ còn trống. Giá hiển thị ngay trên từng ô.</p>
     <div class="mt-4 rounded-lg border border-background-200 bg-background-50 p-3.5">
@@ -1614,6 +1769,7 @@ function renderStep2() {
   const f = S.form;
   const loggedIn = !!PAGE.contact;
   $('#step-body').innerHTML = `
+    ${rebookBannerHtml()}
     <h2 class="font-heading text-lg font-bold text-foreground-950">Thông tin người đặt</h2>
     <p class="mt-1 text-sm text-foreground-600">Chỉ cần họ tên và số điện thoại. Không cần tạo tài khoản vẫn đặt được sân.</p>
     ${!loggedIn ? `
@@ -2177,25 +2333,27 @@ async function revalidatePromo() {
 }
 
 // ======================= BƯỚC 3 =======================
-let waitingApprovalPoll = 0;
-
 function startWaitingApprovalPoll() {
   clearInterval(waitingApprovalPoll);
+  const pollBookingId = S.booking?.id;
+  const pollBookingCode = S.booking?.code;
+  if (!pollBookingId || !pollBookingCode) return;
   waitingApprovalPoll = setInterval(async () => {
-    if (S.step !== 3 || !S.booking) return clearInterval(waitingApprovalPoll);
+    if (S.step !== 3 || !S.booking || S.booking.id !== pollBookingId) return clearInterval(waitingApprovalPoll);
     try {
-      const latest = await api('booking', 'get', { code: S.booking.code }, 'GET');
+      const latest = await api('booking', 'get', { code: pollBookingCode }, 'GET');
+      if (S.step !== 3 || !S.booking || S.booking.id !== pollBookingId) return clearInterval(waitingApprovalPoll);
       if (latest && (latest.approvedAt || latest.status !== 'pending')) {
         clearInterval(waitingApprovalPoll);
         S.booking = latest;
         saveDraft();
         if (latest.status === 'cancelled') {
           toast('Đơn đặt sân đã bị hủy: ' + (latest.rejectReason || latest.cancelReason || 'Chủ sân đã từ chối yêu cầu.'), 'error');
-          renderStep3();
+          renderAll();
         } else if (latest.paymentStatus === 'unpaid') {
-          // Chủ sân đã duyệt, mở cổng nhận cọc và đếm ngược 5 phút
+          // Chủ sân đã duyệt, mở cổng nhận cọc và đếm ngược 15 phút
           toast('🎉 Chủ sân đã duyệt đơn đặt sân! Mời bạn chuyển cọc giữ chỗ.', 'success');
-          renderStep3();
+          renderAll();
           startHoldTimer();
         } else {
           showTicket(latest);
@@ -2214,11 +2372,12 @@ function renderStep3() {
     return showTicket(b);
   }
 
-  // Đơn bị hủy (quá 15 phút chưa cọc hoặc chủ sân từ chối)
+  // Đơn bị hủy (quá 15 phút chưa cọc, khách tự hủy hoặc chủ sân từ chối)
   if (b.status === 'cancelled') {
-    clearInterval(holdTimer);
-    clearInterval(waitingApprovalPoll);
+    stopBookingTimers();
     clearDraft();
+    const slotText = formatTimeRange(b.startSlot || S.startSlot, b.durationMinutes || S.duration);
+    const dateText = formatLongDate(b.date || S.date);
     $('#step-body').innerHTML = `
       <div class="rounded-lg border border-accent-200 bg-white p-6 text-center">
         <div class="mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-accent-100 text-accent-700">
@@ -2228,12 +2387,24 @@ function renderStep3() {
         <p class="mt-2 max-w-md mx-auto text-sm leading-relaxed text-foreground-600">
           ${esc(b.cancelReason || b.rejectReason || 'Đã hết thời gian 15 phút chuyển cọc hoặc chủ sân đã từ chối yêu cầu.')}
         </p>
+        <div class="mt-4 mx-auto max-w-md rounded-lg border border-background-200 bg-background-50 px-4 py-3 text-left text-xs space-y-1.5">
+          <div class="flex items-center justify-between gap-2"><span class="text-foreground-500">Mã đơn cũ</span><span class="font-mono font-bold text-foreground-800">${esc(b.code)}</span></div>
+          <div class="flex items-center justify-between gap-2"><span class="text-foreground-500">Sân</span><span class="font-semibold text-foreground-900 text-right">${esc(c?.name || b.courtName || '')}</span></div>
+          <div class="flex items-center justify-between gap-2"><span class="text-foreground-500">Khung giờ cũ</span><span class="font-semibold text-foreground-900 text-right">${esc(slotText)} · ${esc(dateText)}</span></div>
+        </div>
         <div class="mt-6 flex flex-col gap-2.5 sm:flex-row sm:justify-center">
-          <button type="button" data-rebook class="inline-flex cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-md bg-primary-500 px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-primary-600"><i class="ri-refresh-line" aria-hidden="true"></i>Chọn khung giờ khác</button>
-          <a href="${url('/tim-san')}" class="inline-flex cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-md border border-background-300 px-4 py-2.5 text-sm font-semibold text-foreground-800 transition-colors hover:border-primary-400 hover:text-primary-700">Xem danh sách sân</a>
+          <button type="button" data-rebook-now class="inline-flex cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-md bg-primary-500 px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-primary-600"><i class="ri-refresh-line" aria-hidden="true"></i>Đặt lại đúng khung giờ này</button>
+          <button type="button" data-rebook class="inline-flex cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-md border border-primary-300 bg-primary-50 px-4 py-2.5 text-sm font-semibold text-primary-800 transition-colors hover:bg-primary-100"><i class="ri-calendar-event-line" aria-hidden="true"></i>Chọn khung giờ khác</button>
+        </div>
+        <div class="mt-3 flex flex-wrap items-center justify-center gap-2">
+          <button type="button" data-rebook-offset="1" class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-background-300 bg-white px-3 py-2 text-xs font-semibold text-foreground-700 transition-colors hover:border-primary-400 hover:text-primary-700"><i class="ri-sun-line" aria-hidden="true"></i>Đặt giờ này ngày mai</button>
+          <button type="button" data-rebook-offset="7" class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-background-300 bg-white px-3 py-2 text-xs font-semibold text-foreground-700 transition-colors hover:border-primary-400 hover:text-primary-700"><i class="ri-calendar-check-line" aria-hidden="true"></i>Đặt giờ này tuần sau</button>
+          <a href="${url('/tim-san')}" class="inline-flex items-center gap-1.5 rounded-md border border-background-300 bg-white px-3 py-2 text-xs font-semibold text-foreground-700 transition-colors hover:border-primary-400 hover:text-primary-700"><i class="ri-search-line" aria-hidden="true"></i>Đổi sân khác</a>
         </div>
       </div>
     `;
+    renderNav();
+    renderSummary();
     return;
   }
 
@@ -2415,7 +2586,6 @@ function renderStep3() {
   startSepayRealtimeCheck(b.id);
 }
 
-let sepayPollingInterval = null;
 function startSepayRealtimeCheck(bookingId) {
   if (sepayPollingInterval) clearInterval(sepayPollingInterval);
   sepayPollingInterval = setInterval(async () => {
@@ -2430,13 +2600,17 @@ function startSepayRealtimeCheck(bookingId) {
     }
     try {
       const res = await api('booking', 'check_sepay', { id: bookingId });
+      if (S.step !== 3 || !S.booking || S.booking.id !== bookingId) {
+        clearInterval(sepayPollingInterval);
+        return;
+      }
       if (res && res.cancelled) {
         clearInterval(sepayPollingInterval);
         clearInterval(holdTimer);
         S.booking = res.booking;
         saveDraft();
         toast('Đơn đặt sân đã bị hủy: ' + (res.booking.rejectReason || res.booking.cancelReason || 'Vui lòng kiểm tra lại.'), 'error');
-        renderStep3();
+        renderAll();
         return;
       }
       if (res && res.confirmed) {
@@ -2706,11 +2880,14 @@ function showTicket(b) {
         </div>
       ` : ''}
 
-      <div class="mt-5 rounded-xl border border-dashed border-primary-300 bg-primary-50/40 p-5 dark:border-primary-800 dark:bg-primary-950/30">
+      <div class="mt-5 rounded-xl border border-dashed border-primary-300 bg-primary-50/60 p-5">
         <div class="flex flex-col items-center gap-4 sm:flex-row sm:items-start">
           ${confirmed
-      ? `<div class="h-[180px] w-[180px] shrink-0 overflow-hidden rounded-md border border-background-200 bg-white p-2"><img src="${ticketQrUrl(b)}" alt="Mã QR vé đặt sân ${esc(b.code)}" class="h-full w-full object-contain"></div>`
-      : `<div class="flex h-[180px] w-[180px] shrink-0 flex-col items-center justify-center gap-2 rounded-md border border-dashed border-accent-300 bg-white p-4 text-center dark:bg-background-100">
+      ? `<div class="flex shrink-0 flex-col items-center gap-2">
+                <div class="h-[180px] w-[180px] overflow-hidden rounded-md border border-background-200 bg-white p-2"><img src="${ticketQrUrl(b)}" alt="Mã QR vé đặt sân ${esc(b.code)}" class="h-full w-full object-contain"></div>
+                <button type="button" data-download-qr class="inline-flex w-[180px] cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-primary-300 bg-white px-3 py-2 text-xs font-semibold text-primary-800 shadow-sm transition-colors hover:bg-primary-50 disabled:opacity-70"><i class="ri-download-2-line text-sm" aria-hidden="true"></i><span>Tải ảnh mã QR</span></button>
+              </div>`
+      : `<div class="flex h-[180px] w-[180px] shrink-0 flex-col items-center justify-center gap-2 rounded-md border border-dashed border-accent-300 bg-white p-4 text-center">
                 <i class="ri-time-line text-3xl text-accent-600 animate-pulse" aria-hidden="true"></i>
                 <p class="text-xs font-bold text-accent-900">Chờ chủ sân duyệt</p>
                 <p class="text-[10px] leading-relaxed text-foreground-500">Mã QR check-in mở ngay khi chủ sân duyệt đơn</p>
@@ -2718,7 +2895,10 @@ function showTicket(b) {
     }
           <div class="min-w-0 flex-1">
             <p class="text-xs font-medium text-foreground-500">Mã vé điện tử</p>
-            <p class="mt-1 font-heading text-xl font-extrabold tracking-wide text-primary-900 dark:text-primary-300">${esc(b.code)}</p>
+            <div class="mt-1 flex flex-wrap items-center gap-2">
+              <p class="font-mono text-xl font-extrabold tracking-wide text-primary-900 select-all">${esc(b.code)}</p>
+              <button type="button" data-copy-code class="inline-flex cursor-pointer items-center gap-1 rounded-md border border-primary-300 bg-white px-2.5 py-1 text-xs font-semibold text-primary-800 shadow-sm transition-colors hover:bg-primary-50"><i class="ri-file-copy-line text-sm" aria-hidden="true"></i><span>Sao chép mã</span></button>
+            </div>
             <span class="mt-2 inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold ${confirmed ? 'bg-primary-100 text-primary-800' : 'bg-accent-100 text-accent-900 border border-accent-300'}">
               <i class="${confirmed ? 'ri-checkbox-circle-fill' : 'ri-time-fill'}" aria-hidden="true"></i>
               ${confirmed ? 'Chủ sân đã duyệt – Sân đã giữ' : 'Chờ chủ sân duyệt đơn'}
@@ -2767,7 +2947,10 @@ function showTicket(b) {
         <p data-save-note class="mt-3 hidden"></p>`
       : ''
     }
-      <a href="${url('/dat-san')}" class="mt-2.5 block w-full cursor-pointer whitespace-nowrap rounded-md border border-background-300 px-4 py-3 text-center text-sm font-semibold text-foreground-800 transition-colors hover:border-primary-400 hover:text-primary-700">Đặt sân mới</a>
+      <div class="mt-2.5 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+        <button type="button" data-rebook-ticket-nextweek class="inline-flex w-full cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-md border border-primary-300 bg-primary-50 px-4 py-3 text-sm font-semibold text-primary-800 transition-colors hover:bg-primary-100"><i class="ri-refresh-line" aria-hidden="true"></i>Đặt lại sân này tuần sau</button>
+        <a href="${url('/dat-san')}" class="block w-full cursor-pointer whitespace-nowrap rounded-md border border-background-300 px-4 py-3 text-center text-sm font-semibold text-foreground-800 transition-colors hover:border-primary-400 hover:text-primary-700">Đặt sân mới</a>
+      </div>
       <a href="${url(`/don-dat-san/${encodeURIComponent(b.code)}`)}" class="mt-3 flex items-center justify-between gap-2 rounded-md bg-primary-500 px-4 py-3 text-sm font-semibold text-white transition-colors hover:bg-primary-600"><span class="flex items-center gap-2"><i class="ri-qr-code-line" aria-hidden="true"></i>Mở trang đơn: vé QR, chia sẻ link, nhắc lịch</span><i class="ri-arrow-right-line" aria-hidden="true"></i></a>
       <a href="${url('/tai-khoan?tab=upcoming')}" class="mt-2.5 flex items-center justify-between gap-2 rounded-md bg-primary-50 px-4 py-3 text-sm font-semibold text-primary-800 transition-colors hover:bg-primary-100"><span class="flex items-center gap-2"><i class="ri-calendar-event-line" aria-hidden="true"></i>Theo dõi đơn trong tài khoản của tôi</span><i class="ri-arrow-right-line" aria-hidden="true"></i></a>
     </div>
@@ -2786,6 +2969,12 @@ function showTicket(b) {
     }, 4000);
   }
   const data = ticketData(b);
+  view.querySelector('[data-copy-code]')?.addEventListener('click', (event) => {
+    copyTicketCode(b.code, event.currentTarget);
+  });
+  view.querySelector('[data-download-qr]')?.addEventListener('click', (event) => {
+    downloadQrImage(data.qrUrl, b.code, event.currentTarget);
+  });
   view.querySelector('[data-download]')?.addEventListener('click', async (event) => {
     const btn = event.currentTarget;
     btn.disabled = true;
@@ -2801,6 +2990,10 @@ function showTicket(b) {
     btn.disabled = false;
   });
   view.querySelector('[data-share]')?.addEventListener('click', () => openShareSheet(data));
+  view.querySelector('[data-rebook-ticket-nextweek]')?.addEventListener('click', () => {
+    clearInterval(ticketPollInterval);
+    startRebook(b, { offsetDays: 7, keepSlot: true, preferStep2: true });
+  });
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
@@ -2881,6 +3074,7 @@ async function goNext() {
       depositMode: S.depositMode,
     });
     rememberBookingCode(S.booking.code);
+    S.rebookSourceCode = '';
     S.step = 3;
     S.busy = false;
     renderAll();
@@ -2901,9 +3095,11 @@ async function goNext() {
 function goBack() {
   S.error = '';
   if (S.step === 3 && S.booking) {
-    api('booking', 'cancel_hold', { id: S.booking.id }).catch(() => { });
+    stopBookingTimers();
+    if (S.booking.status !== 'cancelled') {
+      api('booking', 'cancel_hold', { id: S.booking.id }).catch(() => { });
+    }
     S.booking = null;
-    clearInterval(holdTimer);
   }
   S.step = Math.max(1, S.step - 1);
   renderAll();
@@ -3155,27 +3351,50 @@ app.addEventListener('click', async (event) => {
     return;
   }
   if (el('[data-confirm]')) return confirmDeposit();
-  if (el('[data-rebook]')) {
-    S.booking = null;
+  if (el('[data-clear-rebook]')) {
+    S.rebookSourceCode = '';
+    S.startSlot = '';
+    S.extras = [];
     S.error = '';
     S.step = 1;
     clearDraft();
-    clearInterval(holdTimer);
-    clearInterval(waitingApprovalPoll);
     renderAll();
     loadAvailability();
-    window.scrollTo({ top: 0, behavior: 'smooth' });
     return;
   }
+  if (el('[data-rebook-now]')) {
+    return startRebook(S.booking, { offsetDays: 0, keepSlot: true, preferStep2: true });
+  }
+  const offsetBtn = el('[data-rebook-offset]');
+  if (offsetBtn) {
+    const offsetDays = Number(offsetBtn.dataset.rebookOffset) || 1;
+    return startRebook(S.booking, { offsetDays, keepSlot: true, preferStep2: true });
+  }
+  if (el('[data-rebook]')) {
+    return startRebook(S.booking, { offsetDays: 0, keepSlot: false, preferStep2: false });
+  }
   if (el('[data-cancel-hold]')) {
-    if (S.booking) await api('booking', 'cancel_hold', { id: S.booking.id }).catch(() => { });
-    S.booking = null;
+    stopBookingTimers();
+    const cancelBtn = el('[data-cancel-hold]');
+    cancelBtn.disabled = true;
+    const prevBooking = S.booking;
+    if (prevBooking) await api('booking', 'cancel_hold', { id: prevBooking.id }).catch(() => { });
     S.error = '';
-    S.step = 2;
-    clearInterval(holdTimer);
-    clearInterval(waitingApprovalPoll);
-    renderAll();
-    saveDraft();
+    clearDraft();
+    if (prevBooking) {
+      S.booking = {
+        ...prevBooking,
+        status: 'cancelled',
+        cancelReason: 'Khách hàng tự hủy giữ sân',
+      };
+      S.step = 3;
+      renderAll();
+      toast('Đã hủy yêu cầu giữ sân. Bạn có thể bấm Đặt lại sân bất kỳ lúc nào.', 'info');
+    } else {
+      S.booking = null;
+      S.step = 2;
+      renderAll();
+    }
     window.scrollTo({ top: 0, behavior: 'smooth' });
     return;
   }
@@ -3437,14 +3656,22 @@ const handleBeforeUnload = (event) => {
 window.addEventListener('beforeunload', handleBeforeUnload);
 window.onbeforeunload = handleBeforeUnload;
 
-const restored = restoreDraft();
-renderAll();
-if (S.step === 1) {
-  loadAvailability();
-} else if (S.step === 3 && S.booking) {
-  if (S.booking.approvedAt && S.booking.paymentStatus === 'unpaid') {
-    startHoldTimer();
-  } else if (!S.booking.approvedAt) {
-    startWaitingApprovalPoll();
+if (PAGE.rebookBooking) {
+  startRebook(PAGE.rebookBooking, {
+    offsetDays: Number(PAGE.rebookBooking.offsetDays) || 0,
+    keepSlot: true,
+    preferStep2: true,
+  });
+} else {
+  restoreDraft();
+  renderAll();
+  if (S.step === 1) {
+    loadAvailability();
+  } else if (S.step === 3 && S.booking) {
+    if (S.booking.approvedAt && S.booking.paymentStatus === 'unpaid') {
+      startHoldTimer();
+    } else if (!S.booking.approvedAt) {
+      startWaitingApprovalPoll();
+    }
   }
 }

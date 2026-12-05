@@ -269,12 +269,16 @@ function render_site_header(bool $tr): void
     $sport = $_GET['sport'] ?? '';
     $q = $_GET['q'] ?? '';
     $imp = impersonating_admin();
-    $isOwner = $u && ($u['role'] === 'owner' || !empty($imp));
+    $staff = $u ? current_staff() : null;
+    $isStaff = (bool) $staff;
+    $isOwner = $u && (($u['role'] === 'owner' && !$isStaff) || !empty($imp));
     $isAdmin = ($u && $u['role'] === 'admin') || !empty($imp);
-    $favCount = $u ? count(jd($u['favorites'])) : 0;
+    $displayName = $staff ? $staff['name'] : ($u ? $u['full_name'] : '');
+    $displayEmail = $staff ? $staff['email'] : ($u ? $u['email'] : '');
+    $favCount = $u && !$isStaff ? count(jd($u['favorites'])) : 0;
     $unreadNotif = $u ? (int) q_val('SELECT COUNT(*) FROM notifications WHERE user_id = ? AND is_read = 0', [$u['id']]) : 0;
-    $initials = $u ? initials_of($u['full_name'], $u['email']) : '';
-    $short = $u ? short_name_of($u['full_name'], $u['email']) : '';
+    $initials = $u ? initials_of($displayName, $displayEmail) : '';
+    $short = $u ? short_name_of($displayName, $displayEmail) : '';
 
     // Cấu trúc điều hướng bám sát Sitemap Client
     $navMain = [
@@ -370,7 +374,12 @@ function render_site_header(bool $tr): void
           <span><?= $imp ? 'Về Quản trị' : 'Quản trị' ?></span>
         </a>
       <?php endif; ?>
-      <?php if ($isOwner): ?>
+      <?php if ($isStaff): ?>
+        <a href="<?= url('/chu-san') ?>" title="Kênh nhân viên" <?= tcls($tr, 'border-white/40 text-white hover:border-white hover:bg-white/15', 'border-primary-300 bg-primary-50 text-primary-800 hover:border-primary-400 hover:bg-primary-100', $chip) ?>>
+          <i class="ri-user-star-line text-sm" aria-hidden="true"></i>
+          <span class="hdr-wide-only">Kênh nhân viên</span><span class="hdr-compact-only">Nhân viên</span>
+        </a>
+      <?php elseif ($isOwner): ?>
         <a href="<?= url('/chu-san') ?>" title="Kênh chủ sân" <?= tcls($tr, 'border-white/40 text-white hover:border-white hover:bg-white/15', 'border-primary-300 bg-primary-50 text-primary-800 hover:border-primary-400 hover:bg-primary-100', $chip) ?>>
           <i class="ri-store-2-line text-sm" aria-hidden="true"></i>
           <span class="hdr-wide-only">Kênh chủ sân</span><span class="hdr-compact-only">Chủ sân</span>
@@ -402,20 +411,21 @@ function render_site_header(bool $tr): void
       <?php render_theme_toggle($tr); ?>
       <?php if ($u): ?>
         <div class="relative" data-dropdown>
-          <a href="<?= url('/tai-khoan') ?>" data-dropdown-toggle aria-expanded="false" aria-haspopup="menu" title="<?= e($u['full_name'] ?: $short) ?>" <?= tcls($tr, 'text-white hover:bg-white/15', 'text-foreground-800 hover:bg-background-100', 'flex cursor-pointer items-center gap-1 rounded-md py-1 px-1.5 transition-colors') ?>>
+          <a href="<?= url($isStaff ? '/chu-san' : '/tai-khoan') ?>" data-dropdown-toggle aria-expanded="false" aria-haspopup="menu" title="<?= e($displayName ?: $short) ?>" <?= tcls($tr, 'text-white hover:bg-white/15', 'text-foreground-800 hover:bg-background-100', 'flex cursor-pointer items-center gap-1 rounded-md py-1 px-1.5 transition-colors') ?>>
             <span class="flex h-7 w-7 items-center justify-center rounded-full bg-primary-500 text-xs font-bold text-white"><?= e($initials) ?></span>
             <span class="hdr-wide-only max-w-[96px] truncate whitespace-nowrap text-sm font-semibold"><?= e($short) ?></span>
             <i class="ri-arrow-down-s-line text-base" aria-hidden="true"></i>
           </a>
           <div data-dropdown-menu role="menu" class="absolute right-0 top-[calc(100%+10px)] hidden w-[272px] overflow-hidden rounded-xl border border-background-200 bg-background-50 shadow-xl">
-            <a href="<?= url('/tai-khoan') ?>" role="menuitem" class="flex items-center gap-2.5 border-b border-background-200 bg-background-100 px-3.5 py-3.5 transition-colors hover:bg-background-200/70 group" title="Xem thông tin tài khoản">
+            <a href="<?= url($isStaff ? '/chu-san' : '/tai-khoan') ?>" role="menuitem" class="flex items-center gap-2.5 border-b border-background-200 bg-background-100 px-3.5 py-3.5 transition-colors hover:bg-background-200/70 group" title="Xem thông tin tài khoản">
               <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-primary-500 text-xs font-bold text-white transition-transform group-hover:scale-105"><?= e($initials) ?></span>
               <span class="min-w-0">
-                <span class="block truncate text-sm font-semibold text-foreground-950 transition-colors group-hover:text-primary-600"><?= e($u['full_name'] ?: $short) ?></span>
-                <span class="mt-0.5 block truncate text-xs text-foreground-500"><?= e($u['email']) ?></span>
+                <span class="block truncate text-sm font-semibold text-foreground-950 transition-colors group-hover:text-primary-600"><?= e($displayName ?: $short) ?></span>
+                <span class="mt-0.5 block truncate text-xs text-foreground-500"><?= e($displayEmail) ?></span>
               </span>
-              <span class="ml-auto shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-bold <?= $isAdmin ? 'bg-accent-100 text-accent-800' : ($isOwner ? 'bg-primary-100 text-primary-800' : 'bg-secondary-200 text-secondary-900') ?>"><?= $isAdmin ? 'Quản trị' : ($isOwner ? 'Chủ sân' : 'Khách hàng') ?></span>
+              <span class="ml-auto shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-bold <?= $isAdmin ? 'bg-accent-100 text-accent-800' : ($isStaff ? 'bg-secondary-200 text-secondary-900' : ($isOwner ? 'bg-primary-100 text-primary-800' : 'bg-secondary-200 text-secondary-900')) ?>"><?= $isAdmin ? 'Quản trị' : ($isStaff ? 'Nhân viên' : ($isOwner ? 'Chủ sân' : 'Khách hàng')) ?></span>
             </a>
+            <?php if (!$isStaff): ?>
             <div class="flex flex-col p-1.5">
               <p class="px-2.5 pb-1 pt-1 text-xs font-bold uppercase tracking-[0.14em] text-foreground-400">Tài khoản của tôi</p>
               <a href="<?= url('/tai-khoan?tab=profile') ?>" role="menuitem" class="flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-sm font-medium text-foreground-800 transition-colors hover:bg-background-100"><i class="ri-user-line text-base text-foreground-500" aria-hidden="true"></i>Hồ sơ cá nhân</a>
@@ -426,10 +436,16 @@ function render_site_header(bool $tr): void
               <a href="<?= url('/tai-khoan?tab=notifications') ?>" role="menuitem" class="flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-sm font-medium text-foreground-800 transition-colors hover:bg-background-100"><i class="ri-notification-3-line text-base text-foreground-500" aria-hidden="true"></i>Thông báo<?php if ($unreadNotif): ?><span data-notif-count data-notif-scope="all" class="notif-badge-red ml-auto inline-flex items-center justify-center rounded-full bg-red-500 px-1.5 py-0.5 text-xs font-bold text-white"><?= $unreadNotif ?></span><?php else: ?><span data-notif-count data-notif-scope="all" class="notif-badge-red ml-auto hidden items-center justify-center rounded-full bg-red-500 px-1.5 py-0.5 text-xs font-bold text-white">0</span><?php endif; ?></a>
               <a href="<?= url('/tai-khoan?tab=password') ?>" role="menuitem" class="flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-sm font-medium text-foreground-800 transition-colors hover:bg-background-100"><i class="ri-lock-password-line text-base text-foreground-500" aria-hidden="true"></i>Đổi mật khẩu</a>
             </div>
-            <?php if ($isOwner || $isAdmin): ?>
+            <?php endif; ?>
+            <?php if ($isStaff || $isOwner || $isAdmin): ?>
               <div class="flex flex-col gap-1 border-t border-background-200 p-1.5">
                 <p class="px-2.5 pb-0.5 pt-1 text-xs font-bold uppercase tracking-[0.14em] text-foreground-400">Kênh quản lý</p>
-                <?php if ($isOwner): ?>
+                <?php if ($isStaff): ?>
+                  <a href="<?= url('/chu-san') ?>" role="menuitem" class="flex cursor-pointer items-start gap-2.5 rounded-md border border-primary-200 bg-primary-50 px-2.5 py-2 transition-colors hover:bg-primary-100">
+                    <span class="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-primary-500 text-white"><i class="ri-user-star-line text-sm" aria-hidden="true"></i></span>
+                    <span class="min-w-0"><span class="block whitespace-nowrap text-sm font-semibold text-primary-800">Kênh nhân viên</span><span class="mt-0.5 block text-xs leading-snug text-primary-700/80"><?= e($staff['roleName']) ?> · <?= e($u['business_name'] ?: $u['full_name']) ?></span></span>
+                  </a>
+                <?php elseif ($isOwner): ?>
                   <a href="<?= url('/chu-san') ?>" role="menuitem" class="flex cursor-pointer items-start gap-2.5 rounded-md border border-primary-200 bg-primary-50 px-2.5 py-2 transition-colors hover:bg-primary-100">
                     <span class="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-primary-500 text-white"><i class="ri-store-2-line text-sm" aria-hidden="true"></i></span>
                     <span class="min-w-0"><span class="block whitespace-nowrap text-sm font-semibold text-primary-800">Kênh chủ sân</span><span class="mt-0.5 block text-xs leading-snug text-primary-700/80">Quản lý sân, lịch đặt và doanh thu</span></span>
@@ -524,16 +540,18 @@ function render_site_header(bool $tr): void
           <span class="flex min-w-0 items-center gap-2 truncate text-sm font-medium text-foreground-800"><i class="ri-contrast-2-line text-base text-primary-600" aria-hidden="true"></i>Giao diện sáng / tối</span>
           <div class="flex shrink-0 items-center"><?php render_theme_toggle(false); ?></div>
         </div>
-        <?php if ($isOwner): ?>
+        <?php if ($isStaff): ?>
+          <a href="<?= url('/chu-san') ?>" class="flex items-center gap-2.5 rounded-md px-3 py-2.5 text-sm font-semibold text-foreground-800 hover:bg-background-100"><i class="ri-user-star-line text-base text-primary-600" aria-hidden="true"></i>Kênh nhân viên<i class="ri-arrow-right-s-line ml-auto text-foreground-400" aria-hidden="true"></i></a>
+        <?php elseif ($isOwner): ?>
           <a href="<?= url('/chu-san') ?>" class="flex items-center gap-2.5 rounded-md px-3 py-2.5 text-sm font-semibold text-foreground-800 hover:bg-background-100"><i class="ri-store-2-line text-base text-primary-600" aria-hidden="true"></i>Kênh chủ sân<i class="ri-arrow-right-s-line ml-auto text-foreground-400" aria-hidden="true"></i></a>
         <?php endif; ?>
         <?php if ($isAdmin): ?>
           <a href="<?= url($imp ? '/thoat-gia-lap' : '/quan-tri') ?>" class="flex items-center gap-2.5 rounded-md border border-primary-300 bg-primary-50 px-3 py-2.5 text-sm font-semibold text-primary-700"><i class="ri-shield-user-line text-base" aria-hidden="true"></i><?= $imp ? 'Trở về Quản trị' : 'Quản trị hệ thống' ?><i class="ri-arrow-right-s-line ml-auto text-primary-400" aria-hidden="true"></i></a>
         <?php endif; ?>
         <?php if ($u): ?>
-          <a href="<?= url('/tai-khoan') ?>" class="flex items-center gap-2.5 rounded-md bg-background-100 px-3 py-2.5 transition-colors hover:bg-background-200" title="Xem thông tin tài khoản">
+          <a href="<?= url($isStaff ? '/chu-san' : '/tai-khoan') ?>" class="flex items-center gap-2.5 rounded-md bg-background-100 px-3 py-2.5 transition-colors hover:bg-background-200" title="Xem thông tin tài khoản">
             <span class="flex h-8 w-8 items-center justify-center rounded-full bg-primary-500 text-xs font-bold text-white"><?= e($initials) ?></span>
-            <span class="min-w-0"><span class="block truncate text-sm font-semibold text-foreground-900"><?= e($u['full_name'] ?: $short) ?></span><span class="block truncate text-xs text-foreground-500"><?= e($u['email']) ?></span></span>
+            <span class="min-w-0"><span class="block truncate text-sm font-semibold text-foreground-900"><?= e($displayName ?: $short) ?></span><span class="block truncate text-xs text-foreground-500"><?= e($displayEmail) ?></span></span>
             <i class="ri-arrow-right-s-line ml-auto text-foreground-400" aria-hidden="true"></i>
           </a>
           <button type="button" data-logout class="flex w-full cursor-pointer items-center justify-center gap-2 rounded-md border border-accent-300 bg-accent-50 px-3 py-2.5 text-sm font-semibold text-accent-700 transition-colors hover:bg-accent-100"><i class="ri-logout-box-r-line text-base" aria-hidden="true"></i>Đăng xuất</button>

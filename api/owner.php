@@ -101,7 +101,7 @@ function my_bookings(): array
     auto_complete_bookings();
     $ids = my_court_ids();
     if (!$ids) return [];
-    $rows = q_all(BOOKING_SELECT . ' WHERE b.court_id IN (' . in_list($ids) . ') ORDER BY b.booking_date DESC, b.created_at DESC', $ids);
+    $rows = q_all(BOOKING_SELECT . ' WHERE b.court_id IN (' . in_list($ids) . ') ORDER BY b.created_at DESC, b.booking_date DESC', $ids);
     // Lượt giữ sân quá hạn mà chưa báo cọc thì không đưa vào danh sách cho đỡ rối
     return array_values(array_filter(array_map('map_booking', $rows), fn($b) => !$b['expiredHold']));
 }
@@ -1068,6 +1068,7 @@ run_api([
                 ['bookingId' => $b['id'], 'bookingCode' => $b['code'], 'amount' => $amount]
             );
         }
+        @send_booking_refund_email($b, $amount, $methodLabel, $note);
 
         return map_booking(q_one(BOOKING_SELECT . ' WHERE b.id = ?', [$b['id']]));
     },
