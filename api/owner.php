@@ -204,6 +204,9 @@ run_api([
         $now = date('Y-m-d H:i:s');
         $actorName = owner_actor_label();
         if ($status === 'confirmed') {
+            if ((int) date('H') >= 23) {
+                fail('Đã quá 23:00 — hết giờ làm việc duyệt đơn trong ngày. Vui lòng xử lý vào ngày mai.');
+            }
             $slots = jd($b['slots']);
             $bAttrs = extract_booking_attributes($b['court_name'] ?? '', $b['note'] ?? '');
             $startSlot = (string) ($b['start_slot'] ?: ($slots[0] ?? '00:00'));
@@ -404,7 +407,8 @@ run_api([
 
         $date = in_str('date') ?: $b['booking_date'];
         if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) fail('Ngày chơi không hợp lệ.');
-        $court = map_court(my_court($b['court_id']));
+        $reqCourtId = in_str('courtId') ?: $b['court_id'];
+        $court = map_court(my_court($reqCourtId));
         $slots = clean_list(input()['slots'] ?? jd($b['slots']));
         sort($slots);
         $duration = in_int('durationMinutes') ?: (int) $b['duration_minutes'];
@@ -412,9 +416,64 @@ run_api([
 
         $bAttrs = extract_booking_attributes($b['court_name'] ?? '', $b['note'] ?? '');
         $fieldType = in_str('fieldType') ?: $bAttrs['fieldType'];
-        $spaceType = in_str('spaceType') ?: ($bAttrs['spaceType'] ?: 'outdoor');
+        $spaceType = in_str('spaceType') ?: ($bAttrs['spaceType'] ?: ($court['sport'] === 'badminton' ? 'indoor' : 'outdoor'));
 
-        $scheduleChanged = ($date !== $b['booking_date'] || $startSlot !== $b['start_slot'] || $duration !== (int) $b['duration_minutes'] || $fieldType !== $bAttrs['fieldType'] || $spaceType !== $bAttrs['spaceType']);
+        $rawInput = input();
+        $hasExtrasInput = array_key_exists('extras', $rawInput) && is_array($rawInput['extras']);
+        $hasDiscountInput = array_key_exists('discount', $rawInput);
+        $hasDepositInput = array_key_exists('depositAmount', $rawInput);
+
+        $courtChanged = ($court['id'] !== $b['court_id']);
+        $scheduleChanged = ($courtChanged || $date !== $b['booking_date'] || $startSlot !== $b['start_slot'] || $duration !== (int) $b['duration_minutes'] || $fieldType !== $bAttrs['fieldType'] || $spaceType !== $bAttrs['spaceType']);
+
+        $extrasItems = jd($b['extras']) ?: [];
+        if ($hasExtrasInput) {
+            if (!in_array($b['status'], ['cancelled'], true)) {
+                restore_booking_extras_stock($b['id']);
+            }
+            $catalogRaw = [];
+            $customItems = [];
+            foreach ($rawInput['extras'] as $ex) {
+                if (!is_array($ex)) continue;
+                $exId = trim((string) ($ex['id'] ?? ''));
+                $isCustom = !empty($ex['isCustom']) || $exId === '' || str_starts_with($exId, 'custom-');
+                if ($isCustom) {
+                    $cName = mb_substr(trim((string) ($ex['label'] ?? $ex['name'] ?? '')), 0, 120);
+                    if ($cName === '') continue;
+                    $cPrice = max(0, (int) ($ex['price'] ?? 0));
+                    $cQty = max(1, (int) ($ex['quantity'] ?? 1));
+                    $customItems[] = [
+                        'id' => $exId !== '' ? $exId : ('custom-' . substr(md5($cName . $cPrice), 0, 8)),
+                        'variantId' => '',
+                        'label' => $cName,
+                        'variantName' => mb_substr(trim((string) ($ex['variantName'] ?? '')), 0, 80),
+                        'price' => $cPrice,
+                        'quantity' => $cQty,
+                        'total' => $cPrice * $cQty,
+                        'isCustom' => true,
+                    ];
+                } else {
+                    $catalogRaw[] = $ex;
+                }
+            }
+            $resolvedCatalog = $catalogRaw ? resolve_booking_extras($catalogRaw, null) : ['items' => [], 'total' => 0];
+            $extrasItems = array_merge($resolvedCatalog['items'], $customItems);
+            if (!in_array($b['status'], ['cancelled'], true)) {
+                foreach ($resolvedCatalog['items'] as $it) {
+                    $qty = (int) ($it['quantity'] ?? 1);
+                    if (!empty($it['variantId'])) {
+                        q('UPDATE service_variants SET stock = GREATEST(0, stock - ?) WHERE id = ?', [$qty, $it['variantId']]);
+                        q('UPDATE owner_services SET stock = GREATEST(0, stock - ?) WHERE id = ?', [$qty, $it['id']]);
+                    } elseif (!empty($it['id'])) {
+                        q('UPDATE owner_services SET stock = GREATEST(0, stock - ?) WHERE id = ?', [$qty, $it['id']]);
+                    }
+                }
+            }
+        }
+        $extrasSum = array_sum(array_map(fn($x) => (int) ($x['total'] ?? ((int) ($x['price'] ?? 0) * max(1, (int) ($x['quantity'] ?? 1)))), $extrasItems));
+        $discountAmount = $hasDiscountInput ? max(0, in_int('discount')) : (int) $b['discount_amount'];
+        $depositAmount = $hasDepositInput ? max(0, in_int('depositAmount')) : (int) $b['deposit_amount'];
+
         $totalPrice = (int) $b['total_price'];
         $baseTotal = (int) $b['base_total'];
 
@@ -426,11 +485,15 @@ run_api([
             for ($m = $sm; $m < $sm + $duration; $m += 60) {
                 $slots[] = sprintf('%02d:%02d', intdiv($m, 60) % 24, $m % 60);
             }
-            $extrasItems = jd($b['extras']) ?: [];
-            $extrasSum = array_sum(array_map(fn($x) => (int) ($x['total'] ?? $x['price'] ?? 0), $extrasItems));
             $courtFee = court_price_calc($court, $startSlot, $duration, $fieldType, $spaceType);
             $baseTotal = $courtFee + $extrasSum;
-            $totalPrice = max(0, $baseTotal - (int) $b['discount_amount']);
+            $totalPrice = max(0, $baseTotal - $discountAmount);
+        } elseif ($hasExtrasInput || $hasDiscountInput) {
+            $oldExtras = jd($b['extras']) ?: [];
+            $oldExtrasSum = array_sum(array_map(fn($x) => (int) ($x['total'] ?? ((int) ($x['price'] ?? 0) * max(1, (int) ($x['quantity'] ?? 1)))), $oldExtras));
+            $courtFeeOnly = max(0, (int) $b['base_total'] - $oldExtrasSum);
+            $baseTotal = $courtFeeOnly + $extrasSum;
+            $totalPrice = max(0, $baseTotal - $discountAmount);
         }
 
         $paymentStatus = $b['payment_status'];
@@ -449,15 +512,17 @@ run_api([
         $courtNameUpdated = $fieldType ? "{$court['name']} ({$fieldType} - {$spaceLabel})" : $court['name'];
 
         $changes = [];
+        if ($courtChanged) $changes[] = "Sân: {$court['name']}";
         if ($name !== $b['customer_name']) $changes[] = "Tên: {$b['customer_name']} → {$name}";
         if ($phone !== $b['customer_phone']) $changes[] = "SĐT: {$phone}";
         if ($email !== (string) $b['customer_email']) $changes[] = "Email: {$email}";
         if ($scheduleChanged) $changes[] = "Lịch: {$date} {$startSlot} ({$duration}p)";
+        if ($hasExtrasInput) $changes[] = 'Cập nhật dịch vụ/đồ uống (' . count($extrasItems) . ' món)';
         if ($paymentStatus !== $b['payment_status']) $changes[] = "TT: {$paymentStatus}";
         $newLog = append_booking_log($b['action_log'] ?? '[]', $actorName, 'Cập nhật đơn', implode(' · ', $changes) ?: 'Cập nhật ghi chú/thông tin');
 
-        q('UPDATE bookings SET court_name = ?, customer_name = ?, customer_phone = ?, customer_email = ?, booking_date = ?, start_slot = ?, duration_minutes = ?, slots = ?, base_total = ?, total_price = ?, payment_status = ?, payment_label = ?, note = ?, action_log = ? WHERE id = ?',
-            [$courtNameUpdated, $name, $phone, $email ?: null, $date, $startSlot, $duration, j($slots), $baseTotal, $totalPrice, $paymentStatus, $paymentLabel, $note ?: null, $newLog, $b['id']]);
+        q('UPDATE bookings SET court_id = ?, court_name = ?, sport = ?, area = ?, customer_name = ?, customer_phone = ?, customer_email = ?, booking_date = ?, start_slot = ?, duration_minutes = ?, slots = ?, extras = ?, discount_amount = ?, deposit_amount = ?, base_total = ?, total_price = ?, payment_status = ?, payment_label = ?, note = ?, action_log = ? WHERE id = ?',
+            [$court['id'], $courtNameUpdated, $court['sport'], $court['area'], $name, $phone, $email ?: null, $date, $startSlot, $duration, j($slots), j($extrasItems), $discountAmount, $depositAmount, $baseTotal, $totalPrice, $paymentStatus, $paymentLabel, $note ?: null, $newLog, $b['id']]);
 
         if ($scheduleChanged) {
             $custUid = resolve_booking_customer_id($b);

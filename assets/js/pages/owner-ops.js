@@ -79,6 +79,10 @@ let isApproving = false;
 
 export async function approveBooking(b) {
   if (!b || isApproving) return;
+  if (new Date().getHours() >= 23) {
+    toast('Đã quá 23:00 — hết giờ làm việc duyệt đơn trong ngày. Vui lòng xử lý vào ngày mai.', 'error');
+    return;
+  }
   const conflict = detectBookingConflicts(b, S.bookings, S.blocked);
   if (conflict.hasConflict) {
     const lines = conflict.overlaps.map((o) => `<br>• <b>${esc(o.booking.code)}</b> – ${esc(o.booking.customerName)} (${o.slots.join(', ')}) · ${o.booking.status === 'pending' ? 'chờ duyệt' : 'đã xác nhận'}`).join('');
@@ -719,15 +723,36 @@ export function openBookingDetail(b) {
   });
 }
 
-export function openEditBookingModal(b) {
-  const court = courtById(b.courtId);
-  const canEditSchedule = ['pending', 'confirmed'].includes(b.status) && Boolean(court);
+export async function openEditBookingModal(b) {
+  if (!Array.isArray(S.services)) {
+    try { S.services = await api('owner', 'services'); } catch { S.services = []; }
+  }
+  const initCourt = courtById(b.courtId) || (S.courts || [])[0] || null;
+  const canEditSchedule = ['pending', 'confirmed'].includes(b.status) && Boolean(initCourt);
   const parsed = parseBookingAttributes(b.courtName, b.note);
-  const types = court?.fieldTypes?.length ? court.fieldTypes : (b.sport === 'football' ? ['Sân 5 người', 'Sân 7 người'] : ['Sân tiêu chuẩn', 'Sân VIP']);
+  const initTypes = initCourt?.fieldTypes?.length ? initCourt.fieldTypes : (b.sport === 'football' ? ['Sân 5 người', 'Sân 7 người'] : ['Sân tiêu chuẩn', 'Sân VIP']);
   const curDur = [60, 90, 120].includes(Number(b.durationMinutes)) ? Number(b.durationMinutes) : 60;
   const curStart = b.startSlot || (b.slots && b.slots[0]) || '18:00';
-  const curField = parsed.fieldType || types[0];
+  const curField = parsed.fieldType || initTypes[0];
   const curSpace = parsed.spaceType || (b.sport === 'badminton' ? 'indoor' : 'outdoor');
+
+  const initExtras = Array.isArray(b.extras) ? b.extras.map((x) => {
+    const qty = Math.max(1, Number(x.quantity) || 1);
+    const price = Number(x.price) || (Number(x.total) ? Math.round(Number(x.total) / qty) : 0);
+    return {
+      id: String(x.id || ''),
+      variantId: String(x.variantId || ''),
+      label: String(x.label || x.name || 'Dịch vụ'),
+      variantName: String(x.variantName || ''),
+      price,
+      quantity: qty,
+      isCustom: Boolean(x.isCustom || !x.id || String(x.id).startsWith('custom-')),
+    };
+  }) : [];
+  const oldExtrasSum = initExtras.reduce((acc, x) => acc + x.price * x.quantity, 0);
+  const fixedCourtFee = Math.max(0, (Number(b.baseTotal) || Number(b.totalPrice) || 0) - oldExtrasSum);
+
+  const availServices = (S.services || []).filter((s) => s.active !== false);
 
   const m = modal(
     `Sửa đơn ${esc(b.code)}`,
@@ -745,7 +770,10 @@ export function openEditBookingModal(b) {
         </select>
       </div>
       ${canEditSchedule ? `
-        <div><label class="${LABEL}">Ngày chơi</label><input type="date" name="date" min="${TODAY}" value="${esc(b.date)}" class="${INPUT}"></div>
+        <div class="sm:col-span-2"><label class="${LABEL}">Sân đặt</label>
+          <select name="courtId" class="${INPUT}">${(S.courts || []).map((c) => `<option value="${esc(c.id)}" ${c.id === initCourt.id ? 'selected' : ''}>${esc(c.name)} (${esc(c.sportLabel)})</option>`).join('')}</select>
+        </div>
+        <div><label class="${LABEL}">Ngày chơi</label><input type="date" name="date" value="${esc(b.date)}" class="${INPUT}"></div>
         <div><label class="${LABEL}">Thời lượng</label>
           <select name="durationMinutes" class="${INPUT}">
             <option value="60" ${curDur === 60 ? 'selected' : ''}>60 phút (1 giờ)</option>
@@ -754,18 +782,49 @@ export function openEditBookingModal(b) {
           </select>
         </div>
         <div><label class="${LABEL}">Hạng sân / Kích thước</label>
-          <select name="fieldType" class="${INPUT}">${types.map((t) => `<option value="${esc(t)}" ${t === curField ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>
+          <select name="fieldType" class="${INPUT}">${initTypes.map((t) => `<option value="${esc(t)}" ${t === curField ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>
         </div>
         <div><label class="${LABEL}">Không gian sân</label>
           <select name="spaceType" class="${INPUT}">
-            ${court.sport === 'badminton'
+            ${initCourt.sport === 'badminton'
               ? `<option value="indoor" selected>Trong nhà</option>`
               : `<option value="outdoor" ${curSpace === 'outdoor' ? 'selected' : ''}>Ngoài trời</option><option value="indoor" ${curSpace === 'indoor' ? 'selected' : ''}>Có mái che (+30k/h)</option>`}
           </select>
         </div>
         <div class="sm:col-span-2"><label class="${LABEL}">Giờ bắt đầu</label><select name="startSlot" class="${INPUT}"></select></div>
       ` : ''}
-      <div class="sm:col-span-2"><label class="${LABEL}">Ghi chú đơn</label><textarea name="note" rows="3" class="${INPUT}" placeholder="Ghi chú nội bộ hoặc yêu cầu của khách...">${esc(b.note || '')}</textarea></div>
+
+      <div><label class="${LABEL}">Giảm giá (đ)</label><input type="number" name="discount" min="0" step="1000" value="${Number(b.discount || 0)}" class="${INPUT}"></div>
+      <div><label class="${LABEL}">Tiền cọc (đ)</label><input type="number" name="depositAmount" min="0" step="1000" value="${Number(b.depositAmount || 0)}" class="${INPUT}"></div>
+
+      <div class="sm:col-span-2 rounded-lg border border-background-200 bg-background-50 p-3 space-y-2.5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <p class="text-xs font-bold uppercase tracking-wide text-foreground-700"><i class="ri-cup-line text-primary-600 mr-1"></i>Dịch vụ &amp; Đồ uống kèm theo</p>
+          <span id="ed-extras-sum" class="text-xs font-bold text-primary-700"></span>
+        </div>
+
+        <div id="ed-extras-list" class="space-y-1.5"></div>
+
+        ${availServices.length ? `
+          <div class="grid grid-cols-1 gap-2 border-t border-background-200 pt-2.5 sm:grid-cols-[1.4fr_1fr_70px_auto]">
+            <select id="ed-svc-pick" class="${INPUT} py-1.5 text-xs">
+              <option value="">-- Chọn đồ uống / dịch vụ có sẵn --</option>
+              ${availServices.map((s) => `<option value="${esc(s.id)}">${esc(s.name)} (${money(s.price)})</option>`).join('')}
+            </select>
+            <select id="ed-var-pick" class="${INPUT} hidden py-1.5 text-xs"></select>
+            <input type="number" id="ed-svc-qty" min="1" value="1" class="${INPUT} py-1.5 text-center text-xs" title="Số lượng">
+            <button type="button" id="ed-btn-add-svc" class="${BTN_SM_PRI} py-1.5"><i class="ri-add-line"></i>Thêm</button>
+          </div>` : ''}
+
+        <div class="grid grid-cols-1 gap-2 border-t border-dashed border-background-300 pt-2.5 sm:grid-cols-[1.5fr_110px_70px_auto]">
+          <input type="text" id="ed-cust-name" class="${INPUT} py-1.5 text-xs" placeholder="Thêm đồ uống / sản phẩm khác (VD: Bò húc, Trà đá...)">
+          <input type="number" id="ed-cust-price" min="0" step="1000" class="${INPUT} py-1.5 text-xs" placeholder="Đơn giá (đ)">
+          <input type="number" id="ed-cust-qty" min="1" value="1" class="${INPUT} py-1.5 text-center text-xs" title="Số lượng">
+          <button type="button" id="ed-btn-add-custom" class="${BTN_SM} border-primary-300 bg-white text-primary-700 hover:bg-primary-50 py-1.5"><i class="ri-add-circle-line"></i>Thêm món khác</button>
+        </div>
+      </div>
+
+      <div class="sm:col-span-2"><label class="${LABEL}">Ghi chú đơn</label><textarea name="note" rows="2" class="${INPUT}" placeholder="Ghi chú nội bộ hoặc yêu cầu của khách...">${esc(b.note || '')}</textarea></div>
       <div data-edit-preview class="sm:col-span-2 rounded-md border border-primary-200 bg-primary-50 px-3 py-2 text-xs text-primary-800"></div>
     </form>`,
     `<button type="button" data-close class="${BTN_OUT}">Hủy</button><button type="button" data-ok class="${BTN}"><i class="ri-save-line"></i>Lưu thay đổi</button>`,
@@ -773,18 +832,157 @@ export function openEditBookingModal(b) {
   );
 
   const form = m.el.querySelector('#edit-booking-form');
+  const courtSel = form.querySelector('select[name="courtId"]');
+  const fieldSel = form.querySelector('select[name="fieldType"]');
+  const spaceSel = form.querySelector('select[name="spaceType"]');
   const slotSel = form.querySelector('select[name="startSlot"]');
   const preview = m.el.querySelector('[data-edit-preview]');
+  const extrasListEl = m.el.querySelector('#ed-extras-list');
+  const extrasSumEl = m.el.querySelector('#ed-extras-sum');
+  const svcPick = m.el.querySelector('#ed-svc-pick');
+  const varPick = m.el.querySelector('#ed-var-pick');
+  const svcQtyEl = m.el.querySelector('#ed-svc-qty');
+  const editExtras = [...initExtras];
+  let prevCourtId = initCourt ? initCourt.id : '';
+
+  const renderExtrasList = () => {
+    const sum = editExtras.reduce((acc, x) => acc + x.price * x.quantity, 0);
+    if (extrasSumEl) extrasSumEl.textContent = sum > 0 ? `Tổng dịch vụ: ${money(sum)}` : 'Chưa chọn dịch vụ';
+    if (!editExtras.length) {
+      extrasListEl.innerHTML = '<p class="text-[11px] text-foreground-500">Chưa có đồ uống hay dịch vụ kèm theo. Chọn ở danh mục bên dưới hoặc nhập món khác.</p>';
+      return;
+    }
+    extrasListEl.innerHTML = editExtras.map((x, idx) => `
+      <div class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-background-200 bg-white px-2.5 py-1.5 text-xs">
+        <div class="min-w-0 flex-1">
+          <span class="font-semibold text-foreground-900">${esc(x.label)}</span>
+          ${x.variantName ? `<span class="ml-1 rounded bg-primary-50 px-1.5 py-0.5 text-[10px] font-medium text-primary-700">${esc(x.variantName)}</span>` : ''}
+          ${x.isCustom ? '<span class="ml-1 rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-800">Ngoài menu</span>' : ''}
+          <span class="ml-1 text-foreground-500">(${money(x.price)})</span>
+        </div>
+        <div class="flex items-center gap-1.5">
+          <button type="button" data-ed-step="-1" data-idx="${idx}" class="flex h-6 w-6 cursor-pointer items-center justify-center rounded border border-background-300 bg-background-50 hover:bg-background-100">−</button>
+          <span class="w-6 text-center font-bold">${x.quantity}</span>
+          <button type="button" data-ed-step="1" data-idx="${idx}" class="flex h-6 w-6 cursor-pointer items-center justify-center rounded border border-background-300 bg-background-50 hover:bg-background-100">+</button>
+          <span class="w-20 text-right font-bold text-primary-700">${money(x.price * x.quantity)}</span>
+          <button type="button" data-ed-del="${idx}" class="ml-1 flex h-6 w-6 cursor-pointer items-center justify-center rounded border border-accent-200 bg-accent-50 text-accent-700 hover:bg-accent-100" title="Xóa món"><i class="ri-close-line"></i></button>
+        </div>
+      </div>`).join('');
+  };
+
+  const syncServiceVariants = () => {
+    if (!svcPick || !varPick) return;
+    const svc = availServices.find((s) => s.id === svcPick.value);
+    const vars = svc && svc.hasVariants && Array.isArray(svc.variants) ? svc.variants.filter((v) => v.active !== false) : [];
+    if (vars.length) {
+      varPick.classList.remove('hidden');
+      varPick.innerHTML = vars.map((v) => `<option value="${esc(v.id)}">${esc(v.name)} (${money(v.price)})</option>`).join('');
+    } else {
+      varPick.classList.add('hidden');
+      varPick.innerHTML = '';
+    }
+  };
+  svcPick?.addEventListener('change', syncServiceVariants);
+
+  m.el.querySelector('#ed-btn-add-svc')?.addEventListener('click', () => {
+    const svc = availServices.find((s) => s.id === svcPick?.value);
+    if (!svc) return toast('Vui lòng chọn một dịch vụ/đồ uống trong danh sách.', 'warning');
+    const qty = Math.max(1, Number(svcQtyEl?.value || 1));
+    const vid = varPick && !varPick.classList.contains('hidden') ? varPick.value : '';
+    const vObj = vid ? (svc.variants || []).find((v) => v.id === vid) : null;
+    const existing = editExtras.find((x) => !x.isCustom && x.id === svc.id && x.variantId === (vObj?.id || ''));
+    if (existing) {
+      existing.quantity += qty;
+    } else {
+      editExtras.push({
+        id: svc.id,
+        variantId: vObj ? vObj.id : '',
+        label: svc.name,
+        variantName: vObj ? vObj.name : '',
+        price: vObj ? Number(vObj.price) : Number(svc.price),
+        quantity: qty,
+        isCustom: false,
+      });
+    }
+    if (svcQtyEl) svcQtyEl.value = '1';
+    renderExtrasList();
+    refreshEditPreview();
+  });
+
+  m.el.querySelector('#ed-btn-add-custom')?.addEventListener('click', () => {
+    const nameEl = m.el.querySelector('#ed-cust-name');
+    const priceEl = m.el.querySelector('#ed-cust-price');
+    const qtyEl = m.el.querySelector('#ed-cust-qty');
+    const cName = (nameEl?.value || '').trim();
+    const cPrice = Math.max(0, Number(priceEl?.value || 0));
+    const cQty = Math.max(1, Number(qtyEl?.value || 1));
+    if (cName.length < 2) return toast('Nhập tên sản phẩm / đồ uống khác (ít nhất 2 ký tự).', 'warning');
+    editExtras.push({
+      id: `custom-${Date.now().toString(36)}`,
+      variantId: '',
+      label: cName,
+      variantName: '',
+      price: cPrice,
+      quantity: cQty,
+      isCustom: true,
+    });
+    if (nameEl) nameEl.value = '';
+    if (priceEl) priceEl.value = '';
+    if (qtyEl) qtyEl.value = '1';
+    renderExtrasList();
+    refreshEditPreview();
+  });
+
+  extrasListEl.addEventListener('click', (ev) => {
+    const stepBtn = ev.target.closest('[data-ed-step]');
+    if (stepBtn) {
+      const idx = Number(stepBtn.dataset.idx);
+      const d = Number(stepBtn.dataset.edStep);
+      if (editExtras[idx]) {
+        editExtras[idx].quantity = Math.max(1, editExtras[idx].quantity + d);
+        renderExtrasList();
+        refreshEditPreview();
+      }
+      return;
+    }
+    const delBtn = ev.target.closest('[data-ed-del]');
+    if (delBtn) {
+      const idx = Number(delBtn.dataset.edDel);
+      editExtras.splice(idx, 1);
+      renderExtrasList();
+      refreshEditPreview();
+    }
+  });
+
+  const syncCourtSelects = (pickedCourt) => {
+    if (!pickedCourt || !fieldSel || !spaceSel) return;
+    const types = pickedCourt.fieldTypes?.length ? pickedCourt.fieldTypes : (pickedCourt.sport === 'football' ? ['Sân 5 người', 'Sân 7 người'] : ['Sân tiêu chuẩn', 'Sân VIP']);
+    fieldSel.innerHTML = types.map((t) => `<option value="${esc(t)}">${esc(t)}</option>`).join('');
+    spaceSel.innerHTML = pickedCourt.sport === 'badminton'
+      ? '<option value="indoor">Trong nhà</option>'
+      : '<option value="outdoor">Ngoài trời</option><option value="indoor">Có mái che (+30k/h)</option>';
+  };
 
   const refreshEditPreview = () => {
     const f = formData(form);
+    const extrasSum = editExtras.reduce((acc, x) => acc + x.price * x.quantity, 0);
+    const disc = Math.max(0, Number(f.discount || 0));
+
     if (!canEditSchedule || !slotSel) {
-      preview.innerHTML = `Mã đơn <b>${esc(b.code)}</b> · Tổng tiền hiện tại: <b>${money(b.totalPrice)}</b>`;
+      const newTotal = Math.max(0, fixedCourtFee + extrasSum - disc);
+      preview.innerHTML = `Tiền sân <b>${money(fixedCourtFee)}</b>${extrasSum ? ` + Dịch vụ/Đồ uống <b>${money(extrasSum)}</b>` : ''}${disc ? ` − Giảm giá <b>${money(disc)}</b>` : ''} → Tổng mới: <b class="text-primary-700">${money(newTotal)}</b>`;
       return;
     }
-    const dur = Number(f.durationMinutes || 60);
+
+    const pickedCourt = courtById(courtSel?.value || initCourt.id) || initCourt;
+    if (pickedCourt.id !== prevCourtId) {
+      prevCourtId = pickedCourt.id;
+      syncCourtSelects(pickedCourt);
+    }
+    const fNow = formData(form);
+    const dur = Number(fNow.durationMinutes || 60);
     const prevChoice = slotSel.value || curStart;
-    const { slots, unavailableMap } = computeStartSlotIssues(court, f.date, dur, f.fieldType, f.spaceType, b.id);
+    const { slots, unavailableMap } = computeStartSlotIssues(pickedCourt, fNow.date, dur, fNow.fieldType, fNow.spaceType, b.id);
     const availableSlots = slots.filter((s) => !unavailableMap[s]);
     slotSel.innerHTML = slots.map((s) => {
       const reason = unavailableMap[s];
@@ -792,13 +990,16 @@ export function openEditBookingModal(b) {
     }).join('');
     if (!availableSlots.includes(slotSel.value) && availableSlots.length) slotSel.value = availableSlots[0];
     const pickedStart = slotSel.value || prevChoice;
-    const extrasSum = (b.extras || []).reduce((acc, x) => acc + Number(x.total || x.price || 0), 0);
-    const courtFee = calcOwnerCourtPrice(court, pickedStart, dur, f.fieldType, f.spaceType, 'single');
-    const newTotal = Math.max(0, courtFee + extrasSum - Number(b.discount || 0));
-    preview.innerHTML = `Khung mới: <b>${formatRangeTime(pickedStart, dur)}</b> (${longDate(f.date)}) · Tiền sân <b>${money(courtFee)}</b>${extrasSum ? ` + Dịch vụ <b>${money(extrasSum)}</b>` : ''} → Tổng mới: <b class="text-primary-700">${money(newTotal)}</b>`;
+    const courtFee = calcOwnerCourtPrice(pickedCourt, pickedStart, dur, fNow.fieldType, fNow.spaceType, 'single');
+    const newTotal = Math.max(0, courtFee + extrasSum - disc);
+    preview.innerHTML = `${esc(pickedCourt.name)} · <b>${formatRangeTime(pickedStart, dur)}</b> (${longDate(fNow.date)}) · Tiền sân <b>${money(courtFee)}</b>${extrasSum ? ` + Dịch vụ <b>${money(extrasSum)}</b>` : ''}${disc ? ` − Giảm <b>${money(disc)}</b>` : ''} → Tổng mới: <b class="text-primary-700">${money(newTotal)}</b>`;
   };
 
+  renderExtrasList();
   form.addEventListener('change', refreshEditPreview);
+  form.addEventListener('input', (ev) => {
+    if (['discount', 'depositAmount'].includes(ev.target.name)) refreshEditPreview();
+  });
   refreshEditPreview();
 
   m.el.querySelector('[data-ok]').addEventListener('click', async (e) => {
@@ -806,12 +1007,27 @@ export function openEditBookingModal(b) {
     if ((f.customerName || '').trim().length < 2) return toast('Tên khách hàng cần ít nhất 2 ký tự.', 'error');
     setBusy(e.currentTarget, true, 'Đang lưu...');
     try {
-      const updated = await api('owner', 'booking_edit', { id: b.id, ...f });
+      const updated = await api('owner', 'booking_edit', {
+        id: b.id,
+        ...f,
+        discount: Number(f.discount || 0),
+        depositAmount: Number(f.depositAmount || 0),
+        extras: editExtras.map((x) => ({
+          id: x.id,
+          variantId: x.variantId,
+          label: x.label,
+          variantName: x.variantName,
+          price: x.price,
+          quantity: x.quantity,
+          total: x.price * x.quantity,
+          isCustom: x.isCustom,
+        })),
+      });
       const idx = S.bookings.findIndex((x) => x.id === b.id);
       if (idx >= 0 && updated) S.bookings[idx] = updated;
       refreshBadges();
       m.close();
-      toast(`Đã cập nhật thông tin đơn ${b.code}.`);
+      toast(`Đã cập nhật đầy đủ thông tin đơn ${b.code}.`);
       rerender();
     } catch (err) {
       setBusy(e.currentTarget, false);
@@ -891,27 +1107,49 @@ export function openRescheduleModal(b) {
 }
 
 export function openRefundModal(b) {
-  const rf = b.refundInfo || {};
+  let rf = b.refundInfo && typeof b.refundInfo === 'object' ? { ...b.refundInfo } : {};
+  // Tự tìm STK từ đơn trước của cùng SĐT khách nếu đơn hiện tại chưa có
+  if (!rf.bankAccount && b.customerPhone) {
+    const prev = (S.bookings || []).find((x) => x.id !== b.id && x.customerPhone === b.customerPhone && x.refundInfo?.bankAccount);
+    if (prev?.refundInfo) {
+      rf = { ...prev.refundInfo, note: rf.note || '' };
+    }
+  }
+  // Tự suy ra bankBin từ bankName nếu dữ liệu cũ chỉ lưu tên ngân hàng
+  if (!rf.bankBin && rf.bankName) {
+    const lower = rf.bankName.toLowerCase();
+    const foundBank = VIETQR_BANKS.find((bk) => bk.name.toLowerCase() === lower || bk.code.toLowerCase() === lower || lower.includes(bk.name.toLowerCase()));
+    if (foundBank) rf.bankBin = foundBank.bin;
+  }
+
   const dep = paidRefundBase(b);
   const bankSummary = (rf.bankAccount || rf.bankName)
     ? `${esc(rf.bankName || '—')} · STK <b>${esc(rf.bankAccount || '—')}</b>${rf.bankHolder ? ` (${esc(rf.bankHolder)})` : ''}`
     : '';
   const m = modal(
     `Hoàn cọc tay đơn ${esc(b.code)}`,
-    `<form id="refund-form" class="space-y-3">
-      <div class="rounded-md border border-amber-300 bg-amber-50 p-3 text-xs leading-relaxed text-amber-950">
-        <p class="font-bold">Khách hàng: ${esc(b.customerName)} (${esc(b.customerPhone || '—')})</p>
-        <p class="mt-0.5">Sân: ${esc(b.courtName)} · Ngày: ${longDate(b.date)}</p>
-        <p class="mt-0.5">Số tiền cần hoàn: <b class="text-amber-800">${money(dep)}</b></p>
-        ${bankSummary ? `<p class="mt-1.5 rounded border border-amber-200 bg-white px-2.5 py-1.5 text-emerald-900"><b><i class="ri-bank-card-line mr-1"></i>TK khách nhận hoàn:</b> ${bankSummary}</p>` : ''}
+    `<form id="refund-form" class="space-y-3.5">
+      <div class="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs leading-relaxed text-amber-950">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <p class="font-bold text-sm">Khách hàng: ${esc(b.customerName)} ${b.customerPhone ? `(${esc(b.customerPhone)})` : ''}</p>
+          <span class="rounded-full bg-amber-200/80 px-2.5 py-0.5 font-extrabold text-amber-950">Cần hoàn: ${money(dep)}</span>
+        </div>
+        <p class="mt-0.5 text-amber-900">Sân: ${esc(b.courtName)} · Ngày: ${longDate(b.date)} (${slotText(b)})</p>
+        ${bankSummary
+          ? `<div class="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-emerald-200 bg-white px-2.5 py-2 text-emerald-900">
+               <span><b><i class="ri-bank-card-line mr-1"></i>TK khách nhận hoàn:</b> ${bankSummary}</span>
+               ${rf.bankAccount ? `<button type="button" id="rf-copy-acc" class="cursor-pointer rounded border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-800 hover:bg-emerald-100"><i class="ri-file-copy-line"></i> Chép STK</button>` : ''}
+             </div>`
+          : `<p class="mt-2 rounded-md border border-amber-200 bg-white/80 px-2.5 py-1.5 text-[11px] text-amber-800"><i class="ri-information-line mr-1"></i>Khách chưa nhập STK lúc hủy đơn — vui lòng liên hệ khách lấy STK rồi điền bên dưới (hoặc chọn Tiền mặt).</p>`}
       </div>
+
       <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
         <div>
-          <label class="${LABEL}">Số tiền đã hoàn cho khách (đ)</label>
+          <label class="${LABEL}">Số tiền đã hoàn cho khách (đ) *</label>
           <input type="number" name="amount" data-rf-amount min="1000" step="5000" value="${dep}" class="${INPUT}">
         </div>
         <div>
-          <label class="${LABEL}">Hình thức hoàn tiền thủ công</label>
+          <label class="${LABEL}">Hình thức hoàn tiền *</label>
           <select name="method" data-rf-method class="${INPUT}">
             <option value="transfer">Chuyển khoản ngân hàng</option>
             <option value="vietqr">VietQR / Ví điện tử</option>
@@ -919,40 +1157,73 @@ export function openRefundModal(b) {
           </select>
         </div>
       </div>
-      <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-        <div>
-          <label class="${LABEL}">Ngân hàng nhận</label>
-          <select name="bankBin" data-rf-bank class="${INPUT}">${refundBankOptions(rf.bankBin || '', rf.bankName || '')}</select>
+
+      <div id="rf-bank-fields" class="space-y-2.5 rounded-lg border border-background-200 bg-background-50 p-3">
+        <p class="text-[11px] font-bold uppercase tracking-wide text-foreground-600"><i class="ri-bank-line mr-1 text-primary-600"></i>Thông tin tài khoản nhận tiền của khách</p>
+        <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+          <div>
+            <label class="${LABEL}">Ngân hàng nhận <span data-rf-req class="text-accent-600">*</span></label>
+            <select name="bankBin" data-rf-bank class="${INPUT}">${refundBankOptions(rf.bankBin || '', rf.bankName || '')}</select>
+          </div>
+          <div>
+            <label class="${LABEL}">Số tài khoản khách <span data-rf-req class="text-accent-600">*</span></label>
+            <input name="bankAccount" data-rf-acc value="${esc(rf.bankAccount || '')}" class="${INPUT} font-mono" placeholder="VD: 0388888888">
+          </div>
         </div>
         <div>
-          <label class="${LABEL}">Số tài khoản khách</label>
-          <input name="bankAccount" data-rf-acc value="${esc(rf.bankAccount || '')}" class="${INPUT}" placeholder="VD: 0388888888">
+          <label class="${LABEL}">Tên chủ tài khoản</label>
+          <input name="bankHolder" data-rf-holder value="${esc(rf.bankHolder || '')}" class="${INPUT} uppercase" placeholder="VD: NGUYEN VAN A">
         </div>
       </div>
+
       <div>
-        <label class="${LABEL}">Tên chủ tài khoản</label>
-        <input name="bankHolder" data-rf-holder value="${esc(rf.bankHolder || '')}" class="${INPUT}" placeholder="VD: NGUYEN VAN A">
+        <label class="${LABEL}">Ghi chú / Mã giao dịch chuyển khoản</label>
+        <input name="note" value="${esc(rf.note || '')}" class="${INPUT}" placeholder="VD: FT24339... hoặc đã hoàn tiền mặt tại quầy">
       </div>
-      <div>
-        <label class="${LABEL}">Ghi chú hoàn cọc</label>
-        <input name="note" value="${esc(rf.note || '')}" class="${INPUT}" placeholder="Mã tham chiếu chuyển khoản...">
-      </div>
-      <div data-qr-box class="hidden rounded-md border border-emerald-200 bg-emerald-50 p-3 text-center">
-        <p class="text-[11px] font-bold text-emerald-900">Quét mã VietQR để chuyển khoản hoàn cọc cho khách</p>
+
+      <div data-qr-box class="hidden rounded-lg border border-emerald-300 bg-emerald-50 p-3 text-center">
+        <p class="text-xs font-bold text-emerald-900"><i class="ri-qr-code-line mr-1"></i>Quét mã VietQR để chuyển khoản hoàn cọc cho khách</p>
         <img data-qr-img alt="VietQR hoàn tiền" class="mx-auto mt-2 h-44 w-44 rounded border border-background-200 bg-white object-contain p-1">
-        <p data-qr-meta class="mt-1.5 text-[11px] text-emerald-800"></p>
+        <p data-qr-meta class="mt-1.5 text-[11px] font-medium text-emerald-800"></p>
       </div>
     </form>`,
     `<button type="button" data-close class="${BTN_OUT}">Hủy</button><button type="button" data-ok class="${BTN} !bg-emerald-600 hover:!bg-emerald-700"><i class="ri-checkbox-circle-line"></i>Xác nhận đã hoàn cọc</button>`,
     'max-w-lg',
   );
   bindVietQrPreview(m.el, b.code, () => m.el.querySelector('[data-rf-amount]')?.value || dep);
+  m.el.querySelector('#rf-copy-acc')?.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(rf.bankAccount || '');
+      toast(`Đã chép STK ${rf.bankAccount}`);
+    } catch { toast('Không thể tự chép, vui lòng bôi đen để sao chép.'); }
+  });
+  const methodSel = m.el.querySelector('[data-rf-method]');
+  const bankBox = m.el.querySelector('#rf-bank-fields');
+  const syncMethodUi = () => {
+    const isCash = methodSel?.value === 'cash';
+    bankBox?.classList.toggle('opacity-60', isCash);
+    m.el.querySelectorAll('[data-rf-req]').forEach((el) => el.classList.toggle('hidden', isCash));
+  };
+  methodSel?.addEventListener('change', syncMethodUi);
+  syncMethodUi();
+
   m.el.querySelector('[data-ok]').addEventListener('click', async (e) => {
     const f = formData(m.el.querySelector('#refund-form'));
     const amount = Number(f.amount);
     if (!amount || amount <= 0) return toast('Số tiền hoàn phải lớn hơn 0.', 'error');
     const bankEl = m.el.querySelector('[data-rf-bank]');
     const bankName = bankEl?.selectedOptions?.[0]?.dataset?.name || '';
+    const bankAccount = (f.bankAccount || '').trim();
+    if (f.method !== 'cash') {
+      if (!f.bankBin) {
+        bankEl?.focus();
+        return toast('Vui lòng chọn ngân hàng nhận của khách (hoặc đổi sang Tiền mặt).', 'error');
+      }
+      if (!bankAccount) {
+        m.el.querySelector('[data-rf-acc]')?.focus();
+        return toast('Vui lòng nhập số tài khoản của khách để đối chiếu hoàn cọc.', 'error');
+      }
+    }
     setBusy(e.currentTarget, true, 'Đang lưu...');
     try {
       const updated = await api('owner', 'refund_add', {
@@ -961,8 +1232,8 @@ export function openRefundModal(b) {
         method: f.method,
         bankBin: f.bankBin || '',
         bankName,
-        bankAccount: f.bankAccount || '',
-        bankHolder: f.bankHolder || '',
+        bankAccount,
+        bankHolder: (f.bankHolder || '').trim(),
         note: f.note || '',
       });
       const idx = S.bookings.findIndex((x) => x.id === b.id);
