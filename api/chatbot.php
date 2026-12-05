@@ -198,7 +198,10 @@ run_api([
         $provider = !empty($raw['provider']) ? trim((string)$raw['provider']) : null;
         $apiKey = !empty($raw['api_key']) ? trim((string)$raw['api_key']) : null;
         $model = !empty($raw['model']) ? trim((string)$raw['model']) : null;
+        $baseUrl = array_key_exists('base_url', $raw)
+            ? trim((string)$raw['base_url'])
+            : (array_key_exists('ai_base_url', $raw) ? trim((string)$raw['ai_base_url']) : null);
 
-        return chatbot_test_connection($provider, $apiKey, $model);
+        return chatbot_test_connection($provider, $apiKey, $model, $baseUrl);
     },
 ]);

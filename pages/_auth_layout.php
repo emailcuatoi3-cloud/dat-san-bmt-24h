@@ -18,10 +18,10 @@ function auth_layout(string $title, string $subtitle, callable $children, string
         <img src="<?= site_logo() ?>" alt="Logo Đặt Sân BMT 24H" class="w-12 h-12 rounded-xl object-contain drop-shadow-md">
         <div class="flex flex-col justify-center leading-tight">
           <div class="flex items-center gap-1.5">
-            <span class="font-heading text-lg font-black tracking-tight text-white">ĐẶT SÂN BMT</span>
+            <span data-i18n-en="BMT BOOKING" class="font-heading text-lg font-black tracking-tight text-white">ĐẶT SÂN BMT</span>
             <span class="inline-flex items-center justify-center rounded-md bg-gradient-to-r from-primary-500 to-emerald-500 px-1.5 py-0.5 text-xs font-black tracking-wider text-white shadow-sm ring-1 ring-white/20">24H</span>
           </div>
-          <span class="mt-0.5 text-xs font-semibold text-primary-400 tracking-wider">ĐẶT SÂN THỂ THAO BUÔN MA THUỘT</span>
+          <span data-i18n-en="BUON MA THUOT SPORTS BOOKING" class="mt-0.5 text-xs font-semibold text-primary-400 tracking-wider">ĐẶT SÂN THỂ THAO BUÔN MA THUỘT</span>
         </div>
       </a>
       <div class="max-w-md">

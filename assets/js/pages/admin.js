@@ -1947,7 +1947,25 @@ async function renderSitemapReports() {
           const quickText = (cfg.ai_quick_replies_list || []).join('\n');
           const provider = cfg.chatbot_provider || cfg.ai_provider || 'gemini';
           const isKeyConfigured = Boolean(cfg.chatbot_key_configured || cfg.ai_key_configured);
-          const currentModel = cfg.chatbot_model || cfg.ai_model || (provider === 'openai' ? 'gpt-4o-mini' : 'gemini-1.5-flash');
+          const AI_PROVIDERS = {
+            gemini: {
+              label: 'Google Gemini',
+              defaultModel: 'gemini-flash-lite-latest',
+              suggestions: ['gemini-flash-lite-latest', 'gemini-flash-latest'],
+            },
+            openai: {
+              label: 'OpenAI (ChatGPT)',
+              defaultModel: 'gpt-4o-mini',
+              suggestions: ['gpt-4o-mini', 'gpt-4o'],
+            },
+            deepseek: {
+              label: 'DeepSeek AI',
+              defaultModel: 'deepseek-chat',
+              suggestions: ['deepseek-chat', 'deepseek-reasoner', 'deepseek-v4.1-flash-ev'],
+            },
+          };
+          const providerMeta = AI_PROVIDERS[provider] || AI_PROVIDERS.gemini;
+          const currentModel = cfg.chatbot_model || cfg.ai_model || providerMeta.defaultModel;
 
           main().innerHTML = `<div class="space-y-5">
             <div class="${CARD} p-5">
@@ -1965,7 +1983,7 @@ async function renderSitemapReports() {
                       </span>
                     </div>
                     <p class="text-xs text-foreground-600 mt-1">
-                      Nhà cung cấp: <b class="text-foreground-900">${provider === 'openai' ? 'OpenAI (ChatGPT)' : 'Google Gemini'}</b> &bull; Model: <code class="rounded bg-background-200 px-1.5 py-0.5 text-xs text-primary-800 font-mono">${esc(currentModel)}</code>
+                      Nhà cung cấp: <b class="text-foreground-900">${esc(providerMeta.label)}</b> &bull; Model: <code class="rounded bg-background-200 px-1.5 py-0.5 text-xs text-primary-800 font-mono">${esc(currentModel)}</code>
                     </p>
                   </div>
                 </div>
@@ -1991,16 +2009,24 @@ async function renderSitemapReports() {
                       <select name="ai_provider" class="${INPUT}">
                         <option value="gemini" ${provider === 'gemini' ? 'selected' : ''}>Google Gemini (Khuyên dùng)</option>
                         <option value="openai" ${provider === 'openai' ? 'selected' : ''}>OpenAI (ChatGPT)</option>
+                        <option value="deepseek" ${provider === 'deepseek' ? 'selected' : ''}>DeepSeek AI (deepseek-chat / deepseek-reasoner)</option>
                       </select>
                     </div>
                     <div>
                       <label class="${LABEL}">Tên Model (Tùy chọn)</label>
-                      <input name="ai_model" value="${esc(cfg.ai_model || '')}" placeholder="Mặc định: ${provider === 'openai' ? 'gpt-4o-mini' : 'gemini-1.5-flash'}" class="${INPUT}">
+                      <input name="ai_model" list="ai-model-suggestions" value="${esc(cfg.ai_model || '')}" placeholder="Mặc định: ${esc(providerMeta.defaultModel)}" class="${INPUT}">
+                      <datalist id="ai-model-suggestions">
+                        ${providerMeta.suggestions.map((m) => `<option value="${esc(m)}"></option>`).join('')}
+                      </datalist>
                     </div>
                   </div>
                   <div>
+                    <label class="${LABEL}">Base URL (Tùy chọn)</label>
+                    <input name="ai_base_url" value="${esc(cfg.ai_base_url || '')}" placeholder="VD: https://xai247.xyz/v1 (để trống dùng endpoint mặc định)" class="${INPUT}">
+                  </div>
+                  <div>
                     <label class="${LABEL}">API Key ${isKeyConfigured ? '<span class="text-emerald-700 font-normal">(Đã cấu hình trong hệ thống)</span>' : '<span class="text-amber-700 font-normal">(Chưa cấu hình — đang chạy Fallback)</span>'}</label>
-                    <input type="password" name="ai_api_key" placeholder="${isKeyConfigured ? '•••••••••••••••••••••••••••••••• (Nhập để thay đổi)' : 'Dán API Key (Google AI Studio hoặc OpenAI)...'}" class="${INPUT}">
+                    <input type="password" name="ai_api_key" placeholder="${isKeyConfigured ? '•••••••••••••••••••••••••••••••• (Nhập để thay đổi)' : 'Dán API Key (Google AI Studio, OpenAI hoặc DeepSeek)...'}" class="${INPUT}">
                       <p class="text-[11px] text-foreground-500 mt-1">Để trống nếu giữ nguyên khóa hiện tại. Hoặc cấu hình qua biến môi trường <code>CHATBOT_API_KEY</code> trong <code>.env</code>.</p>
                   </div>
                 </div>
@@ -2040,11 +2066,13 @@ async function renderSitemapReports() {
                 const form = main().querySelector('#ai-cfg-form');
                 const formProvider = form ? form.ai_provider.value : provider;
                 const formModel = form ? form.ai_model.value : '';
+                const formBaseUrl = form ? form.ai_base_url.value : '';
                 const formKey = form ? form.ai_api_key.value : '';
 
                 const res = await api('admin', 'ai_test', {
                   ai_provider: formProvider,
                   ai_model: formModel,
+                  ai_base_url: formBaseUrl,
                   ai_api_key: formKey,
                 });
 
@@ -2074,7 +2102,28 @@ async function renderSitemapReports() {
             };
   }
 
-  main().querySelector('#ai-cfg-form').onsubmit = async (e) => {
+  const aiForm = main().querySelector('#ai-cfg-form');
+  const providerSelect = aiForm ? aiForm.querySelector('select[name="ai_provider"]') : null;
+  const modelInput = aiForm ? aiForm.querySelector('input[name="ai_model"]') : null;
+  const modelDatalist = aiForm ? aiForm.querySelector('#ai-model-suggestions') : null;
+  if (providerSelect && modelInput) {
+    providerSelect.onchange = () => {
+      const nextMeta = AI_PROVIDERS[providerSelect.value] || AI_PROVIDERS.gemini;
+      modelInput.placeholder = `Mặc định: ${nextMeta.defaultModel}`;
+      if (modelDatalist) {
+        modelDatalist.innerHTML = nextMeta.suggestions.map((m) => `<option value="${esc(m)}"></option>`).join('');
+      }
+      const curVal = modelInput.value.trim();
+      const belongsToOtherProvider = Object.entries(AI_PROVIDERS).some(
+        ([key, meta]) => key !== providerSelect.value && (meta.defaultModel === curVal || meta.suggestions.includes(curVal) || curVal.startsWith(key === 'openai' ? 'gpt-' : `${key}-`))
+      );
+      if (!curVal || belongsToOtherProvider) {
+        modelInput.value = nextMeta.defaultModel;
+      }
+    };
+  }
+
+  aiForm.onsubmit = async (e) => {
             e.preventDefault();
           const f = e.target;
     const quick = f.ai_quick_replies.value.split('\n').map((s) => s.trim()).filter(Boolean);
@@ -2086,6 +2135,7 @@ async function renderSitemapReports() {
           ai_fallback_reply: f.ai_fallback_reply.value.trim(),
           ai_provider: f.ai_provider.value.trim(),
           ai_model: f.ai_model.value.trim(),
+          ai_base_url: f.ai_base_url.value.trim(),
     };
           if (f.ai_api_key && f.ai_api_key.value.trim()) {
             postData.ai_api_key = f.ai_api_key.value.trim();

@@ -42,11 +42,43 @@ function full_url(string $path = '/'): string
 }
 
 /** URL tài nguyên tĩnh kèm phiên bản để tránh cache cũ. */
+/**
+ * Mốc thời gian mới nhất của toàn bộ file .js trong assets/js.
+ * Một file JS import file JS khác (app.js -> i18n/domTranslator.js) thì trình duyệt
+ * chỉ tải lại khi ĐƯỜNG DẪN đổi. Nếu chỉ lấy mtime của riêng file được nhúng,
+ * sửa file con sẽ không làm đổi URL -> trình duyệt chạy mãi bản cũ.
+ * Lấy mốc mới nhất của cả thư mục nên sửa bất kỳ file JS nào cũng tự nạp lại hết.
+ */
+function assets_js_version(): int
+{
+    static $ver = null;
+    if ($ver !== null) return $ver;
+
+    $ver = 1;
+    $root = __DIR__ . '/../assets/js';
+    if (is_dir($root)) {
+        $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS));
+        foreach ($it as $f) {
+            if ($f->isFile() && strtolower($f->getExtension()) === 'js') {
+                $ver = max($ver, (int) $f->getMTime());
+            }
+        }
+    }
+    return $ver;
+}
+
 function asset(string $path): string
 {
-    $file = __DIR__ . '/../assets/' . ltrim($path, '/');
+    $clean = ltrim($path, '/');
+    $file = __DIR__ . '/../assets/' . $clean;
+
+    // File JS: dùng mốc chung của cả thư mục js để không kẹt cache ở file được import
+    if (str_ends_with(strtolower($clean), '.js')) {
+        return url('/assets/' . $clean) . '?v=' . assets_js_version();
+    }
+
     $ver = is_file($file) ? filemtime($file) : 1;
-    return url('/assets/' . ltrim($path, '/')) . '?v=' . $ver;
+    return url('/assets/' . $clean) . '?v=' . $ver;
 }
 
 /** Đường dẫn logo chính của website */

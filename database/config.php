@@ -54,6 +54,15 @@ define('FACEBOOK_GRAPH_VERSION', trim((string) (getenv('FACEBOOK_GRAPH_VERSION')
 define('CHATBOT_PROVIDER', strtolower(trim((string)(getenv('CHATBOT_PROVIDER') ?: 'gemini'))));
 define('CHATBOT_API_KEY', getenv('CHATBOT_API_KEY') ?: '');
 define('CHATBOT_MODEL', trim((string)(getenv('CHATBOT_MODEL') ?: 'gemini-flash-lite-latest')));
+define('CHATBOT_BASE_URL', trim((string)(getenv('CHATBOT_BASE_URL') ?: '')));
+
+// ---- Dịch tự động đa ngôn ngữ (Auto i18n) ----
+// Dùng chung khóa AI với chatbot (CHATBOT_API_KEY) nên không cần cấu hình thêm.
+define('I18N_AUTO_TRANSLATE', (getenv('I18N_AUTO_TRANSLATE') ?: '1') !== '0');
+define('I18N_AI_TRANSLATE', (getenv('I18N_AI_TRANSLATE') ?: '1') !== '0');
+define('I18N_AI_BATCH_SIZE', (int)(getenv('I18N_AI_BATCH_SIZE') ?: 40));
+define('I18N_AI_MAX_PER_MINUTE', (int)(getenv('I18N_AI_MAX_PER_MINUTE') ?: 300));
+define('I18N_MAX_TEXTS_PER_REQUEST', (int)(getenv('I18N_MAX_TEXTS_PER_REQUEST') ?: 120));
 
 // ---- Cổng Webhook thanh toán tự động (SePay / PayOS / Ngân hàng) ----
 define('WEBHOOK_PAYMENT_API_KEY', 'LANEZCK7GWTCZMDU1DJPMMB83LUVJLQLAUV2J9ARBYXM6C9VSPHYVKW5HKJXPIOH');
