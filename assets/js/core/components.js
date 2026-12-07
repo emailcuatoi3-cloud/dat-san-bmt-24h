@@ -13,13 +13,24 @@ export async function toggleFavoriteCourt(slug) {
   if (!APP.user) return { ok: false, reason: 'signed-out' };
   try {
     const data = await api('account', 'toggle_favorite', { slug });
-    favorites = data.favorites;
+    favorites = data.favorites || [];
+    if (APP.user) APP.user.favorites = favorites;
+    if (Array.isArray(data.favoriteCourts)) APP.favoriteCourts = data.favoriteCourts;
     window.dispatchEvent(new CustomEvent('bmt24h-favorites', { detail: favorites }));
     return { ok: true, added: data.added };
   } catch {
     return { ok: false, reason: 'error' };
   }
 }
+
+window.addEventListener('bmt24h-favorites', (event) => {
+  if (Array.isArray(event.detail)) {
+    favorites = event.detail;
+    document.querySelectorAll('[data-fav]').forEach((btn) => {
+      paintFavButton(btn, isFavorite(btn.dataset.fav));
+    });
+  }
+});
 
 /** Gắn xử lý nút tim cho mọi thẻ sân trong root (dùng 1 lần cho mỗi vùng chứa) */
 export function bindFavoriteButtons(root) {

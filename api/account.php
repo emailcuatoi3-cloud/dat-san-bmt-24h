@@ -161,6 +161,11 @@ run_api([
         return invoices_where("b.source = 'online' AND $where", $params);
     },
 
+    'favorites' => function () {
+        $u = api_require_login();
+        return favorite_courts_for(jd($u['favorites']));
+    },
+
     'toggle_favorite' => function () {
         $u = api_require_login();
         $slug = in_str('slug');
@@ -168,8 +173,9 @@ run_api([
         $fav = jd($u['favorites']);
         $added = !in_array($slug, $fav, true);
         $fav = $added ? array_merge($fav, [$slug]) : array_values(array_diff($fav, [$slug]));
-        q('UPDATE users SET favorites = ? WHERE id = ?', [j(array_values($fav)), $u['id']]);
-        return ['favorites' => array_values($fav), 'added' => $added];
+        $fav = array_values($fav);
+        q('UPDATE users SET favorites = ? WHERE id = ?', [j($fav), $u['id']]);
+        return ['favorites' => $fav, 'added' => $added, 'favoriteCourts' => favorite_courts_for($fav)];
     },
 
     'update_profile' => function () {

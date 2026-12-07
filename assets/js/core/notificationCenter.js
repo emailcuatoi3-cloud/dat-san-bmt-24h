@@ -616,7 +616,10 @@ export function mountSiteNotificationBell() {
 
   function setOpen(nextOpen, anchorEl = null) {
     ui.open = nextOpen;
-    if (nextOpen) document.getElementById('bmt-notif-flyout')?.remove();
+    if (nextOpen) {
+      document.getElementById('bmt-notif-flyout')?.remove();
+      window.dispatchEvent(new CustomEvent('bmt24h-close-header-popovers', { detail: { except: 'notif' } }));
+    }
     panel.classList.toggle('hidden', !nextOpen);
     toggles.forEach((b) => b.setAttribute('aria-expanded', nextOpen ? 'true' : 'false'));
     if (nextOpen) {
@@ -722,6 +725,12 @@ export function mountSiteNotificationBell() {
   window.addEventListener('resize', () => ui.open && positionPanel(null));
   window.addEventListener('bmt24h-notifications', () => {
     if (ui.open) renderPanel();
+  });
+  window.addEventListener('bmt24h-close-header-popovers', (e) => {
+    if (e.detail?.except !== 'notif' && ui.open) {
+      ui.pinned = false;
+      setOpen(false);
+    }
   });
 
   fetchNotifications({ scope: 'all', limit: 35, force: true, quiet: true });

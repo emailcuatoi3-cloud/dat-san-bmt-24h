@@ -60,6 +60,34 @@ function public_courts(): array
     return $cache;
 }
 
+/** Tóm tắt danh sách sân yêu thích theo mảng slug đã lưu của người dùng. */
+function favorite_courts_for(array $slugs): array
+{
+    if (!$slugs) return [];
+    $bySlug = [];
+    foreach (public_courts() as $c) {
+        $bySlug[$c['slug']] = $c;
+    }
+    $out = [];
+    foreach ($slugs as $slug) {
+        $c = $bySlug[(string) $slug] ?? null;
+        if (!$c) continue;
+        $out[] = [
+            'id' => $c['id'],
+            'slug' => $c['slug'],
+            'name' => $c['name'],
+            'sport' => $c['sport'],
+            'sportLabel' => $c['sportLabel'],
+            'area' => $c['area'],
+            'address' => $c['address'],
+            'pricePerHour' => $c['pricePerHour'],
+            'rating' => $c['rating'],
+            'image' => $c['image'],
+        ];
+    }
+    return $out;
+}
+
 function find_court(string $idOrSlug): ?array
 {
     $row = q_one('SELECT * FROM courts WHERE (id = ? OR slug = ?) AND deleted_at IS NULL', [$idOrSlug, $idOrSlug]);

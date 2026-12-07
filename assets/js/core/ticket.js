@@ -1,7 +1,7 @@
 /**
  * Vé điện tử: dữ liệu ảnh vé, tải ảnh vé, xem trước ảnh vé, hộp chia sẻ vé.
  */
-import { esc, openModal, toast } from './ui.js';
+import { esc, openModal, toast, url } from './ui.js';
 import { renderTicketImageBlob, saveTicketImage } from '../lib/ticketImage.js';
 import { SHARE_CHANNELS, buildTicketShareText, copyTicketText, shareTicketNative } from '../lib/ticketShare.js';
 import { buildTicketQrUrl, HOTLINE } from '../lib/payment.js';
@@ -41,23 +41,55 @@ export async function downloadTicket(data) {
   return 'Ảnh vé đã sẵn sàng. Trên điện thoại, nhấn giữ vào ảnh để lưu vào Thư viện ảnh.';
 }
 
+/** Tải blob ảnh QR từ URL; tự chuyển SVG (như VietQR) sang PNG nền trắng để lưu được trên mọi thiết bị */
+export async function fetchQrAsPngBlob(qrUrl) {
+  const res = await fetch(qrUrl, { mode: 'cors' });
+  if (!res.ok) throw new Error('Không tải được ảnh mã QR. Vui lòng thử lại.');
+  const blob = await res.blob();
+  if (!blob.type.includes('svg')) return blob;
+
+  const svgUrl = URL.createObjectURL(blob);
+  try {
+    const img = await new Promise((resolve, reject) => {
+      const image = new Image();
+      image.crossOrigin = 'anonymous';
+      image.onload = () => resolve(image);
+      image.onerror = () => reject(new Error('Không chuyển được ảnh VietQR sang PNG.'));
+      image.src = svgUrl;
+    });
+    const ratio = img.naturalWidth > 0 && img.naturalHeight > 0 ? img.naturalHeight / img.naturalWidth : 1.15;
+    const width = Math.max(820, img.naturalWidth * 2 || 820);
+    const height = Math.round(width * ratio);
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, width, height);
+    ctx.drawImage(img, 0, 0, width, height);
+    const pngBlob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+    return pngBlob || blob;
+  } finally {
+    URL.revokeObjectURL(svgUrl);
+  }
+}
+
 /** Tải nhanh ảnh mã QR PNG trực tiếp về máy */
-export async function downloadQrImage(qrUrl, code, btn = null) {
+export async function downloadQrImage(qrUrl, code, btn = null, filePrefix = 'ma-qr') {
   if (btn) btn.disabled = true;
   try {
-    const res = await fetch(qrUrl, { mode: 'cors' });
-    if (!res.ok) throw new Error('Không tải được ảnh mã QR. Vui lòng thử lại.');
-    const blob = await res.blob();
+    const blob = await fetchQrAsPngBlob(qrUrl);
+    const ext = blob.type.includes('svg') ? 'svg' : 'png';
     const objectUrl = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = objectUrl;
-    link.download = `ma-qr-${code}.png`;
+    link.download = `${filePrefix}-${code}.${ext}`;
     link.rel = 'noopener';
     document.body.appendChild(link);
     link.click();
     link.remove();
     window.setTimeout(() => URL.revokeObjectURL(objectUrl), 6000);
-    toast('Đã tải ảnh mã QR về máy.');
+    toast(filePrefix === 'vietqr' ? 'Đã tải ảnh mã VietQR về máy.' : 'Đã tải ảnh mã QR về máy.');
     return true;
   } catch (error) {
     toast(error.message || 'Chưa tải được ảnh mã QR.', 'error');
@@ -65,6 +97,131 @@ export async function downloadQrImage(qrUrl, code, btn = null) {
   } finally {
     if (btn) btn.disabled = false;
   }
+}
+
+/** Mở hộp phóng to xem và tải mã QR / VietQR */
+export function openQrZoomModal(qrUrl, title = 'Mã QR', subtitle = '', code = 'qr', filePrefix = 'ma-qr') {
+  openModal({
+    size: 'max-w-xl',
+    html: `<div class="p-5 text-center">
+      <div class="flex items-start justify-between gap-3 text-left">
+        <div class="min-w-0">
+          <p class="font-heading text-base font-extrabold text-foreground-950">${esc(title)}</p>
+          ${subtitle ? `<p class="mt-0.5 text-xs text-foreground-600">${esc(subtitle)}</p>` : ''}
+        </div>
+        <button type="button" data-close aria-label="Đóng" class="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-foreground-500 transition-colors hover:bg-background-100 hover:text-foreground-900"><i class="ri-close-line text-lg" aria-hidden="true"></i></button>
+      </div>
+      <div class="mx-auto mt-4 flex max-w-[440px] items-center justify-center overflow-hidden rounded-xl border border-background-200 bg-white p-2">
+        <img src="${esc(qrUrl)}" alt="${esc(title)}" class="h-auto w-full object-contain">
+      </div>
+      <div class="mt-4 flex flex-col gap-2 sm:flex-row">
+        <button type="button" data-zoom-dl class="flex flex-1 cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-md bg-primary-500 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-primary-600"><i class="ri-download-2-line" aria-hidden="true"></i>Tải ảnh về máy</button>
+        <button type="button" data-close class="cursor-pointer whitespace-nowrap rounded-md border border-background-300 px-4 py-2.5 text-sm font-semibold text-foreground-800 transition-colors hover:border-primary-400">Đóng</button>
+      </div>
+    </div>`,
+  }).el.addEventListener('click', (e) => {
+    const dl = e.target.closest('[data-zoom-dl]');
+    if (dl) downloadQrImage(qrUrl, code, dl, filePrefix);
+  });
+}
+
+/** Hộp thoại chia sẻ mã VietQR & link nhờ người khác thanh toán hộ */
+export function openPayShareModal(info) {
+  const payUrl = info.payUrl || `${window.location.origin}${url(`/don-dat-san/${encodeURIComponent(info.code)}`)}`;
+  const amountText = `${Number(info.amount || 0).toLocaleString('vi-VN')}đ`;
+  const message = [
+    `Nhờ bạn chuyển khoản thanh toán đơn đặt sân #${info.code}:`,
+    `- Sân: ${info.courtName}`,
+    info.timeText ? `- Thời gian: ${info.timeText}` : '',
+    `- Số tiền cần chuyển: ${amountText}`,
+    `- Ngân hàng: ${info.bankName}`,
+    `- Số tài khoản: ${info.accountNumber} (${info.accountName})`,
+    `- Nội dung CK: ${info.code}`,
+    `- Mở trang thanh toán & quét QR tại đây: ${payUrl}`,
+  ].filter(Boolean).join('\n');
+
+  const modal = openModal({
+    size: 'max-w-lg',
+    html: `<div class="p-4 sm:p-5">
+      <div class="flex items-start justify-between gap-3">
+        <div class="min-w-0">
+          <p class="text-xs font-semibold uppercase tracking-wider text-primary-700">Nhờ thanh toán hộ</p>
+          <h2 class="mt-0.5 font-heading text-base font-extrabold text-foreground-950">Gửi mã VietQR &amp; thông tin chuyển khoản</h2>
+          <p class="mt-1 text-xs text-foreground-600">Người nhận có thể mở link để quét mã VietQR trực tiếp hoặc chuyển khoản theo thông tin bên dưới.</p>
+        </div>
+        <button type="button" data-close aria-label="Đóng" class="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-foreground-500 transition-colors hover:bg-background-100 hover:text-foreground-900"><i class="ri-close-line text-lg" aria-hidden="true"></i></button>
+      </div>
+
+      <div class="mt-3 rounded-lg border border-primary-200 bg-primary-50 p-3">
+        <p class="text-[11px] font-semibold text-foreground-600">Link thanh toán trực tiếp cho người trả hộ</p>
+        <div class="mt-1.5 flex items-center gap-2">
+          <input type="text" readonly value="${esc(payUrl)}" class="min-w-0 flex-1 rounded-md border border-primary-300 bg-white px-2.5 py-1.5 font-mono text-xs text-foreground-900 focus:outline-none select-all">
+          <button type="button" data-pay-copy-link class="shrink-0 cursor-pointer rounded-md bg-primary-500 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-primary-600"><i class="ri-links-line mr-1" aria-hidden="true"></i>Chép link</button>
+        </div>
+      </div>
+
+      <div class="mt-3">
+        <p class="mb-1.5 text-xs font-semibold text-foreground-700">Nội dung gửi qua Zalo / Messenger</p>
+        <textarea rows="6" readonly class="w-full rounded-lg border border-background-300 bg-background-50 p-3 text-xs leading-relaxed text-foreground-800 focus:outline-none select-all">${esc(message)}</textarea>
+      </div>
+
+      <div class="mt-3 flex flex-wrap gap-2">
+        <button type="button" data-pay-copy-msg class="flex flex-1 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-md bg-primary-500 px-3.5 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-primary-600"><i class="ri-file-copy-line text-sm" aria-hidden="true"></i>Sao chép tin nhắn</button>
+        <button type="button" data-pay-download-qr class="flex cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-primary-300 bg-primary-50 px-3.5 py-2.5 text-xs font-semibold text-primary-800 transition-colors hover:bg-primary-100"><i class="ri-qr-code-line text-sm" aria-hidden="true"></i>Tải ảnh VietQR</button>
+        <button type="button" data-pay-native class="flex cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-background-300 bg-white px-3.5 py-2.5 text-xs font-semibold text-foreground-800 transition-colors hover:border-primary-400"><i class="ri-share-forward-line text-sm" aria-hidden="true"></i>Gửi qua ứng dụng</button>
+      </div>
+      <p data-pay-share-status class="mt-2.5 hidden"></p>
+    </div>`,
+  });
+
+  const statusEl = modal.el.querySelector('[data-pay-share-status]');
+  const showStatus = (ok, txt) => {
+    statusEl.className = ok
+      ? 'mt-2.5 flex items-start gap-2 rounded-md border border-primary-200 bg-primary-50 px-3 py-2 text-xs text-primary-900'
+      : 'mt-2.5 flex items-start gap-2 rounded-md border border-accent-200 bg-accent-50 px-3 py-2 text-xs text-accent-900';
+    statusEl.innerHTML = `<i class="${ok ? 'ri-checkbox-circle-line text-primary-600' : 'ri-error-warning-line text-accent-700'} mt-0.5" aria-hidden="true"></i><span>${esc(txt)}</span>`;
+  };
+
+  modal.el.addEventListener('click', async (event) => {
+    if (event.target.closest('[data-pay-copy-link]')) {
+      const ok = await copyTicketText(payUrl);
+      return showStatus(ok, ok ? 'Đã sao chép link thanh toán. Gửi link này cho bạn bè là mở được mã QR ngay.' : 'Chưa chép tự động được, hãy bôi đen link ở trên.');
+    }
+    if (event.target.closest('[data-pay-copy-msg]')) {
+      const ok = await copyTicketText(message);
+      return showStatus(ok, ok ? 'Đã sao chép đầy đủ thông tin chuyển khoản. Dán vào Zalo hoặc Messenger để gửi!' : 'Chưa chép tự động được, hãy bôi đen nội dung ở trên.');
+    }
+    const dlBtn = event.target.closest('[data-pay-download-qr]');
+    if (dlBtn) {
+      const ok = await downloadQrImage(info.qrUrl, info.code, dlBtn, 'vietqr');
+      if (ok) showStatus(true, 'Đã tải ảnh mã VietQR (.png). Bạn có thể gửi ảnh này trực tiếp vào khung chat.');
+      return;
+    }
+    const nativeBtn = event.target.closest('[data-pay-native]');
+    if (nativeBtn) {
+      nativeBtn.disabled = true;
+      let file = null;
+      try {
+        const blob = await fetchQrAsPngBlob(info.qrUrl);
+        if (!blob.type.includes('svg')) {
+          file = new File([blob], `vietqr-${info.code}.png`, { type: 'image/png' });
+        }
+      } catch {
+        file = null;
+      }
+      const outcome = await shareTicketNative({
+        title: `Thanh toán đơn sân #${info.code}`,
+        text: message,
+        file,
+      });
+      if (outcome === 'shared') showStatus(true, 'Đã mở hộp chia sẻ của thiết bị.');
+      else if (outcome === 'unsupported') {
+        const ok = await copyTicketText(message);
+        showStatus(ok, ok ? 'Trình duyệt máy tính chưa hỗ trợ chia sẻ trực tiếp — nội dung thanh toán đã được sao chép sẵn để bạn dán!' : 'Hãy bấm nút Sao chép tin nhắn hoặc Sao chép link ở trên.');
+      }
+      nativeBtn.disabled = false;
+    }
+  });
 }
 
 /** Sao chép nhanh mã vé vào clipboard và hiển thị phản hồi trên nút bấm */

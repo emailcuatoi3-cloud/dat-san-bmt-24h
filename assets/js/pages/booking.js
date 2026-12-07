@@ -6,7 +6,7 @@
  */
 
 import { $, $$, PAGE, APP, api, esc, url, cx, formatVnd, copyText, openModal, toast } from '../core/ui.js';
-import { ticketData, ticketQrUrl, downloadTicket, downloadQrImage, copyTicketCode, openShareSheet } from '../core/ticket.js';
+import { ticketData, ticketQrUrl, downloadTicket, downloadQrImage, copyTicketCode, openShareSheet, openQrZoomModal, openPayShareModal } from '../core/ticket.js';
 import { buildDaySlots, calcCourtPriceForRange, calcRawCourtPriceForRange, getPriceBands, getPriceBandsInRange, lowestPrice, priceBandAt, fieldPriceStep } from '../lib/courtPricing.js';
 import { DURATION_OPTIONS, calcDeposit, endTimeOf, extraServices, formatCountdown, formatTimeRange, remainingHoldSeconds, slotsInRange, timeToMinutes } from '../lib/booking.js';
 import { formatLongDate, formatShortDate, getUpcomingDates, isPastSlot, isTodayIso, parseIsoDate, toIsoDate } from '../lib/format.js';
@@ -884,8 +884,38 @@ function renderSummary() {
   const contactEmail = (bk?.customerEmail || S.form?.email || '').trim();
   const contactNote = (bk?.note || S.form?.note || '').trim();
   const hasContactInfo = Boolean(contactName || contactPhone || contactEmail || contactNote) && S.step >= 2;
-  const payModeLabel = S.depositMode === 'full' ? 'VietQR – Thanh toán 100%' : 'VietQR – Cọc 30%';
+  const payModeLabel = (S.depositMode === 'full' || S.booking?.paymentMethod === 'vietqr-full')
+    ? 'VietQR – Thanh toán 100%'
+    : `VietQR – Cọc ${Math.round((APP.depositRate || 0.3) * 100)}%`;
   const durHoursLabel = durFactor === 1.5 ? '1,5 giờ' : `${durFactor} giờ`;
+  const depositPct = Math.round((APP.depositRate || 0.3) * 100);
+  const isFullPay = S.depositMode === 'full' || bk?.paymentMethod === 'vietqr-full';
+  const summaryTotal = bk ? Number(bk.totalPrice || 0) : tPrice;
+  const summaryPayNow = bk
+    ? (isFullPay ? summaryTotal : Number(bk.depositAmount || calcDeposit(summaryTotal)))
+    : (isFullPay ? summaryTotal : depPrice);
+  const summaryRem = Math.max(0, summaryTotal - summaryPayNow);
+  const hasPriceAdjustments = fieldExtraFee > 0 || roofExtraFee > 0 || recDiscountFee > 0 || exTotal > 0 || disTotal > 0;
+  const paySubText = !bk
+    ? 'Chuyển sau khi chủ sân duyệt'
+    : bk.status === 'cancelled'
+      ? 'Đơn đã hủy — không phát sinh thanh toán'
+      : bk.approvedAt && bk.paymentStatus === 'unpaid'
+        ? 'Chủ sân đã duyệt · chuyển ngay qua VietQR'
+        : !bk.approvedAt
+          ? 'Chuyển sau khi chủ sân duyệt'
+          : 'Đã xác nhận thanh toán';
+  const summaryTipText = !S.startSlot && !bk
+    ? 'Chọn khung giờ để xem chi tiết tiền sân và tiền cọc.'
+    : !bk
+      ? `Sau khi gửi yêu cầu, chủ sân sẽ duyệt lịch. Khi chủ sân duyệt, bạn có <b>${HOLD_MINUTES} phút</b> để chuyển cọc giữ chỗ. Quá ${HOLD_MINUTES} phút chưa cọc, sân sẽ tự động hủy.`
+      : bk.status === 'cancelled'
+        ? 'Đơn đặt sân này đã bị hủy. Bấm <b>Đặt lại sân</b> để chọn lại khung giờ nhanh.'
+        : bk.approvedAt && bk.paymentStatus === 'unpaid'
+          ? `Chủ sân đã duyệt lịch! Vui lòng quét mã VietQR bên cạnh trong <b>${HOLD_MINUTES} phút</b> để hoàn tất giữ sân.`
+          : !bk.approvedAt
+            ? `Đơn đang chờ chủ sân xác nhận. Mã VietQR sẽ mở tự động ngay khi chủ sân duyệt (giữ chỗ ${HOLD_MINUTES} phút).`
+            : 'Đơn đặt sân đã được xác nhận thành công.';
 
   $('#summary').innerHTML = `<div class="rounded-lg border border-background-200 bg-white p-5">
     <div class="flex flex-wrap items-center justify-between gap-2">
@@ -943,7 +973,7 @@ function renderSummary() {
       ${discount() > 0 ? `<div class="flex items-center justify-between gap-3"><dt class="flex items-center gap-1 text-foreground-500"><i class="ri-coupon-3-line text-primary-600" aria-hidden="true"></i>Mã ${esc(S.applied.promotion.code)}</dt><dd class="font-semibold text-accent-700">-${formatVnd(discount())}</dd></div>` : ''}
     </dl>
     <div class="mt-4 rounded-lg border border-background-200 bg-background-50 p-4">
-      ${S.startSlot ? `
+      ${S.startSlot && !bk && hasPriceAdjustments ? `
         <div class="mb-3 space-y-1.5 border-b border-dashed border-background-200 pb-3 text-xs">
           <div class="flex items-center justify-between text-foreground-600">
             <span>Tiền sân gốc (${durHoursLabel}${S.bookingType === 'recurring' ? ` × ${recurringSessionCount()} buổi` : ''}):</span>
@@ -982,28 +1012,52 @@ function renderSummary() {
         </div>
       ` : ''}
       <div class="flex items-center justify-between text-sm">
-        <span class="font-medium text-foreground-600">${exTotal > 0 ? 'Tổng cộng thanh toán:' : (S.bookingType === 'recurring' ? `Tổng tiền gói (${recurringSessionCount()} buổi):` : 'Tổng tiền sân:')}</span>
-        <span class="font-heading text-base font-bold text-foreground-950">${S.startSlot ? formatVnd(tPrice) : '—'}</span>
+        <span class="font-medium text-foreground-600">${exTotal > 0 ? 'Tổng cộng thanh toán:' : (S.bookingType === 'recurring' ? `Tổng tiền gói (${recurringSessionCount()} buổi):` : `Tổng tiền sân (${durHoursLabel}):`)}</span>
+        <span class="font-heading text-base font-bold text-foreground-950">${S.startSlot || bk ? formatVnd(summaryTotal) : '—'}</span>
       </div>
       <div class="mt-2.5 flex items-center justify-between border-t border-background-200 pt-2.5 text-sm">
         <div>
-          <span class="font-semibold text-primary-700 dark:text-primary-300">Tiền cọc (30%):</span>
-          <span class="block text-[10px] text-foreground-500">Chuyển sau khi chủ sân duyệt</span>
+          <span class="font-semibold text-primary-700">${isFullPay ? 'Thanh toán toàn bộ (100%):' : `Tiền cọc (${depositPct}%):`}</span>
+          <span class="block text-[10px] text-foreground-500">${esc(paySubText)}</span>
         </div>
-        <span class="font-heading text-lg font-bold text-primary-600 dark:text-primary-400">${S.startSlot ? formatVnd(depPrice) : '—'}</span>
+        <span class="font-heading text-lg font-bold text-primary-600">${S.startSlot || bk ? formatVnd(summaryPayNow) : '—'}</span>
       </div>
-      ${S.startSlot ? `
+      ${(S.startSlot || bk) && !isFullPay && summaryRem > 0 ? `
         <div class="mt-2 flex items-center justify-between border-t border-dashed border-background-200 pt-2 text-xs text-foreground-600">
           <span>Còn lại thanh toán tại sân:</span>
-          <span class="font-medium text-foreground-800">${formatVnd(remPrice)}</span>
+          <span class="font-medium text-foreground-800">${formatVnd(summaryRem)}</span>
         </div>
       ` : ''}
     </div>
-    <div class="mt-3 rounded-md bg-primary-50/60 p-2.5 text-[11px] leading-relaxed text-foreground-600 dark:bg-primary-950/30">
+    <div class="mt-3 rounded-md border border-primary-200 bg-primary-50 p-2.5 text-[11px] leading-relaxed text-foreground-700">
       <i class="ri-information-line mr-1 text-primary-600" aria-hidden="true"></i>
-      ${S.startSlot ? `Sau khi gửi yêu cầu, chủ sân sẽ duyệt lịch. Khi chủ sân duyệt, bạn có <b>15 phút</b> để chuyển cọc giữ chỗ. Quá 15 phút chưa cọc, sân sẽ tự động hủy.` : 'Chọn khung giờ để xem chi tiết tiền sân và tiền cọc.'}
+      ${summaryTipText}
     </div>
   </div>`;
+}
+
+function renderPaymentModeCards(totalAmount, isFullMode) {
+  const depositPct = Math.round((APP.depositRate || 0.3) * 100);
+  const dep = calcDeposit(totalAmount);
+  const rem = Math.max(0, totalAmount - dep);
+  return `
+    <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+      <button type="button" data-mode="deposit" class="cursor-pointer rounded-lg border-2 p-3 text-left transition-all ${!isFullMode ? 'border-primary-500 bg-primary-50 ring-1 ring-primary-500/20' : 'border-background-300 bg-white hover:border-primary-300'}">
+        <div class="flex items-center justify-between">
+          <span class="text-xs font-bold uppercase tracking-wider text-primary-800">Cọc ${depositPct}%</span>
+          <span class="font-heading text-base font-extrabold text-primary-600">${formatVnd(dep)}</span>
+        </div>
+        <p class="mt-1 text-xs text-foreground-700">Còn lại <b class="text-foreground-900">${formatVnd(rem)}</b> trả tại sân</p>
+      </button>
+      <button type="button" data-mode="full" class="cursor-pointer rounded-lg border-2 p-3 text-left transition-all ${isFullMode ? 'border-primary-500 bg-primary-50 ring-1 ring-primary-500/20' : 'border-background-300 bg-white hover:border-primary-300'}">
+        <div class="flex items-center justify-between">
+          <span class="text-xs font-bold uppercase tracking-wider text-primary-800">Trả đủ 100%</span>
+          <span class="font-heading text-base font-extrabold text-primary-600">${formatVnd(totalAmount)}</span>
+        </div>
+        <p class="mt-1 text-xs text-foreground-700">Thanh toán đủ, không cần trả thêm khi ra sân</p>
+      </button>
+    </div>
+  `;
 }
 
 // ======================= BƯỚC 1 =======================
@@ -1917,6 +1971,10 @@ function renderStep2() {
     </div>`;
     })()}
     <div class="mt-5" id="promo-box"></div>
+    <div class="mt-5">
+      <p class="mb-2 text-sm font-medium text-foreground-800">Hình thức thanh toán sau khi chủ sân duyệt</p>
+      <div id="step2-paymode">${renderPaymentModeCards(total(), S.depositMode === 'full')}</div>
+    </div>
     <div class="mt-5"><label for="b-note" class="mb-1.5 block text-sm font-medium text-foreground-800">Ghi chú cho chủ sân</label><textarea id="b-note" data-form="note" rows="3" maxlength="500" placeholder="Ví dụ: đội mình 7 người, cần thêm 10 áo bib..." class="w-full rounded-md border border-background-300 bg-white px-3 py-2.5 text-sm text-foreground-950 placeholder:text-foreground-400 focus:border-primary-400 focus:outline-none">${esc(f.note)}</textarea><p class="mt-1 text-right text-xs text-foreground-400" data-note-count>${f.note.length}/500</p></div>
     <div id="b-agree-wrap" class="mt-2">
       <label class="flex cursor-pointer items-start gap-2.5 rounded-md border ${S.fieldErrors.agree ? 'border-accent-400 bg-accent-50' : 'border-background-200 bg-background-50'} px-3.5 py-3"><input type="checkbox" data-agree ${S.agree ? 'checked' : ''} class="mt-0.5 h-4 w-4 cursor-pointer accent-primary-500"><span class="text-xs leading-relaxed text-foreground-600">Tôi đồng ý với chính sách hủy sân: chỉ hủy và hoàn 100% tiền cọc khi còn cách giờ chơi từ ${CANCEL_CUTOFF_HOURS} giờ trở lên. Trong ${CANCEL_CUTOFF_HOURS} giờ cuối, nút hủy sẽ khóa và tôi liên hệ hotline để chủ sân hỗ trợ. Lỗi từ phía sân hoàn 100%.</span></label>
@@ -1935,6 +1993,8 @@ function renderPromo() {
       : `<div class="mt-2.5 flex flex-col gap-2 sm:flex-row"><div class="relative flex-1"><input type="text" id="promo-input" value="${esc(S.promoCode)}" maxlength="16" placeholder="Nhập mã, ví dụ BMT20" aria-label="Mã giảm giá" class="w-full min-w-0 rounded-md border border-background-300 bg-white px-3 py-2.5 font-mono text-sm font-semibold uppercase tracking-wider text-foreground-950 placeholder:font-sans placeholder:font-normal placeholder:normal-case placeholder:tracking-normal placeholder:text-foreground-400 focus:border-primary-400 focus:outline-none"></div><div class="flex items-center gap-2 shrink-0"><button type="button" data-apply-promo class="inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-md bg-primary-500 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-primary-600 disabled:cursor-not-allowed disabled:bg-background-300 disabled:text-foreground-500"><i class="ri-price-tag-3-line" aria-hidden="true"></i>Áp dụng</button><button type="button" data-open-voucher-modal class="inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-primary-300 bg-primary-50 px-3.5 py-2.5 text-sm font-semibold text-primary-700 transition-colors hover:bg-primary-100 hover:border-primary-400"><i class="ri-coupon-3-line" aria-hidden="true"></i>Chọn voucher</button></div></div>`
     }
     ${S.promoError ? `<p class="mt-1.5 flex items-start gap-1 text-xs text-accent-700"><i class="ri-error-warning-line mt-0.5" aria-hidden="true"></i>${esc(S.promoError)}</p>` : ''}`;
+  const payModeWrap = $('#step2-paymode');
+  if (payModeWrap) payModeWrap.innerHTML = renderPaymentModeCards(total(), S.depositMode === 'full');
 }
 
 function formatVoucherCountdown(expiresAt) {
@@ -2488,103 +2548,83 @@ function renderStep3() {
 
     ${S.error ? `<div class="mt-4 flex items-start gap-2.5 rounded-md border border-accent-200 bg-accent-50 px-3.5 py-3"><i class="ri-error-warning-line mt-0.5 text-accent-700" aria-hidden="true"></i><p class="text-sm text-accent-900">${esc(S.error)}</p></div>` : ''}
 
-    <div class="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-[1fr_310px]">
-      <div class="min-w-0">
-        <dl class="divide-y divide-background-200 rounded-lg border border-background-200 bg-white">
-          ${row('Sân', `<span class="font-semibold text-foreground-950">${esc(c.name)}</span><span class="block text-xs font-normal text-foreground-500">${esc(c.address)}</span>`)}
-          ${row('Ngày chơi', `<span class="font-semibold text-foreground-950">${formatLongDate(b.date)}</span>`)}
-          ${row('Khung giờ', `<span class="font-semibold text-foreground-950">${formatTimeRange(b.startSlot, b.durationMinutes)} (${b.durationMinutes} phút)</span>`)}
-          ${row('Tiền sân', `<span class="font-medium text-foreground-900">${formatVnd(b.baseTotal - extras)}</span>`)}
-          ${extras > 0 ? row('Dịch vụ thêm', `<span class="font-medium text-foreground-900">${formatVnd(extras)}</span>`) : ''}
-          ${b.discount > 0 ? `<div class="flex items-start justify-between gap-4 px-4 py-3 text-sm"><dt class="flex items-center gap-1 text-foreground-500"><i class="ri-coupon-3-line text-primary-600" aria-hidden="true"></i>Mã giảm giá ${esc(b.promoCode)}</dt><dd class="text-right font-semibold text-accent-700">-${formatVnd(b.discount)}</dd></div>` : ''}
-          
-          <div class="flex items-center justify-between gap-4 bg-background-50 px-4 py-3 text-sm">
-            <dt class="font-semibold text-foreground-700">Tổng tiền sân</dt>
-            <dd class="font-heading text-base font-bold text-foreground-950">${formatVnd(b.totalPrice)}</dd>
-          </div>
-
-          <div class="flex items-center justify-between gap-4 border-t-2 border-primary-500 bg-primary-50/80 px-4 py-3.5 dark:bg-primary-950/40">
-            <dt>
-              <span class="block font-bold text-primary-900 dark:text-primary-200">
-                ${isFull ? 'Thanh toán toàn bộ (100%)' : 'Tiền cọc cần chuyển ngay (30%)'}
-              </span>
-              <span class="block text-[11px] text-primary-700 dark:text-primary-300">
-                Chủ sân đã duyệt đơn. Chuyển cọc để hoàn tất giữ sân.
-              </span>
-            </dt>
-            <dd class="text-right font-heading text-2xl font-black text-primary-600 dark:text-primary-400">
-              ${formatVnd(payAmount)}
-            </dd>
-          </div>
-
-          ${!isFull ? `
-            <div class="flex items-center justify-between gap-4 bg-background-50/80 px-4 py-2.5 text-xs text-foreground-600">
-              <dt>Còn lại thanh toán tại sân</dt>
-              <dd class="font-bold text-foreground-900">${formatVnd(remainingAtCourt)} <span class="font-normal text-foreground-500">(trả khi nhận sân)</span></dd>
-            </div>
-          ` : ''}
-        </dl>
-
-        <div class="mt-4">
-          <p class="mb-2 text-sm font-semibold text-foreground-900">Phương thức thanh toán cọc</p>
-          <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-            <button type="button" data-mode="deposit" class="cursor-pointer rounded-lg border-2 p-3 text-left transition-all ${!isFull ? 'border-primary-500 bg-primary-50/70 ring-1 ring-primary-500/20 dark:bg-primary-950/40' : 'border-background-300 bg-white hover:border-primary-300'}">
-              <div class="flex items-center justify-between">
-                <span class="text-xs font-bold uppercase tracking-wider text-primary-700 dark:text-primary-300">Cọc 30%</span>
-                <span class="font-heading text-base font-extrabold text-primary-600 dark:text-primary-400">${formatVnd(calcDeposit(b.totalPrice))}</span>
-              </div>
-              <p class="mt-1 text-xs text-foreground-600">Còn lại <b class="text-foreground-900">${formatVnd(b.totalPrice - calcDeposit(b.totalPrice))}</b> trả tại sân</p>
-            </button>
-            <button type="button" data-mode="full" class="cursor-pointer rounded-lg border-2 p-3 text-left transition-all ${isFull ? 'border-primary-500 bg-primary-50/70 ring-1 ring-primary-500/20 dark:bg-primary-950/40' : 'border-background-300 bg-white hover:border-primary-300'}">
-              <div class="flex items-center justify-between">
-                <span class="text-xs font-bold uppercase tracking-wider text-primary-700 dark:text-primary-300">Trả đủ 100%</span>
-                <span class="font-heading text-base font-extrabold text-primary-600 dark:text-primary-400">${formatVnd(b.totalPrice)}</span>
-              </div>
-              <p class="mt-1 text-xs text-foreground-600">Thanh toán đủ, không cần trả thêm khi ra sân</p>
-            </button>
-          </div>
+    <!-- Khối mã VietQR kích thước lớn, dễ quét, tải ảnh & gửi thanh toán hộ -->
+    <div class="mt-4 rounded-xl border-2 border-primary-300 bg-white p-4 sm:p-5">
+      <div class="grid grid-cols-1 gap-5 md:grid-cols-[340px_1fr] md:items-stretch">
+        <div class="flex flex-col items-center gap-2.5">
+          <button type="button" data-zoom-vietqr aria-label="Phóng to mã VietQR" class="group relative flex h-[380px] w-full max-w-[340px] cursor-pointer items-center justify-center overflow-hidden rounded-xl border border-background-200 bg-white p-1 shadow-xs transition-all hover:border-primary-400">
+            <img src="${buildVietQrUrl(payAmount, b.code)}" alt="Mã VietQR thanh toán ${formatVnd(payAmount)} cho đơn ${esc(b.code)}" class="h-full w-full object-contain transition-transform duration-200 group-hover:scale-[1.02] ${expired ? 'opacity-40' : ''}">
+            <span class="absolute bottom-2 right-2 inline-flex items-center gap-1 rounded-md bg-background-50/90 px-2 py-1 text-[10px] font-semibold text-foreground-700 shadow-xs border border-background-200"><i class="ri-zoom-in-line" aria-hidden="true"></i>Phóng to</span>
+          </button>
+          <button type="button" data-download-vietqr class="inline-flex w-full max-w-[340px] cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-primary-300 bg-primary-50 px-3.5 py-2.5 text-xs font-bold text-primary-800 transition-colors hover:bg-primary-100 disabled:opacity-70">
+            <i class="ri-download-2-line text-sm" aria-hidden="true"></i><span>Tải ảnh mã VietQR</span>
+          </button>
         </div>
-      </div>
 
-      <div class="min-w-0">
-        <div class="rounded-lg border border-background-200 bg-white p-4">
-          <div class="flex items-center justify-between gap-2">
-            <p class="font-heading text-sm font-bold text-foreground-950">Mã VietQR</p>
-            <span class="text-xs font-semibold text-primary-700">Chủ sân đã duyệt</span>
+        <div class="min-w-0">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <p class="font-heading text-base font-extrabold text-foreground-950">Quét mã VietQR để thanh toán</p>
+            <span class="inline-flex items-center gap-1 rounded-full bg-primary-100 px-2.5 py-0.5 text-[11px] font-bold text-primary-800"><i class="ri-checkbox-circle-fill" aria-hidden="true"></i>Chủ sân đã duyệt</span>
           </div>
 
-          <!-- Highlight rõ ràng số tiền chuyển khoản -->
-          <div class="mt-3 rounded-lg border border-primary-200 bg-primary-50/90 p-2.5 text-center dark:border-primary-800 dark:bg-primary-950/50">
-            <span class="text-[11px] font-medium text-foreground-600">Số tiền cần chuyển:</span>
-            <div class="font-heading text-2xl font-black text-primary-600 dark:text-primary-400">${formatVnd(payAmount)}</div>
+          <div class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary-200 bg-primary-50 px-4 py-3">
+            <div>
+              <span class="block text-xs font-medium text-foreground-700">${isFull ? 'Số tiền cần chuyển (100%):' : `Số tiền cần chuyển (${Math.round((APP.depositRate || 0.3) * 100)}%):`}</span>
+              ${!isFull ? `<span class="block text-[11px] text-foreground-600">Còn lại <b class="text-foreground-900">${formatVnd(remainingAtCourt)}</b> trả tại sân</span>` : '<span class="block text-[11px] text-foreground-600">Thanh toán đủ, không cần trả thêm tại sân</span>'}
+            </div>
+            <div class="font-heading text-2xl sm:text-3xl font-black text-primary-600">${formatVnd(payAmount)}</div>
           </div>
 
-          <div class="mt-2.5 flex h-[210px] w-full items-center justify-center overflow-hidden rounded-md border border-background-200 bg-background-50 p-1">
-            <img src="${buildVietQrUrl(payAmount, b.code)}" alt="Mã VietQR thanh toán ${formatVnd(payAmount)} cho đơn ${esc(b.code)}" class="h-full w-full object-contain ${expired ? 'opacity-40' : ''}">
+          <div class="mt-3 divide-y divide-background-200 rounded-lg border border-background-200 bg-background-50 px-3.5 text-xs sm:text-sm">
+            <div class="flex items-center justify-between gap-3 py-2.5"><span class="text-foreground-500">Ngân hàng</span><span class="font-semibold text-foreground-900">${esc(bankAccount.bankName)}</span></div>
+            <div class="flex items-center justify-between gap-3 py-2.5"><span class="text-foreground-500">Số tài khoản</span><button type="button" data-copy="${esc(bankAccount.accountNumber)}" class="flex cursor-pointer items-center gap-1.5 whitespace-nowrap font-mono font-bold text-foreground-900 hover:text-primary-600">${esc(bankAccount.accountNumber)}<i class="ri-file-copy-line" aria-hidden="true"></i></button></div>
+            <div class="flex items-center justify-between gap-3 py-2.5"><span class="text-foreground-500">Chủ tài khoản</span><span class="font-semibold text-foreground-900">${esc(bankAccount.accountName)}</span></div>
+            <div class="flex items-center justify-between gap-3 py-2.5"><span class="text-foreground-500">Số tiền</span><button type="button" data-copy="${payAmount}" class="flex cursor-pointer items-center gap-1.5 whitespace-nowrap font-bold text-primary-600 hover:text-primary-700">${formatVnd(payAmount)}<i class="ri-file-copy-line" aria-hidden="true"></i></button></div>
+            <div class="flex items-center justify-between gap-3 py-2.5"><span class="text-foreground-500">Nội dung CK</span><button type="button" data-copy="${esc(b.code)}" class="flex cursor-pointer items-center gap-1.5 whitespace-nowrap font-mono font-bold text-primary-600 hover:text-primary-700">${esc(b.code)}<i class="ri-file-copy-line" aria-hidden="true"></i></button></div>
           </div>
 
-          <div class="mt-3 space-y-1.5 text-xs">
-            <div class="flex items-center justify-between gap-2"><span class="text-foreground-500">Ngân hàng</span><span class="font-semibold text-foreground-900">${esc(bankAccount.bankName)}</span></div>
-            <div class="flex items-center justify-between gap-2"><span class="text-foreground-500">Số tài khoản</span><button type="button" data-copy="${esc(bankAccount.accountNumber)}" class="flex cursor-pointer items-center gap-1.5 whitespace-nowrap font-mono font-bold text-foreground-900 hover:text-primary-600">${esc(bankAccount.accountNumber)}<i class="ri-file-copy-line" aria-hidden="true"></i></button></div>
-            <div class="flex items-center justify-between gap-2"><span class="text-foreground-500">Chủ tài khoản</span><span class="font-semibold text-foreground-900">${esc(bankAccount.accountName)}</span></div>
-            <div class="flex items-center justify-between gap-2"><span class="text-foreground-500">Số tiền</span><span class="font-bold text-primary-600 dark:text-primary-400">${formatVnd(payAmount)}</span></div>
-            <div class="flex items-center justify-between gap-2"><span class="text-foreground-500">Nội dung CK</span><button type="button" data-copy="${esc(b.code)}" class="flex cursor-pointer items-center gap-1.5 whitespace-nowrap font-mono font-bold text-primary-600 hover:text-primary-700">${esc(b.code)}<i class="ri-file-copy-line" aria-hidden="true"></i></button></div>
+          <div class="mt-3 rounded-lg border border-background-200 bg-background-50 p-3">
+            <p class="text-xs font-semibold text-foreground-800"><i class="ri-share-forward-line mr-1 text-primary-600" aria-hidden="true"></i>Nhờ bạn bè / người khác thanh toán hộ?</p>
+            <div class="mt-2 flex flex-wrap gap-2">
+              <button type="button" data-share-pay class="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-md bg-primary-500 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-primary-600"><i class="ri-share-forward-2-line text-sm" aria-hidden="true"></i>Gửi mã cho người khác</button>
+              <button type="button" data-copy-pay-link class="inline-flex cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-primary-300 bg-white px-3.5 py-2 text-xs font-semibold text-primary-800 transition-colors hover:bg-primary-50"><i class="ri-links-line text-sm" aria-hidden="true"></i>Sao chép link thanh toán</button>
+            </div>
           </div>
+
           ${!PAGE.contact ? `
-            <div class="mt-3 border-t border-background-200 pt-2.5 text-center text-xs text-foreground-600">
+            <div class="mt-3 text-center text-xs text-foreground-600">
               Đã có tài khoản? <a href="${url('/dang-nhap?redirect=' + encodeURIComponent(window.location.pathname + window.location.search))}" data-login-now class="font-bold text-primary-600 underline hover:text-primary-700">Đăng nhập</a> để gắn vé vào tài khoản.
             </div>
           ` : ''}
         </div>
-        ${(window.APP?.paymentTestMode || window.__APP_CONFIG__?.paymentTestMode) ? `
-          <div class="mt-3 rounded-md border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 flex items-center justify-between gap-2 shadow-xs">
-            <span><i class="ri-flask-line mr-1 text-amber-600 font-bold"></i><b>Đang bật Chế độ Test:</b> Bấm nút bên dưới để mở vé ngay mà không cần chuyển khoản thật!</span>
-          </div>
-        ` : `
-          <div class="mt-3 rounded-md bg-secondary-50 px-3.5 py-3 text-[11px] leading-relaxed text-secondary-900">Sau khi chuyển khoản, bạn bấm <b>“Tôi đã chuyển khoản”</b>. Hệ thống tự động xác nhận và mở vé QR check-in ngay.</div>
-        `}
       </div>
     </div>
+
+    <div class="mt-4">
+      <p class="mb-2 text-sm font-semibold text-foreground-900">Phương thức thanh toán cọc</p>
+      ${renderPaymentModeCards(b.totalPrice, isFull)}
+    </div>
+
+    <dl class="mt-4 divide-y divide-background-200 rounded-lg border border-background-200 bg-white">
+      ${row('Sân', `<span class="font-semibold text-foreground-950">${esc(c.name)}</span><span class="block text-xs font-normal text-foreground-500">${esc(c.address)}</span>`)}
+      ${row('Ngày chơi', `<span class="font-semibold text-foreground-950">${formatLongDate(b.date)}</span>`)}
+      ${row('Khung giờ', `<span class="font-semibold text-foreground-950">${formatTimeRange(b.startSlot, b.durationMinutes)} (${b.durationMinutes} phút)</span>`)}
+      ${row('Tiền sân', `<span class="font-medium text-foreground-900">${formatVnd(b.baseTotal - extras)}</span>`)}
+      ${extras > 0 ? row('Dịch vụ thêm', `<span class="font-medium text-foreground-900">${formatVnd(extras)}</span>`) : ''}
+      ${b.discount > 0 ? `<div class="flex items-start justify-between gap-4 px-4 py-3 text-sm"><dt class="flex items-center gap-1 text-foreground-500"><i class="ri-coupon-3-line text-primary-600" aria-hidden="true"></i>Mã giảm giá ${esc(b.promoCode)}</dt><dd class="text-right font-semibold text-accent-700">-${formatVnd(b.discount)}</dd></div>` : ''}
+      <div class="flex items-center justify-between gap-4 bg-background-50 px-4 py-3 text-sm">
+        <dt class="font-semibold text-foreground-700">Tổng tiền sân</dt>
+        <dd class="font-heading text-base font-bold text-foreground-950">${formatVnd(b.totalPrice)}</dd>
+      </div>
+    </dl>
+
+    ${(window.APP?.paymentTestMode || window.__APP_CONFIG__?.paymentTestMode) ? `
+      <div class="mt-4 rounded-md border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 flex items-center justify-between gap-2 shadow-xs">
+        <span><i class="ri-flask-line mr-1 text-amber-600 font-bold"></i><b>Đang bật Chế độ Test:</b> Bấm nút bên dưới để mở vé ngay mà không cần chuyển khoản thật!</span>
+      </div>
+    ` : `
+      <div class="mt-4 rounded-md bg-secondary-50 px-3.5 py-3 text-xs leading-relaxed text-secondary-900">Sau khi chuyển khoản, bạn (hoặc người trả hộ) bấm <b>“Tôi đã chuyển khoản”</b> để hệ thống xác nhận và mở vé QR check-in ngay.</div>
+    `}
     <div class="mt-5 flex flex-col gap-2.5 border-t border-background-200 pt-5 sm:flex-row sm:items-center sm:justify-between">
       <button type="button" data-cancel-hold class="inline-flex cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-md border border-background-300 px-4 py-2.5 text-sm font-semibold text-foreground-800 transition-colors hover:border-accent-400 hover:text-accent-700"><i class="ri-close-line" aria-hidden="true"></i>Hủy giữ sân</button>
       <button type="button" data-confirm ${expired || S.busy ? 'disabled' : ''} class="inline-flex cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-md bg-accent-500 px-5 py-3 text-sm font-bold text-background-950 transition-colors hover:bg-accent-600 disabled:cursor-not-allowed disabled:opacity-50"><i class="${S.busy ? 'ri-loader-4-line animate-spin' : 'ri-check-double-line'} text-base" aria-hidden="true"></i>${expired ? 'Đã hết thời gian chuyển cọc' : S.busy ? 'Đang xác nhận tiền cọc…' : ((window.APP?.paymentTestMode || window.__APP_CONFIG__?.paymentTestMode) ? '⚡ Tôi đã chuyển khoản (Mở vé test ngay)' : 'Tôi đã chuyển khoản')}</button>
@@ -2934,7 +2974,7 @@ function showTicket(b) {
           </div>
           <div class="flex items-start justify-between gap-4 border-t border-background-200 pt-3">
             <dt class="font-semibold text-foreground-700">Còn lại thanh toán tại sân</dt>
-            <dd class="text-right font-heading text-lg font-black text-primary-600 dark:text-primary-400">
+            <dd class="text-right font-heading text-lg font-black text-primary-600">
               ${formatVnd(Math.max(0, b.totalPrice - deposit))}
             </dd>
           </div>
@@ -3356,12 +3396,19 @@ app.addEventListener('click', async (event) => {
   }
   if (el('[data-mode]')) {
     S.depositMode = el('[data-mode]').dataset.mode;
+    if (S.step < 3 || !S.booking) {
+      saveDraft();
+      const payModeWrap = $('#step2-paymode');
+      if (payModeWrap) payModeWrap.innerHTML = renderPaymentModeCards(total(), S.depositMode === 'full');
+      return renderSummary();
+    }
     try {
       S.booking = await api('booking', 'set_mode', { id: S.booking.id, mode: S.depositMode });
     } catch (error) {
       S.error = error.message;
     }
-    return renderStep3();
+    renderStep3();
+    return renderSummary();
   }
   if (el('[data-copy]')) {
     const ok = await copyText(el('[data-copy]').dataset.copy);
@@ -3370,7 +3417,44 @@ app.addEventListener('click', async (event) => {
       icon.className = 'ri-check-line text-primary-600';
       setTimeout(() => (icon.className = 'ri-file-copy-line'), 1600);
     }
+    if (ok) toast('Đã sao chép vào bộ nhớ tạm.');
     return;
+  }
+  if (el('[data-download-vietqr]') && S.booking) {
+    const isFull = S.depositMode === 'full' || S.booking.paymentMethod === 'vietqr-full';
+    const payAmt = isFull ? S.booking.totalPrice : calcDeposit(S.booking.totalPrice);
+    return downloadQrImage(buildVietQrUrl(payAmt, S.booking.code), S.booking.code, el('[data-download-vietqr]'), 'vietqr');
+  }
+  if (el('[data-zoom-vietqr]') && S.booking) {
+    const isFull = S.depositMode === 'full' || S.booking.paymentMethod === 'vietqr-full';
+    const payAmt = isFull ? S.booking.totalPrice : calcDeposit(S.booking.totalPrice);
+    return openQrZoomModal(
+      buildVietQrUrl(payAmt, S.booking.code),
+      `Mã VietQR thanh toán #${S.booking.code}`,
+      `${bankAccount.bankName} · STK ${bankAccount.accountNumber} · ${formatVnd(payAmt)}`,
+      S.booking.code,
+      'vietqr'
+    );
+  }
+  if (el('[data-copy-pay-link]') && S.booking) {
+    const payUrl = `${window.location.origin}${url(`/don-dat-san/${encodeURIComponent(S.booking.code)}`)}`;
+    const ok = await copyText(payUrl);
+    return toast(ok ? 'Đã sao chép link thanh toán. Gửi cho bạn bè để quét VietQR ngay!' : 'Chưa sao chép được link.', ok ? 'success' : 'error');
+  }
+  if (el('[data-share-pay]') && S.booking) {
+    const b = S.booking;
+    const isFull = S.depositMode === 'full' || b.paymentMethod === 'vietqr-full';
+    const payAmt = isFull ? b.totalPrice : calcDeposit(b.totalPrice);
+    return openPayShareModal({
+      code: b.code,
+      courtName: court()?.name || b.courtName,
+      timeText: `${formatTimeRange(b.startSlot, b.durationMinutes)} · ${formatLongDate(b.date)}`,
+      amount: payAmt,
+      bankName: bankAccount.bankName,
+      accountNumber: bankAccount.accountNumber,
+      accountName: bankAccount.accountName,
+      qrUrl: buildVietQrUrl(payAmt, b.code),
+    });
   }
   if (el('[data-confirm]')) return confirmDeposit();
   if (el('[data-clear-rebook]')) {
