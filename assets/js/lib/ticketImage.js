@@ -107,7 +107,18 @@ const loadImage = (url) => new Promise((resolve) => {
   };
   direct.src = url;
 });
-const renderTicketCanvas = async (data) => {
+// Dịch dữ liệu TRƯỚC khi đo và ngắt dòng (chữ cố định đã được dịch tự động ở fillText)
+const localizeTicket = (data) => {
+  const t = window.I18N?.t;
+  if (!t) return data;
+  const out = { ...data };
+  ["courtName", "dateLabel", "timeLabel", "address", "customerName", "deadlineLabel", "paymentLabel"].forEach((key) => {
+    if (out[key]) out[key] = t(out[key]);
+  });
+  return out;
+};
+const renderTicketCanvas = async (source) => {
+  const data = localizeTicket(source);
   const canvas = document.createElement("canvas");
   canvas.width = CANVAS_WIDTH * SCALE;
   canvas.height = CANVAS_HEIGHT * SCALE;
@@ -294,7 +305,11 @@ const renderTicketImageBlob = async (data) => {
   if (typeof document !== "undefined" && document.fonts && document.fonts.ready) {
     await document.fonts.ready.catch(() => void 0);
   }
-  const canvas = await renderTicketCanvas(data);
+  const revision = window.I18N?.revision();
+  let canvas = await renderTicketCanvas(data);
+  // Lượt vẽ đầu có thể gặp chữ chưa có bản dịch: chờ server trả về rồi vẽ lại
+  await window.I18N?.settled();
+  if (window.I18N && window.I18N.revision() !== revision) canvas = await renderTicketCanvas(data);
   const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
   if (!blob) throw new Error("Chưa tạo được ảnh vé. Vui lòng thử lại.");
   return blob;

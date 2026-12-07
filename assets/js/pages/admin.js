@@ -313,7 +313,7 @@ async function renderOverview() {
   const avgPerOrder = (p.completed || 0) > 0 ? Math.round((p.revenue || 0) / p.completed) : 0;
   const maxRev = Math.max(300000, ...days.map((x) => Math.max(x.footballRevenue || 0, x.badmintonRevenue || 0)));
   const lvl = { info: 'bg-secondary-500', success: 'bg-primary-500', warning: 'bg-accent-400', danger: 'bg-accent-600' };
-  const issueCount = (t.openReports || 0) + (t.pendingReviews || 0);
+  const issueCount = (t.openReports || 0) + (t.pendingReviews || 0) + (t.openContacts || 0);
 
   main().innerHTML = `
   <div class="grid grid-cols-2 gap-4 lg:grid-cols-4">
@@ -435,8 +435,8 @@ async function renderOverview() {
       <a href="?tab=moderation" class="${CARD} flex items-center gap-3.5 p-4 transition-all hover:border-accent-300">
         <span class="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-accent-50 text-accent-600"><i class="ri-alarm-warning-line text-xl"></i></span>
         <div class="min-w-0 flex-1">
-          <p class="text-xs font-medium text-foreground-500">Báo cáo &amp; đánh giá chờ duyệt</p>
-          <p class="font-heading text-base font-bold text-foreground-950">${issueCount} mục (${t.openReports || 0} khiếu nại · ${t.pendingReviews || 0} đánh giá)</p>
+          <p class="text-xs font-medium text-foreground-500">Báo cáo, đánh giá &amp; liên hệ mới</p>
+          <p class="font-heading text-base font-bold text-foreground-950">${issueCount} mục (${t.openReports || 0} khiếu nại · ${t.pendingReviews || 0} đánh giá · ${t.openContacts || 0} liên hệ)</p>
         </div>
         <i class="ri-arrow-right-s-line text-foreground-400"></i>
       </a>
@@ -1641,45 +1641,173 @@ const KIND = {banner: ['Banner', 'ri-image-line'], news: ['Tin tức', 'ri-newsp
 }
 
           // =====================================================================
-          // KIỂM DUYỆT & BÁO CÁO
+          // KIỂM DUYỆT, BÁO CÁO & LIÊN HỆ CỦA KHÁCH
           // =====================================================================
           const RSTATUS = {open: ['Mới', 'bg-accent-100 text-accent-800'], reviewing: ['Đang xử lý', 'bg-secondary-50 text-secondary-800'], resolved: ['Đã xử lý', 'bg-primary-50 text-primary-700'], rejected: ['Bác bỏ', 'bg-background-100 text-foreground-600'] };
           const MSTATUS = {approved: ['Đang hiển thị', 'bg-primary-50 text-primary-700'], pending: ['Chờ duyệt', 'bg-accent-50 text-accent-800'], hidden: ['Đã ẩn', 'bg-background-200 text-foreground-700'] };
+          const CONTACT_STATUS = {new: ['Chưa phản hồi', 'bg-accent-100 text-accent-800'], resolved: ['Đã phản hồi', 'bg-primary-50 text-primary-700'] };
           const SEV = {low: ['Thấp', 'text-foreground-500'], medium: ['Trung bình', 'text-accent-700'], high: ['Cao', 'text-accent-800 font-bold'] };
           const TTYPE = {review: 'Đánh giá', court: 'Sân', account: 'Tài khoản', booking: 'Đơn đặt sân' };
 
           async function renderModeration() {
   const d = await get('moderation', 'moderation');
-          const f = filter('moderation', {view: 'reviews', rs: 'all', ps: 'all' });
+  const urlSub = new URLSearchParams(location.search).get('sub') || PAGE.sub || '';
+  const defaultView = ['reviews', 'reports', 'contacts'].includes(urlSub) ? urlSub : 'reviews';
+  const f = filter('moderation', {view: defaultView, rs: 'all', ps: 'all', cs: 'all', cq: '' });
+  const allContacts = d.contacts || [];
   const reviews = d.reviews.filter((r) => f.rs === 'all' || r.moderationStatus === f.rs);
   const reports = d.reports.filter((r) => f.ps === 'all' || r.status === f.ps);
+  const cq = (f.cq || '').trim().toLowerCase();
+  const contacts = allContacts
+    .filter((c) => f.cs === 'all' || (f.cs === 'resolved' ? c.status === 'resolved' : c.status !== 'resolved'))
+    .filter((c) => !cq || `${c.name} ${c.email} ${c.phone} ${c.topic} ${c.message}`.toLowerCase().includes(cq));
+  const pendingRevCount = d.reviews.filter((r) => r.moderationStatus === 'pending').length;
+  const openRepCount = d.reports.filter((r) => ['open', 'reviewing'].includes(r.status)).length;
+  const openContactCount = allContacts.filter((c) => c.status !== 'resolved').length;
+  const newContactCount = allContacts.filter((c) => c.status === 'new').length;
+  const resolvedContactCount = allContacts.filter((c) => c.status === 'resolved').length;
+
+  const refreshModAndBadges = async () => {
+    delete C.moderation;
+    delete C.overview;
+    try {
+      const ov = await api('admin', 'overview');
+      C.overview = ov;
+      updateAdminSidebarBadges(ov);
+    } catch {}
+    render();
+  };
+
+  const openContactReplyModal = (c) => {
+    const m = modal(
+      `<span class="flex items-center gap-2"><i class="ri-mail-send-line text-primary-600"></i> Phản hồi đơn liên hệ #${c.id}</span>`,
+      `<form id="ct-reply-form" class="space-y-4">
+        <div class="rounded-lg border border-background-200 bg-background-50 p-3 text-xs space-y-1">
+          <p class="font-bold text-foreground-950">${esc(c.name)} <span class="font-normal text-foreground-500">· ${esc(c.email)}${c.phone ? ' · ' + esc(c.phone) : ''}</span></p>
+          <p class="font-semibold text-primary-700">${esc(c.topic)}</p>
+          <p class="whitespace-pre-line text-foreground-700 pt-1">${esc(c.message)}</p>
+        </div>
+        <div>
+          <label class="${LABEL}">Nội dung phản hồi <span class="text-accent-600">*</span></label>
+          <textarea name="note" rows="4" class="${INPUT}" placeholder="Nhập nội dung trả lời gửi về email ${esc(c.email)}...">${esc(c.adminNote || '')}</textarea>
+          <p class="mt-1 text-xs text-foreground-500">Nội dung sẽ được gửi trực tiếp tới email <b>${esc(c.email)}</b> của khách hàng.</p>
+        </div>
+      </form>`,
+      `<button type="button" data-close class="${BTN_OUT}">Hủy</button><button type="button" data-ok class="${BTN}"><i class="ri-send-plane-line"></i>Gửi phản hồi</button>`,
+      'max-w-lg',
+    );
+    const btnOk = m.el.querySelector('[data-ok]');
+    btnOk.onclick = async () => {
+      const form = m.el.querySelector('#ct-reply-form');
+      const note = form.note.value.trim();
+      if (note.length < 3) return toast('Vui lòng nhập nội dung phản hồi (ít nhất 3 ký tự).', 'error');
+      setBusy(btnOk, true, 'Đang gửi...');
+      try {
+        const res = await api('admin', 'contact_update', { id: c.id, status: 'resolved', note, sendEmail: 1 });
+        m.close();
+        if (res.mailSent) {
+          toast('Đã gửi email phản hồi tới khách hàng!', 'success');
+        } else {
+          toast(`Đã lưu phản hồi nhưng gửi email thất bại: ${res.mailError || 'Kiểm tra lại Cấu hình Email (SMTP).'}`, 'warning');
+        }
+        await refreshModAndBadges();
+      } catch (err) {
+        toast(err.message || 'Không thể gửi phản hồi.', 'error');
+      } finally {
+        setBusy(btnOk, false);
+      }
+    };
+  };
+
           main().innerHTML = `
-          <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">${statCard('ri-time-line', 'Đánh giá chờ duyệt', d.reviews.filter((r) => r.moderationStatus === 'pending').length, '', 'accent')}${statCard('ri-eye-off-line', 'Đánh giá đã ẩn', d.reviews.filter((r) => r.moderationStatus === 'hidden').length, '', 'neutral')}${statCard('ri-flag-line', 'Báo cáo mới', d.reports.filter((r) => r.status === 'open').length, '', 'accent')}${statCard('ri-checkbox-circle-line', 'Báo cáo đã xử lý', d.reports.filter((r) => r.status === 'resolved').length)}</div>
-          <div class="mt-5 mb-4 flex rounded-md border border-background-300 bg-white p-0.5 sm:inline-flex">${[['reviews', 'Đánh giá của khách'], ['reports', 'Báo cáo vi phạm']].map(([k, l]) => `<button type="button" data-view="${k}" class="flex-1 whitespace-nowrap rounded px-4 py-2 text-sm font-semibold ${f.view === k ? 'bg-primary-500 text-white' : 'text-foreground-700'}">${l}</button>`).join('')}</div>
+          <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">${statCard('ri-time-line', 'Đánh giá chờ duyệt', pendingRevCount, '', 'accent')}${statCard('ri-flag-line', 'Báo cáo mới', d.reports.filter((r) => r.status === 'open').length, '', 'accent')}${statCard('ri-mail-unread-line', 'Liên hệ mới', newContactCount, `${allContacts.length} tổng cộng`, 'accent')}${statCard('ri-mail-check-line', 'Liên hệ đã phản hồi', resolvedContactCount)}</div>
+          <div class="mt-5 mb-4 flex flex-wrap rounded-md border border-background-300 bg-white p-0.5 sm:inline-flex">${[['reviews', 'Đánh giá của khách', pendingRevCount], ['reports', 'Báo cáo vi phạm', openRepCount], ['contacts', 'Liên hệ của khách', openContactCount]].map(([k, l, cnt]) => `<button type="button" data-view="${k}" class="flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded px-4 py-2 text-sm font-semibold ${f.view === k ? 'bg-primary-500 text-white' : 'text-foreground-700'}">${l}${cnt > 0 ? `<span class="rounded-full px-1.5 py-0.5 text-[11px] font-bold ${f.view === k ? 'bg-white/20 text-white' : 'bg-accent-100 text-accent-800'}">${cnt}</span>` : ''}</button>`).join('')}</div>
           ${f.view === 'reviews' ? `
     <div class="mb-3 flex flex-wrap gap-2">${[['all', 'Tất cả'], ...Object.entries(MSTATUS).map(([k, [l]]) => [k, l])].map(([k, l]) => `<button type="button" data-rs="${k}" class="${chip(f.rs === k)}">${l}</button>`).join('')}</div>
     <div class="space-y-3">${reviews.map((r) => `<article class="${CARD} p-4"><div class="flex flex-wrap items-start justify-between gap-2"><div><p class="text-sm font-semibold">${esc(r.name)} <span class="text-accent-500">${'★'.repeat(r.rating)}</span></p><p class="text-xs text-foreground-500">${esc(r.courtName)} · ${esc(r.dateLabel)}${r.verified ? ' · Đã chơi' : ''}</p></div><span class="rounded-full px-2.5 py-1 text-[11px] font-semibold ${MSTATUS[r.moderationStatus][1]}">${MSTATUS[r.moderationStatus][0]}</span></div>
       <p class="mt-2 text-sm text-foreground-800">${esc(r.comment)}</p>
       ${r.moderationNote ? `<p class="mt-2 rounded bg-background-100 px-2.5 py-1.5 text-xs text-foreground-600"><i class="ri-sticky-note-line"></i> ${esc(r.moderationNote)}${r.moderatedBy ? ` — ${esc(r.moderatedBy)}` : ''}</p>` : ''}
       <div class="mt-3 flex gap-1.5">${r.moderationStatus !== 'approved' ? `<button type="button" data-approve="${r.id}" class="${BTN_SM_PRI}"><i class="ri-eye-line"></i>Cho hiển thị</button>` : ''}${r.moderationStatus !== 'hidden' ? `<button type="button" data-hide="${r.id}" class="${BTN_SM_DANGER}"><i class="ri-eye-off-line"></i>Ẩn đánh giá</button>` : ''}</div></article>`).join('') || emptyState('ri-star-smile-line', 'Không có đánh giá phù hợp')}</div>`
-            : `
+            : f.view === 'reports' ? `
     <div class="mb-3 flex flex-wrap gap-2">${[['all', 'Tất cả'], ...Object.entries(RSTATUS).map(([k, [l]]) => [k, l])].map(([k, l]) => `<button type="button" data-ps="${k}" class="${chip(f.ps === k)}">${l}<span class="opacity-75">${d.reports.filter((r) => k === 'all' || r.status === k).length}</span></button>`).join('')}</div>
     <div class="space-y-3">${reports.map((r) => `<article class="${CARD} p-4"><div class="flex flex-wrap items-start justify-between gap-2"><div><p class="text-sm font-semibold"><i class="ri-flag-2-fill text-accent-600"></i> ${esc(r.reason)}</p><p class="text-xs text-foreground-500">${TTYPE[r.targetType]}: <b>${esc(r.targetLabel)}</b> · Người báo: ${esc(r.reporterName)}${r.reporterContact ? ` (${esc(r.reporterContact)})` : ''} · ${formatDateTime(r.createdAt)}</p></div><div class="flex items-center gap-2"><span class="text-xs ${SEV[r.severity][1]}">Mức ${SEV[r.severity][0]}</span><span class="rounded-full px-2.5 py-1 text-[11px] font-semibold ${RSTATUS[r.status][1]}">${RSTATUS[r.status][0]}</span></div></div>
       ${r.detail ? `<p class="mt-2 text-sm text-foreground-700">${esc(r.detail)}</p>` : ''}
       ${r.reviewComment ? `<div class="mt-2.5 rounded-md border-l-4 border-accent-400 bg-background-100 p-2.5 text-xs text-foreground-800"><p class="font-semibold text-foreground-950">${esc(r.reviewAuthor)} <span class="text-accent-600">${'★'.repeat(r.reviewRating)}</span> · Trạng thái: ${MSTATUS[r.reviewModStatus]?.[0] || r.reviewModStatus}</p><p class="mt-1 italic text-foreground-700">"${esc(r.reviewComment)}"</p></div>` : ''}
       ${r.resolutionNote ? `<p class="mt-2 rounded bg-primary-50 px-2.5 py-1.5 text-xs text-primary-800"><b>Kết quả:</b> ${esc(r.resolutionNote)}${r.resolvedAt ? ` · ${formatDateTime(r.resolvedAt)}` : ''}</p>` : ''}
-      <div class="mt-3 flex flex-wrap gap-1.5">${r.status === 'open' ? `<button type="button" data-rp="${r.id}" data-to="reviewing" class="${BTN_SM}"><i class="ri-hand-heart-line"></i>Tiếp nhận</button>` : ''}${['open', 'reviewing'].includes(r.status) ? `<button type="button" data-rp="${r.id}" data-to="resolved" class="${BTN_SM_PRI}"><i class="ri-check-line"></i>Đã xử lý</button>${r.targetType === 'review' && r.reviewModStatus !== 'hidden' ? `<button type="button" data-rp="${r.id}" data-to="resolved" data-hide="1" class="${BTN_SM_DANGER}"><i class="ri-eye-off-line"></i>Ẩn review & Đã xử lý</button>` : ''}<button type="button" data-rp="${r.id}" data-to="rejected" class="${BTN_SM}"><i class="ri-close-line"></i>Bác bỏ</button>` : `<button type="button" data-rp="${r.id}" data-to="open" class="${BTN_SM}"><i class="ri-arrow-go-back-line"></i>Mở lại</button>`}</div></article>`).join('') || emptyState('ri-flag-line', 'Không có báo cáo')}</div>`}`;
+      <div class="mt-3 flex flex-wrap gap-1.5">${r.status === 'open' ? `<button type="button" data-rp="${r.id}" data-to="reviewing" class="${BTN_SM}"><i class="ri-hand-heart-line"></i>Tiếp nhận</button>` : ''}${['open', 'reviewing'].includes(r.status) ? `<button type="button" data-rp="${r.id}" data-to="resolved" class="${BTN_SM_PRI}"><i class="ri-check-line"></i>Đã xử lý</button>${r.targetType === 'review' && r.reviewModStatus !== 'hidden' ? `<button type="button" data-rp="${r.id}" data-to="resolved" data-hide="1" class="${BTN_SM_DANGER}"><i class="ri-eye-off-line"></i>Ẩn review & Đã xử lý</button>` : ''}<button type="button" data-rp="${r.id}" data-to="rejected" class="${BTN_SM}"><i class="ri-close-line"></i>Bác bỏ</button>` : `<button type="button" data-rp="${r.id}" data-to="open" class="${BTN_SM}"><i class="ri-arrow-go-back-line"></i>Mở lại</button>`}</div></article>`).join('') || emptyState('ri-flag-line', 'Không có báo cáo')}</div>`
+            : `
+    <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+      <div class="flex flex-wrap gap-2">${[['all', 'Tất cả'], ['new', 'Chưa phản hồi'], ['resolved', 'Đã phản hồi']].map(([k, l]) => `<button type="button" data-cs="${k}" class="${chip(f.cs === k)}">${l}<span class="opacity-75">${allContacts.filter((c) => k === 'all' || (k === 'resolved' ? c.status === 'resolved' : c.status !== 'resolved')).length}</span></button>`).join('')}</div>
+      <div class="w-full sm:w-72">${search('ct-q', f.cq, 'Tìm theo tên, email, SĐT, chủ đề...')}</div>
+    </div>
+    <div class="space-y-3">${contacts.map((c) => {
+      const st = CONTACT_STATUS[c.status] || CONTACT_STATUS.new;
+      return `<article class="${CARD} p-4">
+        <div class="flex flex-wrap items-start justify-between gap-2">
+          <div class="min-w-0">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="rounded bg-primary-50 px-2 py-0.5 text-xs font-bold text-primary-700">${esc(c.topic || 'Liên hệ')}</span>
+              <span class="text-sm font-bold text-foreground-950">${esc(c.name)}</span>
+              <span class="text-xs text-foreground-400">#${c.id}</span>
+            </div>
+            <p class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-foreground-500">
+              <span><i class="ri-mail-line"></i> <a href="mailto:${esc(c.email)}" class="text-primary-700 hover:underline">${esc(c.email)}</a></span>
+              ${c.phone ? `<span><i class="ri-phone-line"></i> <a href="tel:${esc(c.phone.replace(/\s+/g, ''))}" class="text-primary-700 hover:underline">${esc(c.phone)}</a></span>` : ''}
+              <span><i class="ri-time-line"></i> ${formatDateTime(c.createdAt)}</span>
+            </p>
+          </div>
+          <div class="flex items-center gap-1.5">
+            ${c.mailSent ? '<span class="rounded-full bg-primary-50 px-2 py-0.5 text-[11px] font-semibold text-primary-700"><i class="ri-mail-check-line"></i> Đã gửi mail</span>' : ''}
+            <span class="rounded-full px-2.5 py-1 text-[11px] font-semibold ${st[1]}">${st[0]}</span>
+          </div>
+        </div>
+        <p class="mt-2.5 whitespace-pre-line rounded-md bg-background-50 px-3 py-2.5 text-sm leading-relaxed text-foreground-800">${esc(c.message)}</p>
+        ${c.adminNote ? `<div class="mt-2.5 rounded-md border-l-4 border-primary-500 bg-primary-50/70 px-3 py-2 text-xs text-primary-900"><p class="font-semibold"><i class="ri-reply-line"></i> Phản hồi${c.repliedBy ? ` bởi ${esc(c.repliedBy)}` : ''}${c.repliedAt ? ` · ${formatDateTime(c.repliedAt)}` : ''}</p><p class="mt-1 whitespace-pre-line">${esc(c.adminNote)}</p></div>` : ''}
+        <div class="mt-3 flex flex-wrap gap-1.5">
+          <button type="button" data-ct-reply="${c.id}" class="${BTN_SM_PRI}"><i class="ri-reply-line"></i>${c.status === 'resolved' ? 'Phản hồi lại' : 'Phản hồi'}</button>
+        </div>
+      </article>`;
+    }).join('') || emptyState('ri-mail-open-line', 'Chưa có đơn liên hệ nào phù hợp')}</div>`}`;
   const root = main();
-  on(root, 'click', '[data-view]', (e, el) => { f.view = el.dataset.view; render(); });
+  on(root, 'click', '[data-view]', (e, el) => {
+    f.view = el.dataset.view;
+    const u = new URL(location.href);
+    u.searchParams.set('tab', 'moderation');
+    u.searchParams.set('sub', f.view);
+    history.replaceState({}, '', u);
+    render();
+  });
   on(root, 'click', '[data-rs]', (e, el) => { f.rs = el.dataset.rs; render(); });
   on(root, 'click', '[data-ps]', (e, el) => { f.ps = el.dataset.ps; render(); });
-  on(root, 'click', '[data-approve]', (e, el) => run(api('admin', 'review_moderate', { id: el.dataset.approve, status: 'approved' }), 'Đánh giá đã hiển thị.', 'moderation'));
+  on(root, 'click', '[data-cs]', (e, el) => { f.cs = el.dataset.cs; render(); });
+  const ctSearch = root.querySelector('#ct-q');
+  if (ctSearch) {
+    ctSearch.oninput = (e) => {
+      f.cq = e.target.value;
+      const pos = e.target.selectionStart;
+      render().then(() => {
+        const inp = main().querySelector('#ct-q');
+        if (inp) { inp.focus(); inp.setSelectionRange(pos, pos); }
+      });
+    };
+  }
+  on(root, 'click', '[data-ct-reply]', (e, el) => {
+    const c = allContacts.find((x) => String(x.id) === String(el.dataset.ctReply));
+    if (c) openContactReplyModal(c);
+  });
+  on(root, 'click', '[data-approve]', async (e, el) => {
+    await run(api('admin', 'review_moderate', { id: el.dataset.approve, status: 'approved' }), 'Đánh giá đã hiển thị.');
+    await refreshModAndBadges();
+  });
   on(root, 'click', '[data-hide]', async (e, el) => {
     if (el.disabled || el.dataset.busy === '1') return;
           el.dataset.busy = '1';
           try {
       const note = await askNote('Ẩn đánh giá', 'Lý do ẩn (lưu trong ghi chú kiểm duyệt)', {min: 5, confirm: 'Ẩn đánh giá', danger: true });
-          if (note !== null) await run(api('admin', 'review_moderate', {id: el.dataset.hide, status: 'hidden', note }), 'Đã ẩn đánh giá.', 'moderation');
+          if (note !== null) {
+            await run(api('admin', 'review_moderate', {id: el.dataset.hide, status: 'hidden', note }), 'Đã ẩn đánh giá.');
+            await refreshModAndBadges();
+          }
     } finally {
             el.dataset.busy = '0';
     }
@@ -1697,7 +1825,8 @@ const KIND = {banner: ['Banner', 'ri-image-line'], news: ['Tin tức', 'ri-newsp
         note = await askNote(promptTitle, 'Nội dung', { min: 3, value: rep?.resolutionNote || (hideReview ? 'Đánh giá vi phạm tiêu chuẩn cộng đồng, đã ẩn khỏi trang sân.' : '') });
         if (note === null) return;
       }
-      await run(api('admin', 'report_update', { id: rep.id, status: to, note, hideReview: hideReview ? 1 : 0 }), 'Đã cập nhật báo cáo.', 'moderation');
+      await run(api('admin', 'report_update', { id: rep.id, status: to, note, hideReview: hideReview ? 1 : 0 }), 'Đã cập nhật báo cáo.');
+      await refreshModAndBadges();
     } finally {
       el.dataset.busy = '0';
     }
@@ -1854,7 +1983,7 @@ const getAdminSub = (tab, def) => {
       const m = modal('Tạo phiếu đối soát chuyển tiền chủ sân', `<form id="po-form" class="space-y-3">
             <div><label class="${LABEL}">Chủ sân</label><select name="ownerId" class="${INPUT}">${data.owners.map((o) => `<option value="${o.id}" data-rev="${o.onlineRevenue}">${esc(o.name)} (Online: ${money(o.onlineRevenue)})</option>`).join('')}</select></div>
             <div class="grid grid-cols-2 gap-3">
-              <div><label class="${LABEL}">Kỳ đối soát</label><input name="periodLabel" value="Tháng ${TODAY.slice(5, 7)}/${TODAY.slice(0, 4)}" class="${INPUT}"></div>
+              <div><label class="${LABEL}">Kỳ đối soát</label><input name="periodLabel" data-i18n-value value="Tháng ${TODAY.slice(5, 7)}/${TODAY.slice(0, 4)}" class="${INPUT}"></div>
               <div><label class="${LABEL}">Phí nền tảng (%)</label><input type="number" name="commissionRate" min="0" max="50" value="5" class="${INPUT}"></div>
             </div>
             <div><label class="${LABEL}">Doanh thu đối soát (đ)</label><input type="number" name="grossAmount" min="10000" step="10000" value="${data.owners[0]?.onlineRevenue || 1000000}" class="${INPUT}"></div>
@@ -2188,6 +2317,133 @@ async function renderSitemapReports() {
           delete C.sys_settings;
           await run(api('admin', 'settings_save', formData(e.target)), 'Đã lưu thông tin website.');
       };
+    } else if (sub === 'mail') {
+      const mailEnabled = String(cfg.mail_enabled ?? '1') !== '0';
+      const passSrcLabel = cfg.smtp_pass_source === 'db' ? 'Đã lưu trong CSDL' : (cfg.smtp_pass_source === 'env' ? 'Đang lấy từ file .env' : 'Chưa cấu hình');
+      main().innerHTML = `<div class="max-w-2xl space-y-5">
+        <div class="${CARD} p-5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2.5">
+              <span class="flex h-10 w-10 items-center justify-center rounded-lg ${cfg.mail_configured && mailEnabled ? 'bg-primary-50 text-primary-600' : 'bg-accent-50 text-accent-600'}"><i class="ri-mail-settings-line text-xl"></i></span>
+              <div>
+                <h3 class="font-heading text-base font-bold text-foreground-950">Cấu hình máy chủ Email (SMTP)</h3>
+                <p class="text-xs text-foreground-500">Áp dụng cho email xác nhận đặt sân, vé QR, mã OTP, đơn liên hệ và duyệt chủ sân.</p>
+              </div>
+            </div>
+            <span class="rounded-full px-2.5 py-1 text-xs font-semibold ${cfg.mail_configured && mailEnabled ? 'bg-primary-50 text-primary-700' : 'bg-accent-50 text-accent-800'}">
+              ${cfg.mail_configured ? (mailEnabled ? 'Sẵn sàng gửi mail' : 'Đang tạm tắt') : 'Thiếu thông tin SMTP'}
+            </span>
+          </div>
+          <form id="sys-mail-form" class="mt-5 space-y-4">
+            <label class="flex cursor-pointer items-center gap-2.5 rounded-md border border-background-200 bg-background-50 px-3.5 py-2.5 text-sm font-medium text-foreground-800">
+              <input type="checkbox" name="mail_enabled" value="1" ${mailEnabled ? 'checked' : ''} class="h-4 w-4 accent-primary-600">
+              <span>Bật tính năng gửi email tự động trên toàn hệ thống</span>
+            </label>
+            <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div>
+                <label class="${LABEL}">Máy chủ SMTP (Host)</label>
+                <input name="smtp_host" value="${esc(cfg.smtp_host || 'smtp.gmail.com')}" placeholder="smtp.gmail.com" class="${INPUT}" required>
+              </div>
+              <div>
+                <label class="${LABEL}">Cổng SMTP (Port)</label>
+                <input type="number" name="smtp_port" value="${esc(cfg.smtp_port || '587')}" placeholder="587" min="1" max="65535" class="${INPUT}" required>
+                <p class="mt-1 text-[11px] text-foreground-500">587 (STARTTLS — khuyên dùng) hoặc 465 (SSL).</p>
+              </div>
+              <div>
+                <label class="${LABEL}">Email gửi đi (SMTP User)</label>
+                <input type="email" name="smtp_user" value="${esc(cfg.smtp_user || '')}" placeholder="yourmail@gmail.com" class="${INPUT}">
+              </div>
+              <div>
+                <label class="${LABEL}">Mật khẩu ứng dụng (App Password)</label>
+                <div class="relative">
+                  <input type="password" name="smtp_pass" autocomplete="new-password" placeholder="${cfg.smtp_pass_configured ? '•••••••••••• (Để trống nếu giữ nguyên)' : 'Nhập 16 ký tự App Password Gmail'}" class="${INPUT} pr-10">
+                  <button type="button" id="toggle-smtp-pass" class="absolute right-2.5 top-1/2 -translate-y-1/2 text-foreground-400 hover:text-foreground-700" aria-label="Hiện/ẩn mật khẩu"><i class="ri-eye-line"></i></button>
+                </div>
+                <p class="mt-1 text-[11px] text-foreground-500">Trạng thái mật khẩu: <b>${passSrcLabel}</b>. Dùng App Password của Google Account (không dùng mật khẩu đăng nhập thường).</p>
+              </div>
+              <div>
+                <label class="${LABEL}">Tên người gửi hiển thị</label>
+                <input name="smtp_from_name" value="${esc(cfg.smtp_from_name || 'Đặt Sân BMT 24H')}" placeholder="Đặt Sân BMT 24H" class="${INPUT}">
+              </div>
+              <div>
+                <label class="${LABEL}">Email nhận thông báo quản trị</label>
+                <input name="mail_admin_notify" value="${esc(cfg.mail_admin_notify || '')}" placeholder="${esc(cfg.smtp_user || 'admin@example.com')}" class="${INPUT}">
+                <p class="mt-1 text-[11px] text-foreground-500">Nhận thông báo khi khách gửi liên hệ mới (có thể nhập nhiều email, cách nhau dấu phẩy; để trống sẽ gửi về Email SMTP).</p>
+              </div>
+            </div>
+            <div class="flex justify-end pt-1"><button type="submit" class="${BTN}"><i class="ri-save-line"></i>Lưu cấu hình Email</button></div>
+          </form>
+        </div>
+
+        <div class="${CARD} p-5">
+          <h4 class="font-heading text-sm font-bold text-foreground-950 flex items-center gap-2"><i class="ri-send-plane-2-line text-primary-600"></i>Kiểm tra gửi Email thật</h4>
+          <p class="mt-1 text-xs text-foreground-500">Gửi một email thử nghiệm bằng thông số đang điền ở trên để xác nhận kết nối SMTP hoạt động.</p>
+          <div class="mt-3 flex flex-col gap-2 sm:flex-row">
+            <input type="email" id="mail-test-to" value="${esc(cfg.mail_admin_notify?.split(/[,\s;]+/)[0] || cfg.smtp_user || cfg.current_admin_email || '')}" placeholder="Nhập email nhận thư thử..." class="${INPUT} flex-1">
+            <button type="button" id="btn-mail-test" class="${BTN_OUT} whitespace-nowrap"><i class="ri-mail-send-line"></i>Gửi email kiểm tra</button>
+          </div>
+          <div id="mail-test-result" class="hidden mt-3 rounded-lg p-3 text-xs"></div>
+        </div>
+      </div>`;
+
+      const mailForm = main().querySelector('#sys-mail-form');
+      const passInp = mailForm.querySelector('input[name="smtp_pass"]');
+      const toggleBtn = mailForm.querySelector('#toggle-smtp-pass');
+      if (toggleBtn && passInp) {
+        toggleBtn.onclick = () => {
+          const isPwd = passInp.type === 'password';
+          passInp.type = isPwd ? 'text' : 'password';
+          toggleBtn.innerHTML = isPwd ? '<i class="ri-eye-off-line"></i>' : '<i class="ri-eye-line"></i>';
+        };
+      }
+      mailForm.onsubmit = async (e) => {
+        e.preventDefault();
+        const fd = formData(e.target);
+        fd.mail_enabled = mailForm.mail_enabled.checked ? '1' : '0';
+        if (!fd.smtp_pass) delete fd.smtp_pass;
+        delete C.sys_settings;
+        await run(api('admin', 'settings_save', fd), 'Đã lưu cấu hình Email SMTP.', 'sys_settings');
+        render();
+      };
+      const btnTest = main().querySelector('#btn-mail-test');
+      const resBox = main().querySelector('#mail-test-result');
+      if (btnTest) {
+        btnTest.onclick = async () => {
+          const toEmail = (main().querySelector('#mail-test-to')?.value || '').trim();
+          if (!toEmail || !toEmail.includes('@')) return toast('Vui lòng nhập email nhận thư thử hợp lệ.', 'error');
+          setBusy(btnTest, true, 'Đang gửi thử...');
+          resBox.classList.add('hidden');
+          try {
+            const fd = formData(mailForm);
+            const payload = {
+              to_email: toEmail,
+              smtp_host: fd.smtp_host,
+              smtp_port: fd.smtp_port,
+              smtp_user: fd.smtp_user,
+              smtp_from_name: fd.smtp_from_name,
+            };
+            if (fd.smtp_pass) payload.smtp_pass = fd.smtp_pass;
+            const res = await api('admin', 'mail_test', payload);
+            resBox.classList.remove('hidden');
+            if (res.ok) {
+              resBox.className = 'mt-3 rounded-lg border border-primary-200 bg-primary-50 p-3 text-xs text-primary-900 space-y-1';
+              resBox.innerHTML = `<div class="font-bold flex items-center gap-1.5"><i class="ri-checkbox-circle-fill text-primary-600"></i> ${esc(res.message || 'Gửi email kiểm tra thành công!')}</div>`;
+              toast('Gửi email kiểm tra thành công!', 'success');
+            } else {
+              resBox.className = 'mt-3 rounded-lg border border-accent-200 bg-accent-50 p-3 text-xs text-accent-900 space-y-1';
+              resBox.innerHTML = `<div class="font-bold flex items-center gap-1.5"><i class="ri-close-circle-fill text-accent-600"></i> Gửi email thất bại</div><div>${esc(res.error || 'Không thể kết nối máy chủ SMTP.')}</div>`;
+              toast('Gửi email kiểm tra thất bại.', 'error');
+            }
+          } catch (err) {
+            resBox.classList.remove('hidden');
+            resBox.className = 'mt-3 rounded-lg border border-accent-200 bg-accent-50 p-3 text-xs text-accent-900';
+            resBox.innerHTML = `<div class="font-bold">Lỗi kiểm tra Email:</div><div>${esc(err.message || 'Lỗi máy chủ')}</div>`;
+            toast(err.message || 'Lỗi kiểm tra Email', 'error');
+          } finally {
+            setBusy(btnTest, false);
+          }
+        };
+      }
     } else if (sub === 'payment') {
             main().innerHTML = `<form id="sys-pay-form" class="${CARD} p-6 space-y-4 max-w-2xl">
         <h3 class="font-heading text-base font-bold text-foreground-950">Cổng thanh toán VietQR &amp; Tiền cọc</h3>
@@ -2224,6 +2480,7 @@ async function renderSitemapReports() {
           'settings',
           [
           ['general', 'Thông tin website', 'ri-global-line'],
+          ['mail', 'Cấu hình Email', 'ri-mail-settings-line'],
           ['payment', 'Cổng thanh toán', 'ri-bank-card-line'],
           ['policy', 'Chính sách chung', 'ri-shield-check-line'],
           ['audit', 'Nhật ký thao tác', 'ri-history-line'],
@@ -2288,7 +2545,7 @@ function updateAdminSidebarBadges(d) {
     }
   };
   set('bookings', d.statuses?.pending || 0);
-  set('moderation', (d.totals?.openReports || 0) + (d.totals?.pendingReviews || 0));
+  set('moderation', (d.totals?.openReports || 0) + (d.totals?.pendingReviews || 0) + (d.totals?.openContacts || 0));
   set('accounts', d.totals?.pendingOwnerRequests || 0);
   set('owners', d.totals?.pendingOwnerRequests || 0);
 }
@@ -2316,13 +2573,13 @@ const adminBellCtrl = mountDashboardNotificationBell({
         href: '/quan-tri?tab=accounts&sub=owners',
       });
     }
-    const modCount = (t.openReports || 0) + (t.pendingReviews || 0);
+    const modCount = (t.openReports || 0) + (t.pendingReviews || 0) + (t.openContacts || 0);
     if (modCount > 0) {
       items.push({
         icon: 'ri-shield-check-line text-accent-600',
-        title: `${modCount} khiếu nại & đánh giá chờ kiểm duyệt`,
-        desc: `${t.openReports || 0} khiếu nại đang mở · ${t.pendingReviews || 0} đánh giá mới.`,
-        href: '/quan-tri?tab=moderation',
+        title: `${modCount} khiếu nại, đánh giá & liên hệ chờ xử lý`,
+        desc: `${t.openReports || 0} khiếu nại · ${t.pendingReviews || 0} đánh giá · ${t.openContacts || 0} liên hệ mới.`,
+        href: t.openContacts > 0 && !(t.openReports || t.pendingReviews) ? '/quan-tri?tab=moderation&sub=contacts' : '/quan-tri?tab=moderation',
       });
     }
     if (st.pending > 0) {

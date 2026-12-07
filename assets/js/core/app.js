@@ -2,7 +2,7 @@
  * Script chạy trên MỌI trang: thanh menu, giao diện sáng/tối, ngôn ngữ, đăng xuất.
  */
 import { $, $$, APP, api, toast, url } from './ui.js';
-import { applyLanguage, getStoredLanguage, initDomLanguage, persistLanguage, watchDomChanges } from '../i18n/domTranslator.js?v=20261204_03';
+import { applyLanguage, getStoredLanguage, initDomLanguage, persistLanguage, watchDomChanges } from '../i18n/domTranslator.js?v=20261205_02';
 import { mountSiteNotificationBell } from './notificationCenter.js?v=20261203_04';
 
 // ---------------- Giao diện sáng / tối ----------------

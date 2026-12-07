@@ -580,7 +580,7 @@ function render_language_toggle(bool $tr = false, string $extra = ''): void
 {
     ?>
 <div role="group" aria-label="Ngôn ngữ" data-lang-group <?= $tr ? 'data-transparent="1"' : '' ?> <?= tcls($tr, 'border-white/35 bg-white/10', 'border-background-300 bg-background-100', 'flex h-9 items-center gap-0.5 rounded-md border p-0.5 transition-colors ' . $extra) ?>>
-  <button type="button" data-lang="vi" title="Tiếng Việt" class="flex h-full w-7 cursor-pointer items-center justify-center rounded text-xs font-bold tracking-wide transition-colors">VI</button>
+  <button type="button" data-lang="vi" title="Tiếng Việt" data-no-i18n class="flex h-full w-7 cursor-pointer items-center justify-center rounded text-xs font-bold tracking-wide transition-colors">VI</button>
   <button type="button" data-lang="en" title="English" class="flex h-full w-7 cursor-pointer items-center justify-center rounded text-xs font-bold tracking-wide transition-colors">EN</button>
 </div>
 <?php
@@ -660,7 +660,7 @@ function render_site_footer(): void
   </div>
   <div class="border-t border-background-200">
     <div class="w-full px-4 md:px-8 py-5 flex flex-col sm:flex-row items-center justify-between gap-3">
-      <p class="text-xs text-foreground-500">© <?= date('Y') ?> <span data-no-i18n><?= e($cfg['site_name'] ?: SITE_NAME) ?></span>. Tất cả các quyền được bảo lưu.</p>
+      <p class="text-xs text-foreground-500">© <?= date('Y') ?> <span data-i18n-romanize><?= e($cfg['site_name'] ?: SITE_NAME) ?></span>. Tất cả các quyền được bảo lưu.</p>
       <div class="flex flex-wrap items-center justify-center gap-5 text-xs text-foreground-500">
         <a href="<?= url('/gioi-thieu#chinh-sach') ?>" class="hover:text-primary-600 transition-colors">Chính sách đặt, hủy, hoàn cọc</a>
         <a href="<?= url('/gioi-thieu#faq') ?>" class="hover:text-primary-600 transition-colors">Câu hỏi thường gặp</a>

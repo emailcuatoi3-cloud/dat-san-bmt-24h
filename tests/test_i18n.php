@@ -68,6 +68,14 @@ $restoredPrice = i18n_unmask_numbers('Court price {{0}} for {{1}} minutes, {{2}}
 assert_i18n("Trả đúng giá trị gốc khi unmask", $restoredPrice === 'Court price 300.000đ for 15 minutes, 6 days 22:58:00 left');
 assert_i18n("Unmask từ chối bản dịch làm mất placeholder (trả về null)", i18n_unmask_numbers('Missing placeholder', $tokensPrice, array_keys($tokensPrice)) === null);
 
+$tokensDay = [];
+assert_i18n("Không che số của ngày trong tuần (Thứ 3)", i18n_mask_numbers('Tối Thứ 3 và thứ 6, còn 2 chỗ', $tokensDay) === 'Tối Thứ 3 và thứ 6, còn {{0}} chỗ');
+assert_i18n("Bỏ dấu tên riêng (Đắk Lắk -> Dak Lak)", i18n_romanize('Buôn Ma Thuột, Đắk Lắk') === 'Buon Ma Thuot, Dak Lak');
+assert_i18n("Nhận ra tên riêng, không nhầm với câu thường", i18n_is_proper_name('Trần Thu Hà') && !i18n_is_proper_name('Đặt sân ngay'));
+assert_i18n("Dịch được đoạn văn dài hơn 600 ký tự", i18n_should_skip(str_repeat('đặt sân ', 100)) === false);
+$batches = i18n_batches(array_fill(0, 5, str_repeat('a', 1500)), 40);
+assert_i18n("Chia lô AI theo tổng số ký tự", count($batches) === 3 && count($batches[0]) === 2);
+
 // ---------------------------------------------------------------------
 // TEST 3: Kiểm tra endpoint api/i18n.php?action=dump&rev=...
 // ---------------------------------------------------------------------

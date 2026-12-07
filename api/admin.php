@@ -244,6 +244,8 @@ run_api([
                 'reviewCount' => (int) ($revAgg['n'] ?? 0),
                 'openReports' => (int) q_val("SELECT COUNT(*) FROM reports WHERE status IN ('open','reviewing')"),
                 'pendingReviews' => (int) q_val("SELECT COUNT(*) FROM reviews WHERE moderation_status = 'pending'"),
+                'newContacts' => (int) q_val("SELECT COUNT(*) FROM contact_messages WHERE status = 'new'"),
+                'openContacts' => (int) q_val("SELECT COUNT(*) FROM contact_messages WHERE status IN ('new','in_progress')"),
                 'pendingOwnerRequests' => (int) q_val("SELECT COUNT(*) FROM owner_requests WHERE status = 'pending'"),
             ],
             'recentBookings' => array_map('map_booking', $recentRows),
@@ -870,7 +872,9 @@ run_api([
             );
         }
         audit('bookings', $status === 'confirmed' ? 'Duyệt đơn đặt sân' : 'Từ chối đơn đặt sân', $b['code'] . ' · ' . $b['court_name'], (string) $reason, $status === 'confirmed' ? 'success' : 'warning');
-        return map_booking(q_one(BOOKING_SELECT . ' WHERE b.id = ?', [$b['id']]));
+        $updated = map_booking(q_one(BOOKING_SELECT . ' WHERE b.id = ?', [$b['id']]));
+        @send_booking_status_email($updated, $status, (string) ($reason ?: ''), 'admin');
+        return $updated;
     },
 
     'invoices' => function () {
@@ -1105,9 +1109,26 @@ run_api([
             'reviewModStatus' => $r['review_mod_status'] ?? '',
         ], $reportsRaw);
 
+        $contactsRaw = q_all('SELECT * FROM contact_messages ORDER BY FIELD(status, "new", "in_progress", "resolved"), created_at DESC');
+        $contacts = array_map(fn($c) => [
+            'id' => (int) $c['id'],
+            'name' => (string) $c['name'],
+            'phone' => (string) $c['phone'],
+            'email' => (string) $c['email'],
+            'topic' => (string) $c['topic'],
+            'message' => (string) $c['message'],
+            'status' => (string) ($c['status'] ?: 'new'),
+            'adminNote' => (string) ($c['admin_note'] ?? ''),
+            'repliedBy' => (string) ($c['replied_by'] ?? ''),
+            'repliedAt' => $c['replied_at'] ? iso($c['replied_at']) : null,
+            'mailSent' => !empty($c['mail_sent']),
+            'createdAt' => iso($c['created_at']),
+        ], $contactsRaw);
+
         return [
             'reviews' => $reviews,
             'reports' => $reports,
+            'contacts' => $contacts,
         ];
     },
 
@@ -1161,6 +1182,53 @@ run_api([
         if ($ownerId > 0) {
             push_notification($ownerId, "{$labels[$status]}: {$r['target_label']}", $note ?: 'Quản trị viên đã cập nhật trạng thái xử lý khiếu nại.', 'system', '/chu-san?tab=customers&sub=complaints', null, 'owner');
         }
+        return true;
+    },
+
+    'contact_update' => function () {
+        need('moderation');
+        $id = in_int('id');
+        $c = q_one('SELECT * FROM contact_messages WHERE id = ?', [$id]) ?: fail('Không tìm thấy đơn liên hệ.');
+        $status = in_array(in_str('status'), ['new', 'in_progress', 'resolved'], true) ? in_str('status') : 'in_progress';
+        $note = mb_substr(in_str('note'), 0, 2000);
+        $sendEmail = !empty(input()['sendEmail']);
+        $actor = admin_access()['actorName'] ?: 'Quản trị viên';
+
+        if ($sendEmail && mb_strlen($note) < 3) {
+            fail('Vui lòng nhập nội dung phản hồi trước khi gửi email cho khách.');
+        }
+
+        $mailSent = !empty($c['mail_sent']) ? 1 : 0;
+        $mailErr = null;
+        $justSent = false;
+        if ($sendEmail && $note !== '') {
+            $justSent = send_contact_reply_email($c, $note, $actor, $mailErr);
+            if ($justSent) $mailSent = 1;
+        }
+
+        $repliedAt = ($note !== '' || $status === 'resolved') ? now_sql() : ($c['replied_at'] ?? null);
+        $repliedBy = ($note !== '' || $status === 'resolved') ? $actor : ($c['replied_by'] ?? null);
+
+        q('UPDATE contact_messages SET status = ?, admin_note = ?, replied_by = ?, replied_at = ?, mail_sent = ? WHERE id = ?',
+            [$status, $note, $repliedBy, $repliedAt, $mailSent, $id]);
+
+        $labels = ['new' => 'Mở lại đơn liên hệ', 'in_progress' => 'Tiếp nhận đơn liên hệ', 'resolved' => 'Phản hồi & hoàn tất liên hệ'];
+        audit('moderation', $labels[$status], $c['name'] . ' · ' . $c['topic'], $note ?: $c['email'], $status === 'resolved' ? 'success' : 'info');
+
+        return [
+            'ok' => true,
+            'mailRequested' => $sendEmail,
+            'mailSent' => $justSent,
+            'mailError' => $mailErr,
+        ];
+    },
+
+    'contact_delete' => function () {
+        need('moderation');
+        $id = in_int('id');
+        $c = q_one('SELECT * FROM contact_messages WHERE id = ?', [$id]) ?: fail('Không tìm thấy đơn liên hệ.');
+        q('DELETE FROM contact_messages WHERE id = ?', [$id]);
+        audit('moderation', 'Xóa đơn liên hệ', $c['name'] . ' · ' . $c['topic'], $c['email'], 'warning');
         return true;
     },
 
@@ -1320,6 +1388,20 @@ run_api([
         $cfg['ai_model'] = $st['model'];
         $cfg['ai_base_url'] = $st['base_url'];
         $cfg['ai_key_configured'] = $st['configured'];
+
+        // Bổ sung siêu dữ liệu cấu hình Email SMTP (không trả mật khẩu thật ra trình duyệt)
+        $mailCfg = mail_resolve_config();
+        $cfg['mail_enabled'] = $mailCfg['enabled'] ? '1' : '0';
+        $cfg['smtp_host'] = $mailCfg['host'];
+        $cfg['smtp_port'] = (string) $mailCfg['port'];
+        $cfg['smtp_user'] = $mailCfg['user'];
+        $cfg['smtp_pass'] = '';
+        $cfg['smtp_from_name'] = $mailCfg['from_name'];
+        $cfg['mail_admin_notify'] = $mailCfg['admin_notify'];
+        $cfg['smtp_pass_configured'] = $mailCfg['pass'] !== '';
+        $cfg['smtp_pass_source'] = $mailCfg['pass_source'];
+        $cfg['mail_configured'] = $mailCfg['configured'];
+        $cfg['current_admin_email'] = (string) (current_user()['email'] ?? '');
         return $cfg;
     },
 
@@ -1327,14 +1409,24 @@ run_api([
         need('settings', 'ai');
         $in = input();
         $allowed = ['site_name', 'hotline', 'support_email', 'site_address', 'bank_id', 'bank_name', 'bank_account', 'bank_holder',
-            'deposit_rate', 'hold_minutes', 'cancel_cutoff_hours', 'general_policy', 'ai_enabled', 'ai_bot_name', 'ai_greeting',
+            'deposit_rate', 'hold_minutes', 'cancel_cutoff_hours', 'general_policy',
+            'mail_enabled', 'smtp_host', 'smtp_port', 'smtp_user', 'smtp_pass', 'smtp_from_name', 'mail_admin_notify',
+            'ai_enabled', 'ai_bot_name', 'ai_greeting',
             'ai_quick_replies', 'ai_fallback_reply', 'ai_custom_qa', 'ai_provider', 'ai_model', 'ai_base_url', 'ai_api_key'];
         $pairs = [];
         foreach ($allowed as $k) {
             if (array_key_exists($k, $in)) {
                 $val = is_array($in[$k]) ? j($in[$k]) : (string) $in[$k];
-                if ($k === 'ai_api_key' && (trim($val) === '' || str_contains($val, '***'))) {
+                if (($k === 'ai_api_key' || $k === 'smtp_pass') && (trim($val) === '' || str_contains($val, '***'))) {
                     continue;
+                }
+                if ($k === 'smtp_pass') {
+                    $val = preg_replace('/\s+/', '', $val);
+                } elseif (in_array($k, ['smtp_host', 'smtp_user', 'smtp_from_name', 'mail_admin_notify'], true)) {
+                    $val = trim($val);
+                } elseif ($k === 'smtp_port') {
+                    $p = (int) $val;
+                    $val = (string) ($p > 0 && $p <= 65535 ? $p : 587);
                 }
                 $pairs[$k] = $val;
             }
@@ -1342,9 +1434,27 @@ run_api([
         if ($pairs) {
             system_settings_save($pairs);
             $isAi = isset($pairs['ai_bot_name']) || isset($pairs['ai_enabled']) || isset($pairs['ai_custom_qa']) || isset($pairs['ai_provider']) || isset($pairs['ai_model']) || isset($pairs['ai_base_url']) || isset($pairs['ai_api_key']);
-            audit($isAi ? 'ai' : 'settings', $isAi ? 'Cập nhật cấu hình Chatbot AI' : 'Cập nhật cấu hình hệ thống', implode(', ', array_keys($pairs)), '', 'success');
+            $isMail = isset($pairs['mail_enabled']) || isset($pairs['smtp_host']) || isset($pairs['smtp_port']) || isset($pairs['smtp_user']) || isset($pairs['smtp_pass']) || isset($pairs['smtp_from_name']) || isset($pairs['mail_admin_notify']);
+            $auditLabel = $isAi ? 'Cập nhật cấu hình Chatbot AI' : ($isMail ? 'Cập nhật cấu hình Email SMTP' : 'Cập nhật cấu hình hệ thống');
+            $safeKeys = array_keys($pairs);
+            audit($isAi ? 'ai' : 'settings', $auditLabel, implode(', ', $safeKeys), '', 'success');
         }
         return true;
+    },
+
+    'mail_test' => function () {
+        need('settings');
+        $raw = input();
+        $toEmail = trim((string) ($raw['to_email'] ?? ''));
+        $override = [];
+        foreach (['smtp_host', 'smtp_port', 'smtp_user', 'smtp_pass', 'smtp_from_name', 'mail_admin_notify'] as $k) {
+            if (array_key_exists($k, $raw) && trim((string) $raw[$k]) !== '') {
+                $override[$k] = (string) $raw[$k];
+            }
+        }
+        $res = mail_test_connection($toEmail, $override ?: null);
+        audit('settings', 'Kiểm tra gửi Email SMTP', $toEmail ?: '(chưa nhập)', $res['ok'] ? ($res['message'] ?? 'Thành công') : ($res['error'] ?? 'Thất bại'), $res['ok'] ? 'success' : 'warning');
+        return $res;
     },
 
     'ai_test' => function () {

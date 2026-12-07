@@ -6,29 +6,53 @@
 $subjects = ['Tôi cần hỗ trợ đặt sân', 'Tôi muốn hợp tác cho thuê sân', 'Báo lỗi thông tin sân', 'Góp ý cải thiện nền tảng', 'Yêu cầu khác'];
 $status = $_GET['gui'] ?? '';
 $error = '';
-$old = ['full_name' => '', 'phone' => '', 'email' => '', 'subject' => $subjects[0], 'message' => ''];
+$u = current_user();
+$old = [
+    'full_name' => trim((string) ($u['full_name'] ?? '')),
+    'phone' => trim((string) ($u['phone'] ?? '')),
+    'email' => trim((string) ($u['email'] ?? '')),
+    'subject' => $subjects[0],
+    'message' => '',
+];
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     foreach ($old as $k => $v) $old[$k] = trim((string) ($_POST[$k] ?? ''));
     if (trim((string) ($_POST['website_alt'] ?? '')) !== '') redirect('/lien-he?gui=ok'); // bẫy chống spam
-    if (mb_strlen($old['full_name']) < 2) $error = 'Vui lòng nhập họ và tên.';
+    if ($old['full_name'] === '') $error = 'Vui lòng nhập họ và tên.';
+    elseif (mb_strlen($old['full_name']) < 2) $error = 'Họ và tên cần tối thiểu 2 ký tự.';
     elseif (!filter_var($old['email'], FILTER_VALIDATE_EMAIL)) $error = 'Email chưa đúng định dạng.';
-    elseif (mb_strlen($old['message']) < 5) $error = 'Vui lòng nhập nội dung yêu cầu.';
+    elseif ($old['message'] === '') $error = 'Vui lòng nhập nội dung yêu cầu.';
+    elseif (mb_strlen($old['message']) < 5) $error = 'Nội dung yêu cầu cần tối thiểu 5 ký tự.';
     else {
         $topic = in_array($old['subject'], $subjects, true) ? $old['subject'] : 'Yêu cầu khác';
+        $savedName = mb_substr($old['full_name'], 0, 120);
+        $savedPhone = mb_substr($old['phone'], 0, 30);
+        $savedMessage = mb_substr($old['message'], 0, 500);
         q('INSERT INTO contact_messages (name, phone, email, topic, message) VALUES (?,?,?,?,?)',
-            [mb_substr($old['full_name'], 0, 120), mb_substr($old['phone'], 0, 30), $old['email'], $topic, mb_substr($old['message'], 0, 500)]);
+            [$savedName, $savedPhone, $old['email'], $topic, $savedMessage]);
+        $contactId = (int) db()->lastInsertId();
         if (function_exists('notify_admins')) {
             notify_admins(
                 'Liên hệ mới: ' . $topic,
-                $old['full_name'] . ' (' . $old['email'] . '): ' . mb_substr($old['message'], 0, 140),
+                $savedName . ' (' . $old['email'] . '): ' . mb_substr($savedMessage, 0, 140),
                 'system',
-                '/quan-tri?tab=moderation',
+                '/quan-tri?tab=moderation&sub=contacts',
                 null,
-                ['kind' => 'contact'],
+                ['kind' => 'contact', 'contactId' => $contactId],
                 'moderation'
             );
         }
+        require_once __DIR__ . '/../includes/mailer.php';
+        $contactPayload = [
+            'id' => $contactId,
+            'name' => $savedName,
+            'phone' => $savedPhone,
+            'email' => $old['email'],
+            'topic' => $topic,
+            'message' => $savedMessage,
+        ];
+        @send_contact_received_email($contactPayload);
+        @send_contact_admin_email($contactPayload);
         redirect('/lien-he?gui=ok');
     }
 }

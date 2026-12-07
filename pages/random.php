@@ -49,7 +49,7 @@ function () {
           </button>
         </div>
       </div>
-      <textarea id="team-names" rows="4" maxlength="5000" class="mt-1.5 w-full box-border resize-y rounded-md border border-background-300 bg-background-50 px-3 py-2.5 text-sm text-foreground-950 placeholder:text-foreground-500 focus:border-primary-400 focus:outline-none" placeholder="Quân, Long, Hà, Minh...">Quân, Long, Hà, Minh, Trang, Đức, Vy, Khánh</textarea>
+      <textarea id="team-names" data-i18n-value="romanize" rows="4" maxlength="5000" class="mt-1.5 w-full box-border resize-y rounded-md border border-background-300 bg-background-50 px-3 py-2.5 text-sm text-foreground-950 placeholder:text-foreground-500 focus:border-primary-400 focus:outline-none" placeholder="Quân, Long, Hà, Minh...">Quân, Long, Hà, Minh, Trang, Đức, Vy, Khánh</textarea>
       <p id="split-error" class="mt-2 hidden items-center gap-1.5 text-xs font-medium text-accent-700"></p>
       <div class="mt-3 flex flex-wrap items-center gap-2">
         <button type="button" id="split-btn" class="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md bg-primary-500 px-4 py-2.5 text-sm font-bold text-white transition-colors hover:bg-primary-600"><i class="ri-shuffle-line" aria-hidden="true"></i><span>Chia đội</span></button>
@@ -120,7 +120,7 @@ function () {
           <div class="min-w-0">
             <label for="match-level" class="block text-xs font-semibold uppercase tracking-wide text-foreground-600">Trình độ / Phong cách</label>
             <div class="relative mt-1.5" id="match-level-wrap">
-              <input type="text" id="match-level" name="level" maxlength="80" autocomplete="off" value="Trung bình khá, có chút kèo nước" placeholder="Chọn mẫu hoặc tự ghi..." class="w-full rounded-md border border-background-300 bg-background-50 py-2 pl-3 pr-9 text-sm text-foreground-950 placeholder:text-foreground-400 focus:border-primary-500 focus:bg-background-100 focus:outline-none">
+              <input type="text" id="match-level" data-i18n-value name="level" maxlength="80" autocomplete="off" value="Trung bình khá, có chút kèo nước" placeholder="Chọn mẫu hoặc tự ghi..." class="w-full rounded-md border border-background-300 bg-background-50 py-2 pl-3 pr-9 text-sm text-foreground-950 placeholder:text-foreground-400 focus:border-primary-500 focus:bg-background-100 focus:outline-none">
               <button type="button" id="match-level-toggle" aria-label="Chọn mẫu phong cách" aria-expanded="false" class="absolute right-1.5 top-1/2 flex h-7 w-7 -translate-y-1/2 cursor-pointer items-center justify-center rounded text-foreground-500 transition-colors hover:bg-background-200 hover:text-foreground-900">
                 <i class="ri-arrow-down-s-line text-base" aria-hidden="true"></i>
               </button>

@@ -136,21 +136,8 @@ function send_booking_ticket_email(array $booking): bool
         return false;
     }
 
-    $subject = '=?UTF-8?B?' . base64_encode('Vé đặt sân #' . $booking['code'] . ' - ' . ($booking['court_name'] ?? 'Đặt Sân BMT 24H')) . '?=';
-
-    // Nếu có cấu hình tài khoản SMTP -> Gửi qua SMTP Socket trực tiếp
-    if (SMTP_USER && SMTP_PASS) {
-        return send_smtp_mail($toEmail, $subject, $html);
-    }
-
-    // Nếu chạy trên máy chủ có sendmail -> gọi mail()
-    $headers = [
-        'MIME-Version: 1.0',
-        'Content-type: text/html; charset=UTF-8',
-        'From: ' . SMTP_FROM_NAME . ' <' . (SMTP_USER ?: 'no-reply@datsanbmt24h.vn') . '>',
-        'X-Mailer: PHP/' . phpversion(),
-    ];
-    return @mail($toEmail, $subject, $html, implode("\r\n", $headers));
+    $rawSubject = 'Vé đặt sân #' . $booking['code'] . ' - ' . ($booking['court_name'] ?? 'Đặt Sân BMT 24H');
+    return send_app_mail($toEmail, $rawSubject, $html);
 }
 
 /**
@@ -227,18 +214,8 @@ HTML;
     }
     @file_put_contents($dir . '/' . ($booking['code'] ?? 'request') . '_request.html', $html);
 
-    $subject = '=?UTF-8?B?' . base64_encode('Xác nhận yêu cầu đặt sân #' . ($booking['code'] ?? '') . ' - ' . SITE_NAME) . '?=';
-    if (SMTP_USER && SMTP_PASS) {
-        return send_smtp_mail($toEmail, $subject, $html);
-    }
-
-    $headers = [
-        'MIME-Version: 1.0',
-        'Content-type: text/html; charset=UTF-8',
-        'From: ' . SMTP_FROM_NAME . ' <' . (SMTP_USER ?: 'no-reply@datsanbmt24h.vn') . '>',
-        'X-Mailer: PHP/' . phpversion(),
-    ];
-    return @mail($toEmail, $subject, $html, implode("\r\n", $headers));
+    $rawSubject = 'Xác nhận yêu cầu đặt sân #' . ($booking['code'] ?? '') . ' - ' . SITE_NAME;
+    return send_app_mail($toEmail, $rawSubject, $html);
 }
 
 /**
@@ -273,13 +250,13 @@ function send_booking_status_email(array $booking, string $status, string $reaso
     $safeReason = htmlspecialchars($reason ?: 'Theo yêu cầu xử lý đơn', ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 
     $isConfirmed = ($status === 'confirmed');
-    $actorLabel = $actor === 'customer' ? 'Khách hàng tự hủy' : ($actor === 'system' ? 'Hệ thống tự động hủy (quá hạn giữ chỗ)' : 'Chủ sân từ chối / hủy đơn');
+    $actorLabel = $actor === 'customer' ? 'Khách hàng tự hủy' : ($actor === 'system' ? 'Hệ thống tự động hủy (quá hạn giữ chỗ)' : ($actor === 'admin' ? 'Quản trị viên từ chối / hủy đơn' : 'Chủ sân từ chối / hủy đơn'));
     $headerBg = $isConfirmed ? 'linear-gradient(135deg,#059669 0%,#10b981 100%)' : 'linear-gradient(135deg,#e11d48 0%,#f43f5e 100%)';
-    $titleText = $isConfirmed ? "Đơn #{$code} đã được chủ sân duyệt" : "Thông báo hủy đơn đặt sân #{$code}";
+    $titleText = $isConfirmed ? "Đơn #{$code} đã được " . ($actor === 'admin' ? 'quản trị viên' : 'chủ sân') . " duyệt" : "Thông báo hủy đơn đặt sân #{$code}";
     $holdMins = max(1, (int) (function_exists('system_setting') ? system_setting('hold_minutes', (string) (defined('HOLD_MINUTES') ? HOLD_MINUTES : 15)) : (defined('HOLD_MINUTES') ? HOLD_MINUTES : 15)));
     $leadText = $isConfirmed
         ? ($paymentStatus === 'unpaid' && $depositAmt > 0
-            ? "Chủ sân đã xác nhận lịch chơi của bạn. Vui lòng chuyển khoản tiền cọc <strong>{$depositFmt}</strong> trong vòng <strong>{$holdMins} phút</strong> để hoàn tất giữ sân và nhận mã QR."
+            ? ($actor === 'admin' ? 'Quản trị viên' : 'Chủ sân') . " đã xác nhận lịch chơi của bạn. Vui lòng chuyển khoản tiền cọc <strong>{$depositFmt}</strong> trong vòng <strong>{$holdMins} phút</strong> để hoàn tất giữ sân và nhận mã QR."
             : 'Đơn đặt sân của bạn đã được xác nhận thành công. Vui lòng có mặt đúng giờ tại sân.')
         : "Đơn đặt sân của bạn đã chuyển sang trạng thái <strong>Đã hủy</strong>.<br><strong>Người thực hiện:</strong> {$actorLabel}<br><strong>Lý do:</strong> {$safeReason}";
     $reasonRow = !$isConfirmed
@@ -327,18 +304,8 @@ HTML;
     $suffix = $isConfirmed ? 'approved' : 'cancelled';
     @file_put_contents($dir . '/' . ($booking['code'] ?? 'booking') . "_{$suffix}.html", $html);
 
-    $subject = '=?UTF-8?B?' . base64_encode($titleText . ' - ' . SITE_NAME) . '?=';
-    if (SMTP_USER && SMTP_PASS) {
-        return send_smtp_mail($toEmail, $subject, $html);
-    }
-
-    $headers = [
-        'MIME-Version: 1.0',
-        'Content-type: text/html; charset=UTF-8',
-        'From: ' . SMTP_FROM_NAME . ' <' . (SMTP_USER ?: 'no-reply@datsanbmt24h.vn') . '>',
-        'X-Mailer: PHP/' . phpversion(),
-    ];
-    return @mail($toEmail, $subject, $html, implode("\r\n", $headers));
+    $rawSubject = $titleText . ' - ' . SITE_NAME;
+    return send_app_mail($toEmail, $rawSubject, $html);
 }
 
 /**
@@ -420,20 +387,7 @@ function send_password_reset_otp_email(array $user, string $otp, ?string &$error
     }
 
     $html = render_otp_email_html($user, $otp, 10);
-    $subject = '=?UTF-8?B?' . base64_encode("Mã OTP đặt lại mật khẩu: {$otp} - " . SITE_NAME) . '?=';
-
-    if (SMTP_USER && SMTP_PASS) {
-        return send_smtp_mail($toEmail, $subject, $html, $errorOut);
-    }
-
-    $fromName = '=?UTF-8?B?' . base64_encode(SMTP_FROM_NAME) . '?=';
-    $headers = [
-        'MIME-Version: 1.0',
-        'Content-type: text/html; charset=UTF-8',
-        'From: ' . $fromName . ' <no-reply@datsanbmt24h.vn>',
-        'X-Mailer: PHP/' . phpversion(),
-    ];
-    return @mail($toEmail, $subject, $html, implode("\r\n", $headers));
+    return send_app_mail($toEmail, "Mã OTP đặt lại mật khẩu: {$otp} - " . SITE_NAME, $html, '', $errorOut);
 }
 
 /**
@@ -519,45 +473,124 @@ function send_password_reset_email(array $user, string $resetUrl, ?string &$erro
     }
 
     $html = render_reset_password_email_html($user, $resetUrl, 60);
-    $subject = '=?UTF-8?B?' . base64_encode('Đặt lại mật khẩu tài khoản - ' . SITE_NAME) . '?=';
+    return send_app_mail($toEmail, 'Đặt lại mật khẩu tài khoản - ' . SITE_NAME, $html, '', $errorOut);
+}
 
-    if (SMTP_USER && SMTP_PASS) {
-        return send_smtp_mail($toEmail, $subject, $html, $errorOut);
+/**
+ * Đọc cấu hình SMTP hiệu lực (ưu tiên: override -> CSDL system_settings -> .env)
+ */
+function mail_resolve_config(?array $override = null): array
+{
+    $db = [];
+    if (function_exists('system_settings_all')) {
+        try {
+            $db = system_settings_all();
+        } catch (Throwable $e) {
+            $db = [];
+        }
+    }
+    $ov = $override ?: [];
+
+    $envHost = defined('SMTP_HOST') ? (string) SMTP_HOST : 'smtp.gmail.com';
+    $envPort = defined('SMTP_PORT') ? (int) SMTP_PORT : 587;
+    $envUser = defined('SMTP_USER') ? (string) SMTP_USER : '';
+    $envPass = defined('SMTP_PASS') ? (string) SMTP_PASS : '';
+    $envFromName = defined('SMTP_FROM_NAME') ? (string) SMTP_FROM_NAME : (defined('SITE_NAME') ? SITE_NAME : 'Đặt Sân BMT 24H');
+
+    $dbHost = trim((string) ($db['smtp_host'] ?? ''));
+    $dbPort = (int) ($db['smtp_port'] ?? 0);
+    $dbUser = trim((string) ($db['smtp_user'] ?? ''));
+    $dbPass = preg_replace('/\s+/', '', (string) ($db['smtp_pass'] ?? ''));
+    $dbFromName = trim((string) ($db['smtp_from_name'] ?? ''));
+    $dbAdminNotify = trim((string) ($db['mail_admin_notify'] ?? ''));
+    $dbEnabled = (string) ($db['mail_enabled'] ?? '1') !== '0';
+
+    $host = trim((string) ($ov['smtp_host'] ?? '')) ?: ($dbHost !== '' ? $dbHost : $envHost);
+    $port = (int) ($ov['smtp_port'] ?? 0);
+    if ($port <= 0) $port = $dbPort > 0 ? $dbPort : ($envPort > 0 ? $envPort : 587);
+    $user = trim((string) ($ov['smtp_user'] ?? '')) ?: ($dbUser !== '' ? $dbUser : $envUser);
+
+    $ovPass = preg_replace('/\s+/', '', (string) ($ov['smtp_pass'] ?? ''));
+    if ($ovPass !== '' && !str_contains($ovPass, '***')) {
+        $pass = $ovPass;
+        $passSource = 'override';
+    } elseif ($dbPass !== '') {
+        $pass = $dbPass;
+        $passSource = 'db';
+    } elseif ($envPass !== '') {
+        $pass = $envPass;
+        $passSource = 'env';
+    } else {
+        $pass = '';
+        $passSource = 'none';
     }
 
-    $fromName = '=?UTF-8?B?' . base64_encode(SMTP_FROM_NAME) . '?=';
-    $headers = [
-        'MIME-Version: 1.0',
-        'Content-type: text/html; charset=UTF-8',
-        'From: ' . $fromName . ' <no-reply@datsanbmt24h.vn>',
-        'X-Mailer: PHP/' . phpversion(),
+    $fromName = trim((string) ($ov['smtp_from_name'] ?? '')) ?: ($dbFromName !== '' ? $dbFromName : $envFromName);
+    $adminNotify = array_key_exists('mail_admin_notify', $ov) ? trim((string) $ov['mail_admin_notify']) : $dbAdminNotify;
+    $enabled = array_key_exists('mail_enabled', $ov) ? ((string) $ov['mail_enabled'] !== '0') : $dbEnabled;
+
+    return [
+        'enabled' => $enabled,
+        'host' => $host,
+        'port' => $port,
+        'user' => $user,
+        'pass' => $pass,
+        'from_name' => $fromName,
+        'admin_notify' => $adminNotify,
+        'pass_source' => $passSource,
+        'configured' => $host !== '' && $user !== '' && $pass !== '',
     ];
-    return @mail($toEmail, $subject, $html, implode("\r\n", $headers));
+}
+
+/**
+ * Tìm tệp chứng chỉ CA hợp lệ cho TLS trên Windows/Laragon khi php.ini chưa khai báo openssl.cafile
+ */
+function mail_detect_cafile(): string
+{
+    $candidates = [
+        (string) ini_get('openssl.cafile'),
+        (string) ini_get('curl.cainfo'),
+        'E:/laragon/etc/ssl/cacert.pem',
+        'C:/laragon/etc/ssl/cacert.pem',
+        'D:/laragon/etc/ssl/cacert.pem',
+        'C:/xampp/apache/bin/curl-ca-bundle.crt',
+        'C:/Program Files/Common Files/SSL/cert.pem',
+    ];
+    foreach ($candidates as $path) {
+        $path = trim($path);
+        if ($path !== '' && is_file($path)) return $path;
+    }
+    return '';
 }
 
 /**
  * Gửi thư qua kết nối SMTP Socket bảo mật (TLS/SSL)
  */
-function send_smtp_mail(string $to, string $subject, string $html, ?string &$errorOut = null): bool
+function send_smtp_mail(string $to, string $subject, string $html, ?string &$errorOut = null, ?array $configOverride = null, string $replyTo = ''): bool
 {
-    $host = SMTP_HOST;
-    $port = (int) SMTP_PORT;
-    $user = SMTP_USER;
-    $pass = SMTP_PASS;
+    $cfg = mail_resolve_config($configOverride);
+    $host = $cfg['host'];
+    $port = (int) $cfg['port'];
+    $user = $cfg['user'];
+    $pass = $cfg['pass'];
+    $fromName = $cfg['from_name'];
     $from = $user;
 
     if (!$host || !$user || !$pass) {
-        $errorOut = 'Chưa cấu hình đầy đủ tài khoản SMTP.';
+        $errorOut = 'Chưa cấu hình đầy đủ tài khoản SMTP (Host, Email gửi hoặc Mật khẩu ứng dụng).';
         return false;
     }
 
-    $context = stream_context_create([
-        'ssl' => [
-            'verify_peer' => true,
-            'verify_peer_name' => true,
-            'allow_self_signed' => false,
-        ],
-    ]);
+    $sslOpts = [
+        'verify_peer' => true,
+        'verify_peer_name' => true,
+        'allow_self_signed' => false,
+    ];
+    $caFile = mail_detect_cafile();
+    if ($caFile !== '') {
+        $sslOpts['cafile'] = $caFile;
+    }
+    $context = stream_context_create(['ssl' => $sslOpts]);
 
     $target = ($port === 465 ? 'ssl://' : 'tcp://') . $host . ':' . $port;
     $socket = @stream_socket_client($target, $errno, $errstr, 15, STREAM_CLIENT_CONNECT, $context);
@@ -623,28 +656,53 @@ function send_smtp_mail(string $to, string $subject, string $html, ?string &$err
     if (!$sendCmd("RCPT TO:<{$to}>", [250, 251])) { fclose($socket); return false; }
     if (!$sendCmd('DATA', [354])) { fclose($socket); return false; }
 
-    $encodedFromName = '=?UTF-8?B?' . base64_encode(SMTP_FROM_NAME) . '?=';
-    $msgId = '<' . bin2hex(random_bytes(12)) . '@' . $ehloHost . '>';
+    $encodedFromName = '=?UTF-8?B?' . base64_encode($fromName) . '?=';
+    // Message-ID theo tên miền người gửi (tên máy tính cá nhân dễ bị bộ lọc spam chấm điểm xấu)
+    $fromDomain = substr((string) strrchr($from, '@'), 1) ?: 'localhost';
+    $msgId = '<' . bin2hex(random_bytes(12)) . '@' . $fromDomain . '>';
+    $boundary = 'bmt_' . bin2hex(random_bytes(12));
+    $safeReplyTo = ($replyTo !== '' && filter_var($replyTo, FILTER_VALIDATE_EMAIL)) ? $replyTo : $from;
 
     $headers = "Date: " . date('r') . "\r\n";
     $headers .= "Message-ID: {$msgId}\r\n";
     $headers .= "MIME-Version: 1.0\r\n";
-    $headers .= "Content-Type: text/html; charset=UTF-8\r\n";
-    $headers .= "Content-Transfer-Encoding: base64\r\n";
     $headers .= "From: {$encodedFromName} <{$from}>\r\n";
-    $headers .= "Reply-To: {$from}\r\n";
+    $headers .= "Reply-To: {$safeReplyTo}\r\n";
     $headers .= "To: <{$to}>\r\n";
     $headers .= "Subject: {$subject}\r\n";
+    $headers .= "Auto-Submitted: auto-generated\r\n";
+    $headers .= "Content-Type: multipart/alternative; boundary=\"{$boundary}\"\r\n";
 
-    // Dot-stuffing + base64 body để đảm bảo không lỗi dòng dài hoặc ký tự tiếng Việt qua SMTP
-    $body = chunk_split(base64_encode($html));
-    $message = $headers . "\r\n" . $body . "\r\n.";
+    // Gửi kèm cả bản chữ thuần lẫn bản HTML: thư chỉ có HTML dễ bị xếp vào spam.
+    // Nội dung mã hóa base64 nên không lỗi dòng dài hay ký tự tiếng Việt.
+    $body = '';
+    foreach (['text/plain' => mail_html_to_text($html), 'text/html' => $html] as $type => $content) {
+        $body .= "--{$boundary}\r\n"
+            . "Content-Type: {$type}; charset=UTF-8\r\n"
+            . "Content-Transfer-Encoding: base64\r\n\r\n"
+            . chunk_split(base64_encode($content));
+    }
+    $body .= "--{$boundary}--\r\n";
+    $message = $headers . "\r\n" . $body . ".";
 
     if (!$sendCmd($message, [250])) { fclose($socket); return false; }
 
     @fputs($socket, "QUIT\r\n");
     @fclose($socket);
     return true;
+}
+
+/** Rút bản chữ thuần từ thư HTML (giữ nguyên đường link). */
+function mail_html_to_text(string $html): string
+{
+    $text = preg_replace('#<(head|style|script)\b.*?</\1>#is', '', $html) ?? $html;
+    $text = preg_replace('#<a\b[^>]*href="([^"]+)"[^>]*>(.*?)</a>#is', '$2: $1', $text) ?? $text;
+    $text = preg_replace('/\s+/u', ' ', $text) ?? $text;
+    $text = preg_replace('#<br\s*/?>|</(p|tr|h[1-6]|div|li)>#i', "\n", $text) ?? $text;
+    $text = str_ireplace('</td>', ' </td>', $text);
+    $text = html_entity_decode(strip_tags($text), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+    $lines = array_filter(array_map(fn($l) => trim(preg_replace('/[ \t]+/', ' ', $l) ?? $l), explode("\n", $text)), 'strlen');
+    return implode("\r\n", $lines);
 }
 
 function mail_esc(string $value): string
@@ -745,7 +803,7 @@ HTML;
 /**
  * Lưu bản xem trước HTML và gửi email an toàn (ưu tiên SMTP, fallback PHP mail)
  */
-function send_app_mail(string $toEmail, string $rawSubject, string $html, string $previewName = '', ?string &$errorOut = null): bool
+function send_app_mail(string $toEmail, string $rawSubject, string $html, string $previewName = '', ?string &$errorOut = null, ?array $configOverride = null, string $replyTo = ''): bool
 {
     if ($previewName !== '') {
         $dir = __DIR__ . '/../uploads/emails';
@@ -762,23 +820,103 @@ function send_app_mail(string $toEmail, string $rawSubject, string $html, string
         return false;
     }
 
+    $cfg = mail_resolve_config($configOverride);
+    if (!$cfg['enabled'] && $configOverride === null) {
+        $errorOut = 'Tính năng gửi email đang bị tắt trong cấu hình hệ thống.';
+        return false;
+    }
+
     $subject = '=?UTF-8?B?' . base64_encode($rawSubject) . '?=';
     try {
-        if (SMTP_USER && SMTP_PASS) {
-            return send_smtp_mail($toEmail, $subject, $html, $errorOut);
+        if ($cfg['configured']) {
+            return send_smtp_mail($toEmail, $subject, $html, $errorOut, $configOverride, $replyTo);
         }
+        $encodedFromName = '=?UTF-8?B?' . base64_encode($cfg['from_name']) . '?=';
         $headers = [
             'MIME-Version: 1.0',
             'Content-type: text/html; charset=UTF-8',
-            'From: ' . SMTP_FROM_NAME . ' <' . (SMTP_USER ?: 'no-reply@datsanbmt24h.vn') . '>',
+            'From: ' . $encodedFromName . ' <' . ($cfg['user'] ?: 'no-reply@datsanbmt24h.vn') . '>',
             'X-Mailer: PHP/' . phpversion(),
         ];
-        return @mail($toEmail, $subject, $html, implode("\r\n", $headers));
+        if ($replyTo !== '' && filter_var($replyTo, FILTER_VALIDATE_EMAIL)) {
+            $headers[] = 'Reply-To: ' . $replyTo;
+        }
+        $ok = @mail($toEmail, $subject, $html, implode("\r\n", $headers));
+        if (!$ok && !$errorOut) {
+            $errorOut = 'Chưa cấu hình SMTP và máy chủ không hỗ trợ PHP mail().';
+        }
+        return $ok;
     } catch (Throwable $e) {
         $errorOut = $e->getMessage();
         error_log('[Mail] ' . $errorOut);
         return false;
     }
+}
+
+/**
+ * Kiểm tra cấu hình và gửi email thử nghiệm từ trang Quản trị
+ */
+function mail_test_connection(string $toEmail, ?array $override = null): array
+{
+    $toEmail = trim($toEmail);
+    if (!$toEmail || !filter_var($toEmail, FILTER_VALIDATE_EMAIL)) {
+        return ['ok' => false, 'sent' => false, 'error' => 'Vui lòng nhập địa chỉ email nhận thư thử hợp lệ.'];
+    }
+    $cfg = mail_resolve_config($override);
+    if (!$cfg['configured']) {
+        return [
+            'ok' => false,
+            'sent' => false,
+            'host' => $cfg['host'],
+            'port' => $cfg['port'],
+            'user' => $cfg['user'],
+            'error' => 'Chưa điền đủ Máy chủ SMTP, Email gửi đi hoặc Mật khẩu ứng dụng.',
+        ];
+    }
+
+    $timeStr = date('H:i:s d/m/Y');
+    $safeHost = mail_esc($cfg['host']);
+    $safeUser = mail_esc($cfg['user']);
+    $safeFrom = mail_esc($cfg['from_name']);
+    $subject = 'Kiểm tra cấu hình Email SMTP - ' . SITE_NAME;
+    $body = <<<HTML
+      <p style="margin:0 0 12px;font-size:15px;">Xin chào Quản trị viên,</p>
+      <p style="margin:0 0 16px;font-size:14px;line-height:1.6;color:#475569;">
+        Đây là email kiểm tra được gửi từ trang <strong>Cấu hình hệ thống</strong>. Nếu bạn nhận được thư này, kết nối SMTP đã hoạt động chính xác!
+      </p>
+      <table role="presentation" width="100%" style="border-collapse:collapse;font-size:13px;">
+        <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;width:150px;">Máy chủ SMTP:</td><td style="padding:8px 0;font-weight:700;">{$safeHost}:{$cfg['port']}</td></tr>
+        <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;">Tài khoản gửi:</td><td style="padding:8px 0;font-weight:600;">{$safeUser}</td></tr>
+        <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;">Tên hiển thị:</td><td style="padding:8px 0;">{$safeFrom}</td></tr>
+        <tr><td style="padding:8px 0;color:#64748b;">Thời gian gửi:</td><td style="padding:8px 0;">{$timeStr}</td></tr>
+      </table>
+HTML;
+    $html = render_email_layout('Kiểm tra cấu hình Email SMTP thành công', $body, 'green', $subject);
+    $start = microtime(true);
+    $err = null;
+    $sent = send_app_mail($toEmail, $subject, $html, 'smtp_test', $err, array_merge($override ?: [], ['mail_enabled' => '1']));
+    $latency = (int) round((microtime(true) - $start) * 1000);
+
+    if ($sent) {
+        return [
+            'ok' => true,
+            'sent' => true,
+            'latency_ms' => $latency,
+            'host' => $cfg['host'],
+            'port' => $cfg['port'],
+            'user' => $cfg['user'],
+            'message' => "Đã gửi email kiểm tra thành công tới {$toEmail} qua {$cfg['host']}:{$cfg['port']} ({$latency}ms).",
+        ];
+    }
+    return [
+        'ok' => false,
+        'sent' => false,
+        'latency_ms' => $latency,
+        'host' => $cfg['host'],
+        'port' => $cfg['port'],
+        'user' => $cfg['user'],
+        'error' => $err ?: 'Không thể gửi email qua SMTP.',
+    ];
 }
 
 /**
@@ -1020,4 +1158,143 @@ HTML;
     $html = render_email_layout($subtitle, $body, $tone, $subject);
     $suffix = $approved ? 'approved' : 'rejected';
     return send_app_mail($toEmail, $subject, $html, "{$reqId}_{$suffix}");
+}
+
+/**
+ * Gửi email xác nhận cho khách hàng khi gửi yêu cầu từ trang Liên hệ
+ */
+function send_contact_received_email(array $contact): bool
+{
+    $toEmail = trim((string) ($contact['email'] ?? ''));
+    if ($toEmail === '' || !filter_var($toEmail, FILTER_VALIDATE_EMAIL)) return false;
+
+    $name = mail_esc((string) ($contact['name'] ?? 'Quý khách'));
+    $phone = mail_esc((string) ($contact['phone'] ?? '—'));
+    $topic = mail_esc((string) ($contact['topic'] ?? 'Yêu cầu hỗ trợ'));
+    $message = nl2br(mail_esc((string) ($contact['message'] ?? '')));
+    $id = (int) ($contact['id'] ?? 0);
+
+    $subject = 'Đã tiếp nhận yêu cầu liên hệ - ' . SITE_NAME;
+    $body = <<<HTML
+      <p style="margin:0 0 12px;font-size:15px;">Xin chào <strong>{$name}</strong>,</p>
+      <p style="margin:0 0 16px;font-size:14px;line-height:1.6;color:#475569;">
+        Cảm ơn bạn đã liên hệ với <strong>Đặt Sân BMT 24H</strong>. Chúng tôi đã tiếp nhận yêu cầu của bạn và sẽ phản hồi trong vòng 2 giờ làm việc.
+      </p>
+      <table role="presentation" width="100%" style="border-collapse:collapse;font-size:13px;">
+        <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;width:130px;">Chủ đề:</td><td style="padding:8px 0;font-weight:700;">{$topic}</td></tr>
+        <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;">Số điện thoại:</td><td style="padding:8px 0;">{$phone}</td></tr>
+        <tr><td style="padding:8px 0;color:#64748b;vertical-align:top;">Nội dung:</td><td style="padding:8px 0;line-height:1.6;color:#334155;">{$message}</td></tr>
+      </table>
+HTML;
+    $html = render_email_layout('Đã tiếp nhận yêu cầu liên hệ', $body, 'green', $subject);
+    return send_app_mail($toEmail, $subject, $html, "contact_{$id}_received");
+}
+
+/**
+ * Gửi email thông báo cho Quản trị viên khi có đơn liên hệ mới từ khách hàng
+ */
+function send_contact_admin_email(array $contact): bool
+{
+    $cfg = mail_resolve_config();
+    $recipients = [];
+
+    if ($cfg['admin_notify'] !== '') {
+        foreach (preg_split('/[\s,;]+/', $cfg['admin_notify']) as $em) {
+            $em = trim($em);
+            if ($em !== '' && filter_var($em, FILTER_VALIDATE_EMAIL)) {
+                $recipients[strtolower($em)] = $em;
+            }
+        }
+    }
+    if (!$recipients && $cfg['user'] !== '' && filter_var($cfg['user'], FILTER_VALIDATE_EMAIL)) {
+        $recipients[strtolower($cfg['user'])] = $cfg['user'];
+    }
+    if (!$recipients) {
+        $admins = q_all("SELECT email FROM users WHERE role = 'admin' AND status = 'active' AND email <> ''");
+        foreach ($admins as $adm) {
+            $em = trim((string) ($adm['email'] ?? ''));
+            if ($em !== '' && filter_var($em, FILTER_VALIDATE_EMAIL)) {
+                $recipients[strtolower($em)] = $em;
+            }
+        }
+    }
+    if (!$recipients) return false;
+
+    $rawName = (string) ($contact['name'] ?? 'Khách hàng');
+    $rawTopic = (string) ($contact['topic'] ?? 'Yêu cầu hỗ trợ');
+    $rawEmail = trim((string) ($contact['email'] ?? ''));
+    $name = mail_esc($rawName);
+    $phone = mail_esc((string) ($contact['phone'] ?: 'Chưa cung cấp'));
+    $email = mail_esc($rawEmail ?: '—');
+    $topic = mail_esc($rawTopic);
+    $message = nl2br(mail_esc((string) ($contact['message'] ?? '')));
+    $id = (int) ($contact['id'] ?? 0);
+
+    $manageUrl = mail_app_link('/quan-tri?tab=moderation&sub=contacts');
+    $ctaHtml = $manageUrl !== ''
+        ? "<div style=\"margin-top:20px;\"><a href=\"" . mail_esc($manageUrl) . "\" style=\"display:inline-block;background-color:#059669;color:#ffffff;text-decoration:none;padding:11px 20px;border-radius:8px;font-size:13px;font-weight:700;\">Xem &amp; phản hồi trong Quản trị</a></div>"
+        : '';
+
+    $subject = "Liên hệ mới từ {$rawName}: {$rawTopic} - " . SITE_NAME;
+    $body = <<<HTML
+      <p style="margin:0 0 12px;font-size:15px;">Xin chào Quản trị viên,</p>
+      <p style="margin:0 0 16px;font-size:14px;line-height:1.6;color:#475569;">
+        Có một yêu cầu liên hệ mới vừa được khách hàng gửi qua trang <strong>Liên hệ</strong>:
+      </p>
+      <table role="presentation" width="100%" style="border-collapse:collapse;font-size:13px;">
+        <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;width:130px;">Khách hàng:</td><td style="padding:8px 0;font-weight:700;">{$name}</td></tr>
+        <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;">Số điện thoại:</td><td style="padding:8px 0;font-weight:600;">{$phone}</td></tr>
+        <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;">Email:</td><td style="padding:8px 0;">{$email}</td></tr>
+        <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;">Chủ đề:</td><td style="padding:8px 0;font-weight:700;color:#b45309;">{$topic}</td></tr>
+        <tr><td style="padding:8px 0;color:#64748b;vertical-align:top;">Nội dung:</td><td style="padding:8px 0;line-height:1.6;color:#334155;">{$message}</td></tr>
+      </table>
+      {$ctaHtml}
+HTML;
+
+    $html = render_email_layout('Yêu cầu liên hệ mới từ khách hàng', $body, 'amber', $subject);
+    $sent = false;
+    $idx = 0;
+    foreach ($recipients as $to) {
+        $ok = send_app_mail($to, $subject, $html, $idx === 0 ? "contact_{$id}_admin" : '', $dummyErr, null, $rawEmail);
+        $sent = $sent || $ok;
+        $idx++;
+    }
+    return $sent;
+}
+
+/**
+ * Gửi email phản hồi của Quản trị viên tới khách hàng đã gửi đơn liên hệ
+ */
+function send_contact_reply_email(array $contact, string $replyText, string $adminName = 'Đội ngũ hỗ trợ', ?string &$errorOut = null): bool
+{
+    $toEmail = trim((string) ($contact['email'] ?? ''));
+    if ($toEmail === '' || !filter_var($toEmail, FILTER_VALIDATE_EMAIL)) {
+        $errorOut = 'Khách hàng không có địa chỉ email hợp lệ.';
+        return false;
+    }
+
+    $rawTopic = (string) ($contact['topic'] ?? 'Yêu cầu hỗ trợ');
+    $name = mail_esc((string) ($contact['name'] ?? 'Quý khách'));
+    $topic = mail_esc($rawTopic);
+    $origMsg = nl2br(mail_esc((string) ($contact['message'] ?? '')));
+    $replyHtml = nl2br(mail_esc($replyText));
+    $safeAdmin = mail_esc($adminName ?: 'Đội ngũ hỗ trợ');
+    $id = (int) ($contact['id'] ?? 0);
+
+    $subject = "Phản hồi: {$rawTopic} - " . SITE_NAME;
+    $body = <<<HTML
+      <p style="margin:0 0 12px;font-size:15px;">Xin chào <strong>{$name}</strong>,</p>
+      <p style="margin:0 0 14px;font-size:14px;line-height:1.6;color:#475569;">
+        Cảm ơn bạn đã gửi yêu cầu liên hệ về chủ đề <strong>{$topic}</strong>. Dưới đây là phản hồi từ <strong>{$safeAdmin}</strong>:
+      </p>
+      <div style="background-color:#f0fdf4;border-left:4px solid #059669;border-radius:8px;padding:14px 16px;margin:0 0 18px;font-size:14px;line-height:1.65;color:#14532d;">
+        {$replyHtml}
+      </div>
+      <div style="background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:12px 14px;font-size:12px;color:#64748b;">
+        <p style="margin:0 0 6px;font-weight:700;color:#475569;">Nội dung yêu cầu ban đầu của bạn:</p>
+        <p style="margin:0;line-height:1.55;">{$origMsg}</p>
+      </div>
+HTML;
+    $html = render_email_layout('Phản hồi yêu cầu liên hệ', $body, 'green', $subject);
+    return send_app_mail($toEmail, $subject, $html, "contact_{$id}_reply", $errorOut);
 }

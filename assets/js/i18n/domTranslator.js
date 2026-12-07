@@ -9,6 +9,16 @@
  *      để server dịch; khi bản dịch về, quét lại và thay chữ.
  *
  * => Thêm text / tính năng mới KHÔNG cần sửa file từ điển nữa.
+ *
+ * Bản tiếng Anh không còn dấu tiếng Việt: tên riêng sót lại được bỏ dấu tự động.
+ * Ngoài DOM của trang, các kênh sau cũng được dịch tự động (không cần gọi tay):
+ * alert/confirm/prompt, thông báo trình duyệt, chữ vẽ trên canvas, cửa sổ in mở bằng window.open('').
+ * Muốn giữ nguyên một vùng: thêm thuộc tính data-no-i18n.
+ *
+ * Giá trị ĐIỀN SẴN trong ô nhập (do lập trình viên đặt, không phải dữ liệu người dùng):
+ * thêm data-i18n-value (hoặc data-i18n-value="romanize" nếu là tên người). Ô hiển thị tiếng Anh
+ * nhưng formData() / I18N.source() vẫn trả về tiếng Việt gốc để lưu. Người dùng sửa ô thì
+ * giữ nguyên chữ họ gõ. KHÔNG gắn cho ô đang hiện dữ liệu lấy từ CSDL.
  */
 import { enDictionary, enPatterns } from "./dictionary.js";
 import { enContentDictionary, enContentPatterns } from "./contentDictionary.js";
@@ -21,7 +31,8 @@ import {
   setRuntimeLanguage,
   shouldSkip,
   unmaskNumbers,
-} from "./autoTranslate.js?v=20261204_03";
+  whenSettled,
+} from "./autoTranslate.js?v=20261205_02";
 
 const mergedDictionary = { ...enDictionary, ...enContentDictionary };
 const mergedPatterns = [...enContentPatterns, ...enPatterns];
@@ -67,12 +78,17 @@ const isRomanized = (node) => {
   const element = node && node.nodeType === 1 ? node : node?.parentElement;
   return Boolean(element && element.closest?.("[data-i18n-romanize]"));
 };
-const romanizeVietnamese = (value) =>
-  String(value || "")
+const VIETNAMESE_PATTERN = /[àáảãạăằắẳẵặâầấẩẫậđèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵ]/i;
+const hasVietnamese = (value) => VIETNAMESE_PATTERN.test(String(value).normalize("NFC"));
+const romanizeVietnamese = (value) => {
+  const text = String(value || "");
+  if (!hasVietnamese(text)) return text;
+  return text
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
     .replace(/đ/g, "d")
     .replace(/Đ/g, "D");
+};
 
 /**
  * Nhãn tiếng Anh chỉ định sẵn: data-i18n-en="Football".
@@ -96,33 +112,49 @@ const forcedAttributeFor = (element, attribute) => {
   return forced === null || forced === "" ? null : forced;
 };
 
+/** Tra cache dịch tự động cho cả chuỗi; chưa có thì xin server dịch. */
+const lookupAuto = (key) => {
+  if (shouldSkip(key)) return null;
+  const { masked, tokens } = maskNumbers(key);
+  const auto = lookupRuntime(masked);
+  if (auto) return unmaskNumbers(auto, tokens);
+  enqueueMissing(masked);
+  return null;
+};
+
 const translateValue = (source) => {
   const key = normalize(source);
   if (!key) return source;
   const leading = source.match(/^\s*/)?.[0] ?? "";
   const trailing = source.match(/\s*$/)?.[0] ?? "";
+  const finish = (text) => `${leading}${romanizeVietnamese(localizeDynamicText(text))}${trailing}`;
 
   // 1. Từ điển tĩnh
   const hit = mergedDictionary[key];
-  if (hit) return `${leading}${localizeDynamicText(hit)}${trailing}`;
+  if (hit) return finish(hit);
 
-  // 2. Mẫu regex
+  // 2. Mẫu regex. Nếu mẫu chỉ dịch được một phần (còn tiếng Việt) thì ưu tiên
+  //    bản dịch cả câu của tầng tự động, trong lúc chờ vẫn hiện kết quả của mẫu.
   for (let index = 0; index < mergedPatterns.length; index += 1) {
     const rule = mergedPatterns[index];
     if (rule.pattern.test(key)) {
-      return `${leading}${localizeDynamicText(key.replace(rule.pattern, rule.replace))}${trailing}`;
+      const replaced = key.replace(rule.pattern, rule.replace);
+      return finish((hasVietnamese(replaced) && lookupAuto(key)) || replaced);
     }
   }
 
-  // 3. Cache dịch tự động — bỏ qua mã code/email/URL trước khi che số
-  if (shouldSkip(key)) return localizeDynamicText(source);
-  const { masked, tokens } = maskNumbers(key);
-  const auto = lookupRuntime(masked);
-  if (auto) return `${leading}${localizeDynamicText(unmaskNumbers(auto, tokens))}${trailing}`;
+  // 3. Mã code / email / URL / thương hiệu: không cần dịch, chỉ bỏ dấu
+  if (shouldSkip(key)) return finish(key);
 
-  // 4. Chưa có -> xin server dịch, tạm giữ nguyên tiếng Việt
-  enqueueMissing(masked);
-  return localizeDynamicText(source);
+  // 4. Cache dịch tự động; chưa có thì tạm giữ nguyên tiếng Việt chờ server
+  const auto = lookupAuto(key);
+  return auto ? finish(auto) : localizeDynamicText(source);
+};
+
+/** Dịch một chuỗi nằm ngoài DOM theo ngôn ngữ đang chọn. */
+const translateText = (text) => {
+  const value = String(text ?? "");
+  return currentLanguage === "en" ? translateValue(value) : value;
 };
 
 const SKIP_TAGS = ["SCRIPT", "STYLE", "NOSCRIPT", "TEXTAREA", "CODE", "PRE"];
@@ -192,47 +224,89 @@ const applyAttribute = (element, attribute, language) => {
     element.setAttribute(attribute, entry.output);
   }
 };
-const applyDocumentTitle = (language) => {
-  const current = document.title;
-  if (titleSource === null || current !== titleSource && current !== titleApplied) {
-    titleSource = current;
+const fieldEntries = /* @__PURE__ */ new WeakMap();
+const fieldOutput = (field, source) => {
+  if (currentLanguage !== "en") return source;
+  return field.getAttribute("data-i18n-value") === "romanize" ? romanizeVietnamese(source) : translateValue(source);
+};
+/** Dịch giá trị điền sẵn của ô nhập, chỉ khi người dùng chưa sửa. */
+const applyFieldValue = (field) => {
+  let entry = fieldEntries.get(field);
+  if (!entry) {
+    if (field.value !== field.defaultValue) return;
+    entry = { source: field.value, output: field.value };
+    fieldEntries.set(field, entry);
   }
-  const output = translateValue(titleSource);
-  const target = language === "en" ? output : titleSource;
-  titleApplied = target;
-  if (document.title !== target) {
-    document.title = target;
+  if (field.value !== entry.output) return;
+  entry.output = fieldOutput(field, entry.source);
+  if (field.value !== entry.output) field.value = entry.output;
+};
+/** Gán giá trị mẫu (tiếng Việt) vào ô nhập bằng code, ví dụ khi bấm nút "chọn mẫu". */
+const setFieldValue = (field, source) => {
+  if (!field) return;
+  if (!field.hasAttribute("data-i18n-value")) field.setAttribute("data-i18n-value", "");
+  const output = fieldOutput(field, String(source));
+  fieldEntries.set(field, { source: String(source), output });
+  field.value = output;
+};
+/** Giá trị dùng để lưu: bản gốc nếu người dùng chưa sửa bản dịch. */
+const fieldSource = (field) => {
+  if (!field) return "";
+  const entry = fieldEntries.get(field);
+  return entry && field.value === entry.output ? entry.source : field.value;
+};
+const titleEntries = /* @__PURE__ */ new WeakMap();
+const applyDocumentTitle = (doc, language) => {
+  const current = doc.title;
+  let entry = titleEntries.get(doc);
+  if (!entry || current !== entry.source && current !== entry.output) {
+    entry = { source: current, output: current };
+    titleEntries.set(doc, entry);
+  }
+  entry.output = language === "en" && entry.source ? translateValue(entry.source) : entry.source;
+  if (doc.title !== entry.output) {
+    doc.title = entry.output;
   }
 };
+const translateTree = (doc) => {
+  if (!doc || !doc.body) return;
+  hasOptOut = doc.body.querySelector("[data-no-i18n]") !== null;
+  hasForced = doc.body.querySelector("[data-i18n-en]") !== null;
+  hasRomanize = doc.body.querySelector("[data-i18n-romanize]") !== null;
+  const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
+  let node = walker.nextNode();
+  while (node) {
+    applyTextNode(node, currentLanguage);
+    node = walker.nextNode();
+  }
+  const elements = doc.body.querySelectorAll("*");
+  elements.forEach((element) => {
+    if (element.hasAttribute("data-i18n-value")) applyFieldValue(element);
+    TRANSLATED_ATTRIBUTES.forEach((attribute) => {
+      if (element.hasAttribute(attribute)) {
+        applyAttribute(element, attribute, currentLanguage);
+      }
+    });
+    if (
+      element.tagName === "INPUT" &&
+      VALUE_INPUT_TYPES.has((element.type || "").toLowerCase()) &&
+      element.hasAttribute("value")
+    ) {
+      applyAttribute(element, "value", currentLanguage);
+    }
+  });
+  applyDocumentTitle(doc, currentLanguage);
+};
+const popups = /* @__PURE__ */ new Set();
 const runPass = () => {
   if (typeof document === "undefined" || !document.body) return;
   applying = true;
   try {
-    hasOptOut = document.body.querySelector("[data-no-i18n]") !== null;
-    hasForced = document.body.querySelector("[data-i18n-en]") !== null;
-    hasRomanize = document.body.querySelector("[data-i18n-romanize]") !== null;
-    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-    let node = walker.nextNode();
-    while (node) {
-      applyTextNode(node, currentLanguage);
-      node = walker.nextNode();
-    }
-    const elements = document.body.querySelectorAll("*");
-    elements.forEach((element) => {
-      TRANSLATED_ATTRIBUTES.forEach((attribute) => {
-        if (element.hasAttribute(attribute)) {
-          applyAttribute(element, attribute, currentLanguage);
-        }
-      });
-      if (
-        element.tagName === "INPUT" &&
-        VALUE_INPUT_TYPES.has((element.type || "").toLowerCase()) &&
-        element.hasAttribute("value")
-      ) {
-        applyAttribute(element, "value", currentLanguage);
-      }
+    translateTree(document);
+    popups.forEach((win) => {
+      if (win.closed) popups.delete(win);
+      else translateTree(win.document);
     });
-    applyDocumentTitle(currentLanguage);
   } finally {
     applying = false;
   }
@@ -266,6 +340,60 @@ const applyLanguage = (language) => {
   setRuntimeLanguage(language === "vi" ? "vi" : "en");
   runPass();
 };
+/**
+ * Móc vào các kênh hiển thị chữ nằm ngoài DOM, để code tính năng mới
+ * không phải tự gọi hàm dịch.
+ */
+const installGlobalHooks = () => {
+  ["alert", "confirm", "prompt"].forEach((name) => {
+    const native = window[name].bind(window);
+    window[name] = (message = "", ...rest) => native(translateText(message), ...rest);
+  });
+
+  // Cửa sổ in (window.open('') rồi document.write)
+  const nativeOpen = window.open.bind(window);
+  window.open = (...args) => {
+    const win = nativeOpen(...args);
+    if (win && (!args[0] || args[0] === "about:blank")) {
+      const doc = win.document;
+      const nativeClose = doc.close.bind(doc);
+      doc.close = () => {
+        nativeClose();
+        popups.add(win);
+        runPass();
+      };
+    }
+    return win;
+  };
+
+  if (typeof window.Notification === "function") {
+    window.Notification = class extends window.Notification {
+      constructor(title, options = {}) {
+        super(translateText(title), options.body ? { ...options, body: translateText(options.body) } : options);
+      }
+    };
+  }
+
+  const canvas = window.CanvasRenderingContext2D?.prototype;
+  if (canvas) {
+    ["fillText", "strokeText"].forEach((name) => {
+      const native = canvas[name];
+      canvas[name] = function (text, ...rest) {
+        const value = String(text);
+        return native.call(this, hasVietnamese(value) ? translateText(value) : value, ...rest);
+      };
+    });
+  }
+
+  // Dành cho code cần dịch chủ động (ví dụ phải đo chữ trước khi vẽ)
+  window.I18N = {
+    t: translateText,
+    setValue: setFieldValue,
+    source: fieldSource,
+    settled: whenSettled,
+    revision: runtimeRevision,
+  };
+};
 const watchDomChanges = () => {
   if (observer || typeof document === "undefined" || !document.body) return;
   observer = new MutationObserver(() => {
@@ -276,8 +404,10 @@ const watchDomChanges = () => {
     subtree: true,
     characterData: true,
     attributes: true,
-    attributeFilter: [...TRANSLATED_ATTRIBUTES, "value"],
+    attributeFilter: [...TRANSLATED_ATTRIBUTES, "value", "data-i18n-value"],
   });
+  // Tiêu đề tab đổi bằng JS (document.title = ...) nằm ngoài body
+  observer.observe(document.head, { childList: true, subtree: true, characterData: true });
 };
 
 // Khi server trả về bản dịch mới -> quét lại DOM để thay chữ
@@ -286,6 +416,7 @@ onRuntimeUpdate(() => {
 });
 
 const initDomLanguage = () => {
+  if (!window.I18N) installGlobalHooks();
   const language = getStoredLanguage();
   applyLanguage(language);
   watchDomChanges();

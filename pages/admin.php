@@ -11,12 +11,12 @@ $meta = [
     'courts' => ['Quản lý sân', 'Danh sách sân, chi tiết sân, duyệt sân mới và tạm ngưng sân vi phạm.'],
     'bookings' => ['Quản lý đơn đặt sân', 'Theo dõi toàn bộ đơn đặt sân của khách, duyệt hoặc từ chối đơn còn chờ xử lý.'],
     'payments' => ['Thanh toán & đối soát', 'Giao dịch toàn hệ thống, đối soát & chuyển tiền chủ sân và xử lý yêu cầu hoàn tiền.'],
-    'moderation' => ['Đánh giá & khiếu nại', 'Kiểm duyệt đánh giá công khai và tiếp nhận, xử lý khiếu nại vi phạm.'],
+    'moderation' => ['Đánh giá, khiếu nại & liên hệ', 'Kiểm duyệt đánh giá công khai, xử lý khiếu nại vi phạm và phản hồi đơn liên hệ từ khách hàng.'],
     'content' => ['Nội dung & khuyến mãi', 'Biên tập banner, tin tức, FAQ, chính sách và quản lý mã giảm giá toàn hệ thống.'],
     'categories' => ['Danh mục', 'Quản lý loại sân (môn thể thao), tiện ích sân và khu vực hiển thị.'],
     'reports' => ['Báo cáo doanh thu', 'Thống kê doanh thu toàn hệ thống theo thời gian, chủ sân, sân và bộ môn; xuất Excel.'],
     'ai' => ['Quản lý AI · Cấu hình chatbot', 'Thiết lập trợ lý AI tư vấn khách hàng, lời chào, gợi ý nhanh và kịch bản hỏi – đáp tự động.'],
-    'settings' => ['Cấu hình hệ thống', 'Thông tin website, cổng thanh toán VietQR, chính sách chung và nhật ký thao tác quản trị.'],
+    'settings' => ['Cấu hình hệ thống', 'Thông tin website, cấu hình Email SMTP, cổng thanh toán VietQR, chính sách chung và nhật ký thao tác quản trị.'],
 ];
 $tabAliases = [
     'owners' => ['accounts', 'owners'],

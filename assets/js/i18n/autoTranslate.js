@@ -15,9 +15,12 @@
 const CACHE_PREFIX = 'datsanbmt:i18n:';
 const FLUSH_DELAY_MS = 80;              // gom chuỗi mới trong 80ms rồi gửi ngay
 const MAX_PER_REQUEST = 60;             // tối đa 60 chuỗi mỗi lượt gọi
+const MAX_CHARS_PER_REQUEST = 8000;     // và tối đa chừng này ký tự (đoạn văn dài)
+export const MAX_TEXT_LENGTH = 4000;    // khớp I18N_MAX_TEXT_LENGTH phía server
 const MAX_LOCAL_ENTRIES = 6000;         // chặn localStorage phình to
-const RETRY_DELAY_MS = 2500;            // bị hạn mức thì chờ rồi xin tiếp
-const MAX_RETRIES = 2;                  // số lần thử lại tối đa khi gặp giới hạn tạm thời
+const RETRY_DELAY_MS = 2500;            // bị hạn mức thì chờ rồi xin tiếp, mỗi lần chờ gấp đôi
+const MAX_RETRY_DELAY_MS = 30000;
+const MAX_RETRIES = 6;                  // đủ để vượt qua cửa sổ hạn mức 1 phút của server
 
 const base = () => (window.APP && window.APP.base) || '';
 
@@ -31,6 +34,8 @@ let unresolved = new Set();      // chuỗi server không dịch được -> b�
 let retryCounts = new Map();     // đếm số lần thử lại theo chuỗi khi gặp hạn mức
 let flushTimer = 0;
 let retryTimer = 0;
+let retryQueue = new Set();      // chuỗi đang chờ tới lượt thử lại
+let retryDelay = RETRY_DELAY_MS;
 let inflight = false;
 let warmedUp = false;
 let refreshPromise = null;
@@ -54,7 +59,7 @@ const BRAND = new Set(['Đặt Sân BMT 24H', 'BMT 24H', 'VietQR', 'MB Bank', 'G
 export const shouldSkip = (text) => {
     const t = String(text || '').replace(/\s+/g, ' ').trim();
     if (!t) return true;
-    if (t.length < 2 || t.length > 600) return true;
+    if (t.length < 2 || t.length > MAX_TEXT_LENGTH) return true;
     if (!/\p{L}/u.test(t)) return true;         // không có chữ cái nào
     if (BRAND.has(t)) return true;
     return SKIP_PATTERNS.some((re) => re.test(t));
@@ -68,7 +73,8 @@ export const shouldSkip = (text) => {
  * Che số thành {{0}}, {{1}} rồi mới tra/lưu: "24 ngày 08:28:59" và "6 ngày 23:32:16"
  * dùng CHUNG một bản dịch "{{0}} days {{1}}", dịch 1 lần là xong mãi mãi.
  */
-const NUMBER_PATTERN = /(?<![\p{L}\d@#_-])\d(?:[\d.,:/]*\d)?(?:\s*(?:đ|VNĐ|VND|%)(?!\p{L}))?(?![\p{L}\d@_-])/gu;
+// Riêng số trong "Thứ 3" là tên ngày trong tuần, phải để nguyên thì mới dịch đúng thành "Tuesday".
+const NUMBER_PATTERN = /(?<![\p{L}\d@#_-])(?<![Tt]hứ )\d(?:[\d.,:/]*\d)?(?:\s*(?:đ|VNĐ|VND|%)(?!\p{L}))?(?![\p{L}\d@_-])/gu;
 
 export const maskNumbers = (text) => {
     const tokens = [];
@@ -203,7 +209,13 @@ async function flush() {
     Array.from(pending).forEach((t) => { if (store[t]) pending.delete(t); });
     if (pending.size === 0) return;
 
-    const texts = Array.from(pending).slice(0, MAX_PER_REQUEST);
+    const texts = [];
+    let chars = 0;
+    for (const t of pending) {
+        if (texts.length >= MAX_PER_REQUEST || (texts.length && chars + t.length > MAX_CHARS_PER_REQUEST)) break;
+        texts.push(t);
+        chars += t.length;
+    }
     texts.forEach((t) => {
         pending.delete(t);
         requested.add(t);
@@ -217,21 +229,10 @@ async function flush() {
             serverRev = data.rev;
         }
         if (data.limited) {
-            // Server đang bị hạn mức hoặc lỗi tạm thời -> thử lại tối đa MAX_RETRIES lần
-            let needRetry = false;
-            (data.missing || []).forEach((t) => {
-                const count = (retryCounts.get(t) || 0) + 1;
-                retryCounts.set(t, count);
-                if (count <= MAX_RETRIES) {
-                    requested.delete(t);
-                    pending.add(t);
-                    needRetry = true;
-                } else {
-                    unresolved.add(t);
-                }
-            });
-            if (needRetry) scheduleRetry();
+            // Server đang bị hạn mức hoặc lỗi tạm thời -> thử lại sau
+            (data.missing || []).forEach(retryLater);
         } else {
+            retryDelay = RETRY_DELAY_MS;
             (data.missing || []).forEach((t) => unresolved.add(t));
         }
         if (added) {
@@ -239,23 +240,10 @@ async function flush() {
             notify();
         }
     } catch {
-        // Thất bại mạng: thử lại có giới hạn để không lặp vô hạn
-        let needRetry = false;
-        texts.forEach((t) => {
-            const count = (retryCounts.get(t) || 0) + 1;
-            retryCounts.set(t, count);
-            if (count <= MAX_RETRIES) {
-                requested.delete(t);
-                pending.add(t);
-                needRetry = true;
-            } else {
-                unresolved.add(t);
-            }
-        });
-        if (needRetry) scheduleRetry();
+        texts.forEach(retryLater);   // thất bại mạng: thử lại có giới hạn
     } finally {
         inflight = false;
-        if (pending.size > 0 && !retryTimer) schedule();
+        if (pending.size > 0) schedule();
     }
 }
 
@@ -264,13 +252,26 @@ const schedule = () => {
     flushTimer = window.setTimeout(flush, FLUSH_DELAY_MS);
 };
 
-/** Bị hạn mức thì chờ lâu hơn rồi xin tiếp, tránh chuỗi bị kẹt mãi không dịch. */
-const scheduleRetry = () => {
+/** Xếp chuỗi vào hàng chờ thử lại (giãn dần), quá số lần thì bỏ qua trong phiên này. */
+const retryLater = (text) => {
+    const count = (retryCounts.get(text) || 0) + 1;
+    retryCounts.set(text, count);
+    if (count > MAX_RETRIES) {
+        unresolved.add(text);
+        return;
+    }
+    retryQueue.add(text);
     if (retryTimer || disabled) return;
     retryTimer = window.setTimeout(() => {
         retryTimer = 0;
+        retryDelay = Math.min(retryDelay * 2, MAX_RETRY_DELAY_MS);
+        retryQueue.forEach((t) => {
+            requested.delete(t);
+            pending.add(t);
+        });
+        retryQueue.clear();
         schedule();
-    }, RETRY_DELAY_MS);
+    }, retryDelay);
 };
 
 /* ------------------------------- API công khai ------------------------------- */
@@ -287,6 +288,17 @@ export const enqueueMissing = (text) => {
     pending.add(t);
     schedule();
 };
+
+/** Chờ các bản dịch đang xin về xong (dùng cho ảnh vé, bản in). Hết giờ thì thôi. */
+export const whenSettled = (timeoutMs = 8000) => new Promise((resolve) => {
+    const started = Date.now();
+    const check = () => {
+        const busy = inflight || pending.size > 0 || refreshPromise;
+        if (!busy || disabled || lang === 'vi' || Date.now() - started >= timeoutMs) resolve();
+        else window.setTimeout(check, 100);
+    };
+    check();
+});
 
 /** Revision hiện tại — domTranslator dùng để biết khi nào phải dịch lại. */
 export const runtimeRevision = () => revision;
@@ -310,6 +322,10 @@ export const setRuntimeLanguage = (code) => {
     unresolved = new Set();
     pending = new Set();
     retryCounts = new Map();
+    retryQueue = new Set();
+    retryDelay = RETRY_DELAY_MS;
+    window.clearTimeout(retryTimer);
+    retryTimer = 0;
     warmedUp = false;
     refreshPromise = null;
 

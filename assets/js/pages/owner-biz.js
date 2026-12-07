@@ -118,10 +118,10 @@ function serviceForm(item = null) {
   const isCloneMode = Boolean(item && item.isShared && item.isMine === false);
 
   const buildAttributesSchemaFromState = () => {
-    const a1Name = (m.el.querySelector('#sv-ax1-name')?.value || '').trim();
-    const a1Opts = (m.el.querySelector('#sv-ax1-opts')?.value || '').split(',').map((x) => x.trim()).filter(Boolean);
-    const a2Name = (m.el.querySelector('#sv-ax2-name')?.value || '').trim();
-    const a2Opts = (m.el.querySelector('#sv-ax2-opts')?.value || '').split(',').map((x) => x.trim()).filter(Boolean);
+    const a1Name = fieldText('#sv-ax1-name').trim();
+    const a1Opts = fieldText('#sv-ax1-opts').split(',').map((x) => x.trim()).filter(Boolean);
+    const a2Name = fieldText('#sv-ax2-name').trim();
+    const a2Opts = fieldText('#sv-ax2-opts').split(',').map((x) => x.trim()).filter(Boolean);
     const out = [];
     if (a1Name && a1Opts.length) out.push({ name: a1Name, options: [...new Set(a1Opts)] });
     if (a2Name && a2Opts.length) out.push({ name: a2Name, options: [...new Set(a2Opts)] });
@@ -140,6 +140,18 @@ function serviceForm(item = null) {
     return Array.from(map.entries()).map(([name, opts]) => ({ name, options: Array.from(opts) }));
   };
 
+  // Giá trị mẫu: hiển thị theo ngôn ngữ đang chọn nhưng đọc ra vẫn là tiếng Việt gốc
+  const setSample = (selector, text) => {
+    const field = m.el.querySelector(selector);
+    if (window.I18N) window.I18N.setValue(field, text);
+    else field.value = text;
+  };
+  const fieldText = (selector) => {
+    const field = m.el.querySelector(selector);
+    return (window.I18N ? window.I18N.source(field) : field?.value) || '';
+  };
+  let sampleNames = new Set(); // tên phân loại sinh từ nút chọn mẫu
+
   const renderVariantRows = () => {
     const list = m.el.querySelector('#sv-variant-list');
     if (!list) return;
@@ -149,7 +161,7 @@ function serviceForm(item = null) {
     }
     list.innerHTML = variants.map((v, i) => `
       <div class="flex flex-wrap sm:flex-nowrap items-center gap-2 rounded-md border border-background-200 bg-background-50 p-2 text-xs" data-vidx="${i}">
-        <input type="text" data-vfield="name" value="${esc(v.name || '')}" placeholder="Tên phân loại (vd: Cam · Size L)" class="${INPUT} min-w-[140px] flex-1 text-xs py-1 px-2" required>
+        <input type="text" data-vfield="name" ${sampleNames.has(v.name) ? 'data-i18n-value' : ''} value="${esc(v.name || '')}" placeholder="Tên phân loại (vd: Cam · Size L)" class="${INPUT} min-w-[140px] flex-1 text-xs py-1 px-2" required>
         <input type="text" data-vfield="sku" value="${esc(v.sku || '')}" placeholder="Mã SKU" class="${INPUT} w-24 text-xs py-1 px-2 font-mono">
         <input type="number" data-vfield="price" min="0" step="1000" value="${v.price || 0}" placeholder="Giá bán" class="${INPUT} w-24 text-xs py-1 px-2">
         <input type="number" data-vfield="stock" min="0" value="${v.stock || 0}" placeholder="Tồn" class="${INPUT} w-16 text-xs py-1 px-2">
@@ -277,10 +289,10 @@ function serviceForm(item = null) {
 
   if (genMatrixBtn) {
     genMatrixBtn.addEventListener('click', () => {
-      const a1Name = (m.el.querySelector('#sv-ax1-name')?.value || '').trim() || 'Phân loại';
-      const a1Opts = (m.el.querySelector('#sv-ax1-opts')?.value || '').split(',').map((x) => x.trim()).filter(Boolean);
-      const a2Name = (m.el.querySelector('#sv-ax2-name')?.value || '').trim() || 'Quy cách';
-      const a2Opts = (m.el.querySelector('#sv-ax2-opts')?.value || '').split(',').map((x) => x.trim()).filter(Boolean);
+      const a1Name = fieldText('#sv-ax1-name').trim() || 'Phân loại';
+      const a1Opts = fieldText('#sv-ax1-opts').split(',').map((x) => x.trim()).filter(Boolean);
+      const a2Name = fieldText('#sv-ax2-name').trim() || 'Quy cách';
+      const a2Opts = fieldText('#sv-ax2-opts').split(',').map((x) => x.trim()).filter(Boolean);
       if (!a1Opts.length) {
         return toast('Nhập ít nhất 1 lựa chọn ở Trục 1 (vd: Cam, Xanh neon).', 'warning');
       }
@@ -331,10 +343,10 @@ function serviceForm(item = null) {
       const form = m.el.querySelector('form');
       if (p === 'bib') {
         if (form && form.sport) form.sport.value = 'football';
-        m.el.querySelector('#sv-ax1-name').value = 'Màu sắc';
-        m.el.querySelector('#sv-ax1-opts').value = 'Cam, Xanh neon';
-        m.el.querySelector('#sv-ax2-name').value = 'Kích cỡ';
-        m.el.querySelector('#sv-ax2-opts').value = 'L, XL';
+        setSample('#sv-ax1-name', 'Màu sắc');
+        setSample('#sv-ax1-opts', 'Cam, Xanh neon');
+        setSample('#sv-ax2-name', 'Kích cỡ');
+        setSample('#sv-ax2-opts', 'L, XL');
         variants = [
           { name: 'Màu Cam · Size L', sku: 'BIB-CAM-L', price: 30000, stock: 12, attributes: { 'Màu sắc': 'Cam', 'Kích cỡ': 'L' } },
           { name: 'Màu Cam · Size XL', sku: 'BIB-CAM-XL', price: 30000, stock: 8, attributes: { 'Màu sắc': 'Cam', 'Kích cỡ': 'XL' } },
@@ -343,10 +355,10 @@ function serviceForm(item = null) {
         ];
       } else if (p === 'racket') {
         if (form && form.sport) form.sport.value = 'badminton';
-        m.el.querySelector('#sv-ax1-name').value = 'Dòng';
-        m.el.querySelector('#sv-ax1-opts').value = 'Yonex, Lining';
-        m.el.querySelector('#sv-ax2-name').value = 'Căng';
-        m.el.querySelector('#sv-ax2-opts').value = '10.5kg, 11.0kg';
+        setSample('#sv-ax1-name', 'Dòng');
+        setSample('#sv-ax1-opts', 'Yonex, Lining');
+        setSample('#sv-ax2-name', 'Căng');
+        setSample('#sv-ax2-opts', '10.5kg, 11.0kg');
         variants = [
           { name: 'Yonex Nanoray · 10.5 kg', sku: 'VOT-YN-105', price: 25000, stock: 6, attributes: { 'Dòng': 'Yonex', 'Căng': '10.5kg' } },
           { name: 'Yonex Nanoray · 11.0 kg', sku: 'VOT-YN-110', price: 30000, stock: 4, attributes: { 'Dòng': 'Yonex', 'Căng': '11.0kg' } },
@@ -354,16 +366,17 @@ function serviceForm(item = null) {
         ];
       } else if (p === 'water') {
         if (form && form.sport) form.sport.value = 'all';
-        m.el.querySelector('#sv-ax1-name').value = 'Dung tích';
-        m.el.querySelector('#sv-ax1-opts').value = '500ml, 1.5L';
-        m.el.querySelector('#sv-ax2-name').value = 'Nhiệt độ';
-        m.el.querySelector('#sv-ax2-opts').value = 'Lạnh, Phòng';
+        setSample('#sv-ax1-name', 'Dung tích');
+        setSample('#sv-ax1-opts', '500ml, 1.5L');
+        setSample('#sv-ax2-name', 'Nhiệt độ');
+        setSample('#sv-ax2-opts', 'Lạnh, Phòng');
         variants = [
           { name: 'Chai 500ml · Ướp lạnh', sku: 'AQ-500-COLD', price: 10000, stock: 60, attributes: { 'Dung tích': '500ml', 'Nhiệt độ': 'Lạnh' } },
           { name: 'Chai 500ml · Thường', sku: 'AQ-500-ROOM', price: 10000, stock: 40, attributes: { 'Dung tích': '500ml', 'Nhiệt độ': 'Phòng' } },
           { name: 'Chai lớn 1.5L · Ướp lạnh', sku: 'AQ-1500-COLD', price: 20000, stock: 20, attributes: { 'Dung tích': '1.5L', 'Nhiệt độ': 'Lạnh' } },
         ];
       }
+      sampleNames = new Set(variants.map((v) => v.name));
       renderVariantRows();
     }
   });
