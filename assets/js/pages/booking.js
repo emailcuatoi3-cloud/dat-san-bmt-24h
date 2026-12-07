@@ -670,16 +670,25 @@ function setupBookingRealtime() {
         loading: false,
       };
 
-      // Khung giờ đang chọn bị người khác đặt hoặc khóa -> chỉ cảnh báo và hủy chọn khi đang ở Bước 1
-      if (S.step === 1 && S.startSlot && slotState(S.startSlot) !== 'free') {
+      // Khung giờ đang chọn bị người khác đặt hoặc khóa (bỏ qua nếu chính tab này đang gửi đơn hoặc đã sang Bước 3)
+      if (!S.busy && S.startSlot && slotState(S.startSlot) !== 'free') {
         const stolen = S.startSlot;
-        S.startSlot = '';
-        S.error = `Khung giờ ${stolen} vừa được khách khác đặt giữ chỗ trước! Vui lòng chọn khung giờ khác.`;
-        toast(`⚠️ Khung giờ ${stolen} vừa có người đặt giữ chỗ trước!`, 'error');
-        saveDraft();
-        renderError();
-        renderSummary();
-        renderNav();
+        if (S.step === 1) {
+          S.startSlot = '';
+          S.error = `Khung giờ ${stolen} vừa được khách khác đặt giữ chỗ trước! Vui lòng chọn khung giờ khác.`;
+          toast(`⚠️ Khung giờ ${stolen} vừa có người đặt giữ chỗ trước!`, 'error');
+          saveDraft();
+          renderError();
+          renderSummary();
+          renderNav();
+        } else if (S.step === 2) {
+          const msg = `Rất tiếc, khung giờ ${stolen} vừa có khách khác đặt trước. Vui lòng bấm "Quay lại" để chọn khung giờ khác.`;
+          if (S.error !== msg) {
+            S.error = msg;
+            toast(`⚠️ Khung giờ ${stolen} vừa có người đặt trước!`, 'error');
+            renderError();
+          }
+        }
       }
 
       if (justTaken && justTaken.length > 0) {
@@ -743,8 +752,8 @@ async function loadAvailability(silent = false) {
       loading: false,
     };
   }
-  // Khung đã chọn không còn hợp lệ → bỏ chọn
-  if (S.startSlot && slotState(S.startSlot) !== 'free') {
+  // Khung đã chọn không còn hợp lệ → chỉ tự bỏ chọn khi đang ở Bước 1
+  if (S.step === 1 && S.startSlot && slotState(S.startSlot) !== 'free') {
     S.startSlot = '';
     S.error = 'Khung giờ vừa chọn không còn trống. Vui lòng chọn khung giờ khác.';
     renderError();
@@ -3051,6 +3060,14 @@ async function goNext() {
     }
     return;
   }
+  if (!S.startSlot || slotState(S.startSlot) !== 'free') {
+    const taken = S.startSlot;
+    S.error = taken
+      ? `Rất tiếc, khung giờ ${taken} vừa có khách khác đặt trước. Vui lòng bấm "Quay lại" để chọn khung giờ khác.`
+      : 'Bạn chưa chọn khung giờ. Vui lòng bấm "Quay lại" để chọn khung giờ trống.';
+    renderError();
+    return;
+  }
   S.busy = true;
   renderNav();
   try {
@@ -3085,10 +3102,15 @@ async function goNext() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   } catch (error) {
     S.busy = false;
-    S.error = `Chưa giữ được sân: ${error.message}`;
+    const isSlotRace = /vừa có người đặt|vừa được khách|trùng khung giờ|còn trống trên lưới giờ|đã qua/i.test(error.message || '');
+    S.error = isSlotRace
+      ? (S.startSlot
+        ? `Rất tiếc, khung giờ ${S.startSlot} vừa có khách khác đặt trước. Vui lòng bấm "Quay lại" để chọn khung giờ khác.`
+        : error.message)
+      : `Chưa giữ được sân: ${error.message}`;
     renderError();
     renderNav();
-    loadAvailability();
+    loadAvailability(true);
   }
 }
 
