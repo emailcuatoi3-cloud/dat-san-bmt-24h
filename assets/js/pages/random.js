@@ -2,6 +2,9 @@
 import { $, PAGE, esc, url, formatVnd, toast } from '../core/ui.js';
 import { parseImportedFile } from '../lib/playerImport.js';
 
+/** Tên người / tên đội: tiếng Anh chỉ bỏ dấu, không đem đi dịch (tránh "Long" thành "long"). */
+const nameHtml = (name) => `<span data-i18n-romanize>${esc(name)}</span>`;
+
 const shuffle = (items) => {
   const a = [...items];
   for (let i = a.length - 1; i > 0; i -= 1) {
@@ -53,13 +56,13 @@ $('#split-btn').addEventListener('click', () => {
     mixed.forEach((p, i) => teams[i % 2].push(p));
     const tones = [['Đội A', 'bg-primary-500 text-white', 'border-primary-300 bg-primary-50'], ['Đội B', 'bg-accent-500 text-background-950', 'border-accent-300 bg-accent-50']];
     $('#split-result').innerHTML = `<div class="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2">${teams
-      .map((t, i) => `<div class="rounded-lg border p-4 ${tones[i][2]}"><div class="flex items-center justify-between"><span class="rounded-md px-2.5 py-1 text-xs font-bold ${tones[i][1]}">${tones[i][0]}</span><span class="text-xs font-semibold text-foreground-800">${t.length} người</span></div><ul class="mt-3 space-y-1.5">${t.map((p) => `<li class="flex items-center gap-2 text-sm text-foreground-900"><i class="ri-user-3-line text-foreground-500" aria-hidden="true"></i>${esc(p)}</li>`).join('')}</ul></div>`)
+      .map((t, i) => `<div class="rounded-lg border p-4 ${tones[i][2]}"><div class="flex items-center justify-between"><span class="rounded-md px-2.5 py-1 text-xs font-bold ${tones[i][1]}">${tones[i][0]}</span><span class="text-xs font-semibold text-foreground-800">${t.length} người</span></div><ul class="mt-3 space-y-1.5">${t.map((p) => `<li class="flex items-center gap-2 text-sm text-foreground-900"><i class="ri-user-3-line text-foreground-500" aria-hidden="true"></i>${nameHtml(p)}</li>`).join('')}</ul></div>`)
       .join('')}</div>`;
   } else {
     const pairs = [];
-    for (let i = 0; i < mixed.length; i += 2) pairs.push([mixed[i], mixed[i + 1] || 'Chờ ghép']);
+    for (let i = 0; i < mixed.length; i += 2) pairs.push([mixed[i], mixed[i + 1]]);
     $('#split-result').innerHTML = `<div class="mt-5 grid grid-cols-1 gap-2.5 sm:grid-cols-2">${pairs
-      .map((p, i) => `<div class="flex items-center gap-2.5 rounded-md border border-background-200 bg-background-50 px-3.5 py-2.5"><span class="flex h-6 w-6 items-center justify-center rounded-full bg-secondary-100 text-[11px] font-bold text-secondary-900">${i + 1}</span><span class="text-sm text-foreground-900">${esc(p[0])} <span class="text-foreground-500">&amp;</span> ${esc(p[1])}</span></div>`)
+      .map((p, i) => `<div class="flex items-center gap-2.5 rounded-md border border-background-200 bg-background-50 px-3.5 py-2.5"><span class="flex h-6 w-6 items-center justify-center rounded-full bg-secondary-100 text-[11px] font-bold text-secondary-900">${i + 1}</span><span class="text-sm text-foreground-900">${nameHtml(p[0])} <span class="text-foreground-500">&amp;</span> ${p[1] ? nameHtml(p[1]) : '<span>Chờ ghép</span>'}</span></div>`)
       .join('')}</div>`;
   }
   split.count += 1;
@@ -282,7 +285,7 @@ function renderLobby() {
           </span>
           <span class="text-[10px] text-foreground-400">P. ${esc(t.area)}</span>
         </div>
-        <h4 class="mt-2 font-heading text-sm font-bold text-foreground-950">${esc(t.name)}</h4>
+        <h4 class="mt-2 font-heading text-sm font-bold text-foreground-950">${nameHtml(t.name)}</h4>
         <p class="mt-0.5 text-xs text-foreground-600 line-clamp-1">${esc(t.style)}</p>
         <p class="mt-1 text-[11px] text-foreground-500"><i class="ri-phone-line mr-1 text-primary-600"></i>${esc(t.contact)}</p>
       </div>
@@ -355,7 +358,7 @@ function renderMatchResult(myTeam, oppTeam) {
             <span class="rounded bg-primary-500 px-2 py-0.5 text-[10px] font-bold uppercase text-white">Đội của bạn</span>
             <span class="text-xs font-semibold text-foreground-600">${myTeam.playerCount} người</span>
           </div>
-          <h3 class="mt-2.5 font-heading text-base font-extrabold text-foreground-950">${esc(myTeam.name)}</h3>
+          <h3 class="mt-2.5 font-heading text-base font-extrabold text-foreground-950">${myTeam.name === 'Đội của bạn' ? esc(myTeam.name) : nameHtml(myTeam.name)}</h3>
           <p class="mt-1 text-xs text-foreground-600">${sportLabels[myTeam.sport] || 'Thể thao'} • ${esc(levelLabels[myTeam.level] || myTeam.level || 'Giao lưu')}</p>
           <div class="mt-3 flex items-center gap-1.5 text-xs text-primary-700 font-medium">
             <i class="ri-shield-user-line"></i><span>Sẵn sàng ra sân</span>
@@ -376,7 +379,7 @@ function renderMatchResult(myTeam, oppTeam) {
             <span class="rounded bg-accent-500 px-2 py-0.5 text-[10px] font-bold uppercase text-background-950">Đối thủ được ghép</span>
             <span class="text-xs font-semibold text-foreground-600">${oppTeam.playerCount} người</span>
           </div>
-          <h3 class="mt-2.5 font-heading text-base font-extrabold text-foreground-950">${esc(oppTeam.name)}</h3>
+          <h3 class="mt-2.5 font-heading text-base font-extrabold text-foreground-950">${nameHtml(oppTeam.name)}</h3>
           <p class="mt-1 text-xs text-foreground-600">Khu vực: P. ${esc(oppTeam.area || 'BMT')} • ${esc(oppTeam.style)}</p>
           <div class="mt-3 flex items-center justify-between gap-2">
             <span class="text-xs font-semibold text-accent-800"><i class="ri-phone-line mr-1"></i>${esc(oppTeam.contact)}</span>
@@ -517,7 +520,9 @@ function initMatchmaking() {
   levelMenu?.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-level-preset]');
     if (!btn || !levelInput) return;
-    levelInput.value = btn.dataset.levelPreset || '';
+    const preset = btn.dataset.levelPreset || '';
+    if (window.I18N) window.I18N.setValue(levelInput, preset);
+    else levelInput.value = preset;
     setLevelMenu(false);
     levelInput.focus();
   });
@@ -543,7 +548,7 @@ function initMatchmaking() {
     }
   });
 
-  const getStyleValue = () => (levelInput?.value || '').trim() || 'Giao lưu vui vẻ';
+  const getStyleValue = () => (window.I18N?.source(levelInput) ?? levelInput?.value ?? '').trim() || 'Giao lưu vui vẻ';
 
   form.addEventListener('submit', (e) => {
     e.preventDefault();

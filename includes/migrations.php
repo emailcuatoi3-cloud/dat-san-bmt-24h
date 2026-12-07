@@ -4,9 +4,10 @@
  * Chạy an toàn nhiều lần (idempotent) và chỉ kiểm tra 1 lần mỗi tiến trình hoặc khi bảng chưa tồn tại.
  */
 
-function system_settings_all(): array
+function system_settings_all(bool $fresh = false): array
 {
     static $cache = null;
+    if ($fresh) $cache = null;
     if ($cache !== null) return $cache;
     ensure_sitemap_schema();
     $rows = q_all('SELECT skey, svalue FROM system_settings');
@@ -25,6 +26,13 @@ function system_settings_all(): array
         'hold_minutes' => (string) HOLD_MINUTES,
         'cancel_cutoff_hours' => (string) CANCEL_CUTOFF_HOURS,
         'general_policy' => "Khách hàng hủy sân trước giờ chơi từ 4 giờ trở lên được hoàn 100% tiền cọc.\nTrong vòng 4 giờ trước giờ chơi, nút hủy sẽ khóa — vui lòng gọi hotline để chủ sân hỗ trợ.\nSau khi chủ sân duyệt đơn, khách hàng có 15 phút để chuyển khoản tiền cọc giữ chỗ.",
+        'mail_enabled' => '1',
+        'smtp_host' => defined('SMTP_HOST') ? SMTP_HOST : 'smtp.gmail.com',
+        'smtp_port' => (string) (defined('SMTP_PORT') ? SMTP_PORT : 587),
+        'smtp_user' => defined('SMTP_USER') ? SMTP_USER : '',
+        'smtp_pass' => '',
+        'smtp_from_name' => defined('SMTP_FROM_NAME') ? SMTP_FROM_NAME : SITE_NAME,
+        'mail_admin_notify' => '',
         'ai_enabled' => '1',
         'ai_bot_name' => 'Trợ lý AI BMT 24H',
         'ai_greeting' => 'Chào bạn, mình là trợ lý AI của Đặt Sân BMT 24H. Bạn cần hỏi về giá sân, khung giờ trống, lịch cố định hay ưu đãi hôm nay?',
@@ -51,6 +59,7 @@ function system_settings_save(array $pairs): void
     foreach ($pairs as $k => $v) {
         q('INSERT INTO system_settings (skey, svalue) VALUES (?, ?) ON DUPLICATE KEY UPDATE svalue = VALUES(svalue)', [(string) $k, (string) $v]);
     }
+    system_settings_all(true);
 }
 
 // push_notification() được cung cấp bởi includes/notifications.php (nạp qua includes/bootstrap.php).
@@ -268,11 +277,26 @@ function ensure_sitemap_schema(): void
         }
     } catch (Throwable $e) {}
 
+    // Bổ sung cột trạng thái & phản hồi quản trị cho bảng contact_messages
+    $hasContactStatus = false;
+    try {
+        $hasContactStatus = (bool) $pdo->query("SHOW COLUMNS FROM contact_messages LIKE 'status'")->fetchColumn();
+        if (!$hasContactStatus) {
+            $pdo->exec("ALTER TABLE contact_messages
+                ADD COLUMN `status` ENUM('new','in_progress','resolved') NOT NULL DEFAULT 'new' AFTER `message`,
+                ADD COLUMN `admin_note` TEXT NULL AFTER `status`,
+                ADD COLUMN `replied_by` VARCHAR(120) NULL DEFAULT NULL AFTER `admin_note`,
+                ADD COLUMN `replied_at` DATETIME NULL DEFAULT NULL AFTER `replied_by`,
+                ADD COLUMN `mail_sent` TINYINT(1) NOT NULL DEFAULT 0 AFTER `replied_at`");
+            $hasContactStatus = true;
+        }
+    } catch (Throwable $e) {}
+
     // Kiểm tra nhanh nếu các cột mở rộng mới nhất đã tồn tại thì bỏ qua DDL nặng
     try {
         $hasSport = $pdo->query("SHOW COLUMNS FROM owner_services LIKE 'sport'")->fetchColumn();
         $hasShared = $pdo->query("SHOW COLUMNS FROM owner_services LIKE 'is_shared'")->fetchColumn();
-        if ($hasSport && $hasShared && $hasSvcCourtIds && $hasShowOnBooking && $hasOwnerSvcPrefs && $hasRefundPendingEnum && $hasRefundInfoCol && $hasActionLog && $hasNotifDedup && $hasUserNotifyPrefs) return;
+        if ($hasSport && $hasShared && $hasSvcCourtIds && $hasShowOnBooking && $hasOwnerSvcPrefs && $hasRefundPendingEnum && $hasRefundInfoCol && $hasActionLog && $hasNotifDedup && $hasUserNotifyPrefs && $hasContactStatus) return;
     } catch (Throwable $e) {
         return;
     }

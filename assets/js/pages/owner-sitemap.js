@@ -459,7 +459,7 @@ export async function renderSitemapPromotions() {
           <div><label class="${LABEL}">Mã ưu đãi *</label><input name="code" class="${INPUT} uppercase" placeholder="GIOVANG20"></div>
           <div><label class="${LABEL}">Giảm (%)</label><input type="number" name="discountValue" min="5" max="80" value="20" class="${INPUT}"></div>
         </div>
-        <div><label class="${LABEL}">Tên chương trình *</label><input name="title" class="${INPUT}" value="Ưu đãi giờ vàng sáng – chiều"></div>
+        <div><label class="${LABEL}">Tên chương trình *</label><input name="title" class="${INPUT}" data-i18n-value value="Ưu đãi giờ vàng sáng – chiều"></div>
         <div class="grid grid-cols-2 gap-3">
           <div><label class="${LABEL}">Từ giờ</label><input type="time" name="startTime" value="08:00" class="${INPUT}"></div>
           <div><label class="${LABEL}">Đến giờ</label><input type="time" name="endTime" value="15:00" class="${INPUT}"></div>
@@ -759,7 +759,7 @@ export async function renderSitemapStaff() {
       </div>
       <div class="grid grid-cols-2 gap-3">
         <div><label class="${LABEL}">Họ và tên *</label><input name="fullName" value="${esc(s?.fullName || '')}" required class="${INPUT}" placeholder="Nguyễn Văn A"></div>
-        <div><label class="${LABEL}">Chức vụ / Vị trí *</label><input name="roleName" value="${esc(s?.roleName || 'Quản lý')}" required class="${INPUT}" placeholder="Quản lý hoặc Nhân viên lễ tân"></div>
+        <div><label class="${LABEL}">Chức vụ / Vị trí *</label><input name="roleName" ${s?.roleName ? '' : 'data-i18n-value'} value="${esc(s?.roleName || 'Quản lý')}" required class="${INPUT}" placeholder="Quản lý hoặc Nhân viên lễ tân"></div>
       </div>
       <div class="grid grid-cols-2 gap-3">
         <div><label class="${LABEL}">Số điện thoại</label><input name="phone" value="${esc(s?.phone || '')}" class="${INPUT}" placeholder="09xx xxx xxx"></div>
@@ -833,7 +833,10 @@ export async function renderSitemapStaff() {
         };
         const p = presets[type];
         if (!p) return;
-        if (roleInput) roleInput.value = p.title;
+        if (roleInput) {
+          if (window.I18N) window.I18N.setValue(roleInput, p.title);
+          else roleInput.value = p.title;
+        }
         permBoxes().forEach((cb) => {
           cb.checked = p.perms.includes(cb.value);
         });

@@ -256,7 +256,7 @@ if (root && aiCfg.enabled !== false) {
   function messageHtml(m) {
     const user = m.from === 'user';
     return `<div class="flex ${user ? 'justify-end' : 'justify-start'} animate-fade-in"><div class="max-w-[85%] rounded-lg px-3 py-2 text-xs md:text-sm leading-relaxed ${user ? 'rounded-br-sm bg-primary-500 text-white shadow-xs' : 'rounded-bl-sm border border-background-200 bg-background-50 text-foreground-800 shadow-xs'}">
-      <div class="whitespace-pre-wrap">${user ? esc(m.text) : formatAiText(m.text)}</div>
+      <div class="whitespace-pre-wrap"${user && !m.preset ? ' data-no-i18n' : ''}>${user ? esc(m.text) : formatAiText(m.text)}</div>
       ${m.courts ? `<div class="mt-2 space-y-1.5">${m.courts.map((c) => `<a href="${url(`/dat-san/${c.slug}`)}" class="flex items-center gap-2 rounded-md border border-background-200 bg-background-100 p-1.5 transition-colors hover:border-primary-400"><span class="h-9 w-9 shrink-0 overflow-hidden rounded-md"><img src="${esc(c.image)}" alt="${esc(c.name)}" class="h-full w-full object-cover object-top"></span><span class="min-w-0 flex-1"><span class="block truncate text-xs font-semibold text-foreground-950">${esc(c.name)}</span><span class="block text-[11px] text-foreground-500">${formatVnd(c.pricePerHour)}/giờ • ${esc(c.area)}</span></span><i class="ri-arrow-right-s-line text-foreground-400" aria-hidden="true"></i></a>`).join('')}</div>` : ''}
       ${m.links ? `<div class="mt-1.5 flex flex-wrap gap-1">${m.links.map(([l, to]) => `<a href="${url(to)}" class="rounded-full border border-primary-300 bg-primary-50 px-2 py-0.5 text-[11px] font-semibold text-primary-700 transition-colors hover:bg-primary-100">${esc(l)}</a>`).join('')}</div>` : ''}
     </div></div>`;
@@ -581,12 +581,12 @@ if (root && aiCfg.enabled !== false) {
     scrollToBottom(true);
   };
 
-  async function send(value) {
+  async function send(value, preset = false) {
     const q = (value || '').trim();
     if (!q || st.typing) return;
 
     // Hiển thị tin nhắn người dùng ngay lập tức (KHÔNG load lại khung chat)
-    appendMessage({ from: 'user', text: q });
+    appendMessage({ from: 'user', text: q, preset });
     setTyping(true);
 
     try {
@@ -668,7 +668,7 @@ if (root && aiCfg.enabled !== false) {
     const qBtn = e.target.closest('[data-quick]');
     if (qBtn && !st.typing) {
       e.preventDefault();
-      send(qBtn.dataset.quick || qBtn.textContent);
+      send(qBtn.dataset.quick || qBtn.textContent, true);
     }
   });
 

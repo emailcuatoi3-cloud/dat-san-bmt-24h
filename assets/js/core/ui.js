@@ -204,6 +204,10 @@ export function formData(form) {
   new FormData(form).forEach((value, key) => {
     data[key] = typeof value === 'string' ? value.trim() : value;
   });
+  // Ô có giá trị mẫu đang hiển thị bản dịch -> lưu bản tiếng Việt gốc
+  form.querySelectorAll('[data-i18n-value][name]').forEach((field) => {
+    if (window.I18N) data[field.name] = window.I18N.source(field).trim();
+  });
   return data;
 }
 

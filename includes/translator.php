@@ -27,6 +27,44 @@ function i18n_normalize_lang(string $lang): string
     return in_array($lang, i18n_supported_langs(), true) ? $lang : '';
 }
 
+/** Độ dài tối đa của một chuỗi được dịch (đủ cho cả đoạn mô tả, chính sách dài). */
+const I18N_MAX_TEXT_LENGTH = 4000;
+/** Tổng số ký tự tối đa trong một lượt gọi AI, tránh câu trả lời bị cắt cụt. */
+const I18N_AI_BATCH_CHARS = 4000;
+
+const I18N_VIETNAMESE_PATTERN = '/[àáảãạăằắẳẵặâầấẩẫậđèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵ]/iu';
+
+/** Bỏ dấu tiếng Việt: dùng cho tên riêng còn sót trong bản tiếng Anh. */
+function i18n_romanize(string $text): string
+{
+    static $map = null;
+    if ($map === null) {
+        $groups = [
+            'a' => 'àáảãạăằắẳẵặâầấẩẫậ', 'd' => 'đ', 'e' => 'èéẻẽẹêềếểễệ', 'i' => 'ìíỉĩị',
+            'o' => 'òóỏõọôồốổỗộơờớởỡợ', 'u' => 'ùúủũụưừứửữự', 'y' => 'ỳýỷỹỵ',
+        ];
+        $map = [];
+        foreach ($groups as $plain => $chars) {
+            foreach (mb_str_split($chars, 1, 'UTF-8') as $c) {
+                $map[$c] = $plain;
+                $map[mb_strtoupper($c, 'UTF-8')] = strtoupper($plain);
+            }
+        }
+    }
+    return strtr($text, $map);
+}
+
+/** Chuỗi ngắn mà từ nào cũng viết hoa => tên riêng (Trần Thu Hà, Buôn Ma Thuột). */
+function i18n_is_proper_name(string $text): bool
+{
+    $words = preg_split('/[\s,.\-–]+/u', $text, -1, PREG_SPLIT_NO_EMPTY) ?: [];
+    if (!$words || count($words) > 6) return false;
+    foreach ($words as $w) {
+        if (!preg_match('/^[\p{Lu}\d{]/u', $w)) return false;
+    }
+    return true;
+}
+
 /** Chuẩn hoá chuỗi nguồn: gộp khoảng trắng để mọi biến thể cùng trỏ về 1 bản dịch. */
 function i18n_normalize_text(string $text): string
 {
@@ -75,7 +113,7 @@ function i18n_should_skip(string $text): bool
     if ($t === '') return true;
 
     $len = mb_strlen($t, 'UTF-8');
-    if ($len < 2 || $len > 600) return true;
+    if ($len < 2 || $len > I18N_MAX_TEXT_LENGTH) return true;
 
     // Không chứa chữ cái nào (chỉ số, ký hiệu, emoji...)
     if (!preg_match('/\p{L}/u', $t)) return true;
@@ -218,7 +256,8 @@ function i18n_mask_numbers(string $text, array &$tokens): string
     return preg_replace_callback(
         // Chuỗi số phải đứng độc lập (không nằm trong mã code/email như BMT24H, QUAY50K, hotro@datsanbmt24h.vn),
         // kết thúc bằng chữ số và đơn vị tiền chỉ tính khi không có chữ cái theo sau.
-        '/(?<![\p{L}\d@#_-])\d(?:[\d.,:\/]*\d)?(?:\s*(?:đ|VNĐ|VND|%)(?!\p{L}))?(?![\p{L}\d@_-])/u',
+        // Riêng số trong "Thứ 3" là tên ngày trong tuần, phải để nguyên thì AI mới dịch đúng
+        '/(?<![\p{L}\d@#_-])(?<![Tt]hứ )\d(?:[\d.,:\/]*\d)?(?:\s*(?:đ|VNĐ|VND|%)(?!\p{L}))?(?![\p{L}\d@_-])/u',
         function ($m) use (&$tokens, &$index) {
             $key = '{{' . $index . '}}';
             $tokens[$key] = $m[0];
@@ -287,7 +326,8 @@ function i18n_ai_translate(array $texts, string $lang): array
         '- Natural, short UI wording (button/label/toast style). No extra explanation.',
         '- Placeholders like {{0}} {{1}} are numbers/prices. Copy them EXACTLY, never edit, reformat or drop them.',
         '- Keep punctuation and emoji as-is.',
-        '- Keep proper nouns untranslated.',
+        '- Proper nouns (people, places, venues, brands): keep the name but write it WITHOUT Vietnamese diacritics, and still translate the generic words around it.',
+        '- The answer must not contain any Vietnamese word or diacritic.',
         '- If a line is already in ' . $langName . ', repeat it unchanged.',
         '',
         'GLOSSARY (must follow):',
@@ -312,7 +352,7 @@ function i18n_ai_translate(array $texts, string $lang): array
             'model' => $model ?: 'deepseek-chat',
             'messages' => [['role' => 'user', 'content' => $prompt]],
             'temperature' => 0.1,
-            'max_tokens' => 2048,
+            'max_tokens' => 8192,
         ];
         if (!str_contains((string)$model, 'reasoner')) {
             $dsPayload['thinking'] = ['type' => 'disabled'];
@@ -323,7 +363,7 @@ function i18n_ai_translate(array $texts, string $lang): array
             'contents' => [['role' => 'user', 'parts' => [['text' => $prompt]]]],
             'generationConfig' => [
                 'temperature' => 0.1,
-                'maxOutputTokens' => 4096,
+                'maxOutputTokens' => 8192,
                 'responseMimeType' => 'application/json',
             ],
         ]);
@@ -344,15 +384,39 @@ function i18n_ai_translate(array $texts, string $lang): array
         if ($value === '') continue;
         $restored = i18n_unmask_numbers($value, $tokens, $lineKeys[$idx] ?? []);
         if ($restored === null) continue; // AI làm hỏng số -> giữ nguyên tiếng Việt
-        // Không cache vĩnh viễn trường hợp AI lặp lại nguyên văn tiếng Việt có dấu
-        if ($lang === 'en'
-            && preg_match('/[àáảãạăằắẳẵặâầấẩẫậđèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵ]/iu', $texts[$idx])
-            && mb_strtolower($restored, 'UTF-8') === mb_strtolower($texts[$idx], 'UTF-8')) {
-            continue;
+        // Không cache vĩnh viễn trường hợp AI lặp lại nguyên văn câu tiếng Việt
+        // (riêng tên riêng thì lặp lại là đúng, chỉ cần bỏ dấu)
+        if ($lang === 'en') {
+            if (preg_match(I18N_VIETNAMESE_PATTERN, $texts[$idx])
+                && mb_strtolower($restored, 'UTF-8') === mb_strtolower($texts[$idx], 'UTF-8')
+                && !i18n_is_proper_name($texts[$idx])) {
+                continue;
+            }
+            $restored = i18n_romanize($restored);
         }
         $out[$texts[$idx]] = $restored;
     }
     return $out;
+}
+
+/** Chia lô theo cả số chuỗi lẫn tổng số ký tự. */
+function i18n_batches(array $texts, int $maxCount, int $maxChars = I18N_AI_BATCH_CHARS): array
+{
+    $batches = [];
+    $batch = [];
+    $chars = 0;
+    foreach ($texts as $t) {
+        $len = mb_strlen($t, 'UTF-8');
+        if ($batch && (count($batch) >= $maxCount || $chars + $len > $maxChars)) {
+            $batches[] = $batch;
+            $batch = [];
+            $chars = 0;
+        }
+        $batch[] = $t;
+        $chars += $len;
+    }
+    if ($batch) $batches[] = $batch;
+    return $batches;
 }
 
 /** Giới hạn số chuỗi mới được dịch bằng AI trong mỗi phiên / mỗi phút (chống lạm dụng). */
@@ -410,7 +474,7 @@ function i18n_translate(array $texts, string $lang): array
 
     $batchSize = defined('I18N_AI_BATCH_SIZE') ? max(5, (int) I18N_AI_BATCH_SIZE) : 40;
     $hadAiFailure = false;
-    foreach (array_chunk($todo, $batchSize) as $chunk) {
+    foreach (i18n_batches($todo, $batchSize) as $chunk) {
         $translated = i18n_ai_translate($chunk, $lang);
         if (empty($translated) && !empty($chunk)) {
             $hadAiFailure = true;
