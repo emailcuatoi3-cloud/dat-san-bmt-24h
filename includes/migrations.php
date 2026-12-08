@@ -33,6 +33,7 @@ function system_settings_all(bool $fresh = false): array
         'smtp_pass' => '',
         'smtp_from_name' => defined('SMTP_FROM_NAME') ? SMTP_FROM_NAME : SITE_NAME,
         'mail_admin_notify' => '',
+        'mail_admin_copy_all' => '1',
         'ai_enabled' => '1',
         'ai_bot_name' => 'Trợ lý AI BMT 24H',
         'ai_greeting' => 'Chào bạn, mình là trợ lý AI của Đặt Sân BMT 24H. Bạn cần hỏi về giá sân, khung giờ trống, lịch cố định hay ưu đãi hôm nay?',
@@ -289,6 +290,14 @@ function ensure_sitemap_schema(): void
                 ADD COLUMN `replied_at` DATETIME NULL DEFAULT NULL AFTER `replied_by`,
                 ADD COLUMN `mail_sent` TINYINT(1) NOT NULL DEFAULT 0 AFTER `replied_at`");
             $hasContactStatus = true;
+        }
+    } catch (Throwable $e) {}
+
+    // Mở rộng cột bookings.promo_code lên VARCHAR(255) để hỗ trợ áp dụng nhiều mã giảm giá cùng lúc
+    try {
+        $promoColType = (string) ($pdo->query("SHOW COLUMNS FROM bookings LIKE 'promo_code'")->fetchColumn(1) ?: '');
+        if ($promoColType !== '' && preg_match('/varchar\((\d+)\)/i', $promoColType, $pm) && (int) $pm[1] < 255) {
+            $pdo->exec("ALTER TABLE bookings MODIFY COLUMN promo_code VARCHAR(255) NULL DEFAULT NULL");
         }
     } catch (Throwable $e) {}
 

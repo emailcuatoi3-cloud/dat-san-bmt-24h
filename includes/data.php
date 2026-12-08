@@ -243,6 +243,7 @@ function map_booking(array $r): array
         'baseTotal' => (int) $r['base_total'],
         'discount' => (int) $r['discount_amount'],
         'promoCode' => $r['promo_code'],
+        'promoCodes' => parse_promo_codes($r['promo_code']),
         'totalPrice' => (int) $r['total_price'],
         'depositAmount' => (int) $r['deposit_amount'],
         'extras' => jd($r['extras']),
@@ -1041,18 +1042,37 @@ function map_promotion(array $r): array
     ];
 }
 
+/** Tách và chuẩn hóa danh sách mã giảm giá (hỗ trợ cả chuỗi 1 mã, chuỗi nhiều mã phân cách dấu phẩy, hoặc mảng). */
+function parse_promo_codes($raw): array
+{
+    if ($raw === null || $raw === '') return [];
+    $items = is_array($raw) ? $raw : explode(',', (string) $raw);
+    $out = [];
+    foreach ($items as $item) {
+        $c = strtoupper(preg_replace('/[^A-Za-z0-9]/', '', (string) $item));
+        if ($c !== '' && !in_array($c, $out, true)) {
+            $out[] = $c;
+        }
+    }
+    return $out;
+}
+
 function promo_used_count(string $code): int
 {
-    return (int) q_val("SELECT COUNT(*) FROM bookings WHERE promo_code = ? AND status <> 'cancelled'", [$code]);
+    $code = strtoupper(trim($code));
+    if ($code === '') return 0;
+    return (int) q_val("SELECT COUNT(*) FROM bookings WHERE promo_code IS NOT NULL AND FIND_IN_SET(?, REPLACE(UPPER(promo_code), ' ', '')) > 0 AND status <> 'cancelled'", [$code]);
 }
 
 /** Đếm tổng số lượng mã đã được người dùng nhận (lưu vào ví) hoặc dùng đặt sân */
 function promo_claimed_count(string $code): int
 {
     $code = strtoupper(trim($code));
+    if ($code === '') return 0;
     $saved = (int) q_val("SELECT COUNT(*) FROM user_vouchers WHERE UPPER(code) = ?", [$code]);
     $directBookings = (int) q_val("SELECT COUNT(*) FROM bookings b
-                                   WHERE UPPER(b.promo_code) = ?
+                                   WHERE b.promo_code IS NOT NULL
+                                     AND FIND_IN_SET(?, REPLACE(UPPER(b.promo_code), ' ', '')) > 0
                                      AND b.status <> 'cancelled'
                                      AND (b.customer_id IS NULL OR b.customer_id NOT IN (
                                          SELECT uv.user_id FROM user_vouchers uv WHERE UPPER(uv.code) = ?

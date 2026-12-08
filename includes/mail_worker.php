@@ -41,9 +41,10 @@ foreach ($jobs as $job) {
     $subject = (string) ($job['rawSubject'] ?? '');
     $html = (string) ($job['html'] ?? '');
     $replyTo = (string) ($job['replyTo'] ?? '');
+    $isAdminCopy = (bool) ($job['isAdminCopy'] ?? false);
     if ($to === '' || $html === '') continue;
 
     $err = null;
-    send_app_mail($to, $subject, $html, '', $err, null, $replyTo);
+    send_app_mail($to, $subject, $html, '', $err, null, $replyTo, $isAdminCopy);
 }
 

@@ -410,23 +410,27 @@ run_api([
         $desc = mb_substr(in_str('description'), 0, 290);
         $dtype = in_array(in_str('discountType'), ['percent', 'amount', 'gift'], true) ? in_str('discountType') : 'percent';
         $dval = in_int('discountValue');
+        $spinId = uid('ws-');
         $expires = date('Y-m-d H:i:s', time() + 48 * 3600);
         q('INSERT INTO wheel_spins (id, user_id, prize_code, prize_title, prize_desc) VALUES (?,?,?,?,?)',
-            [uid('ws-'), $u['id'], $code, $title, $desc]);
+            [$spinId, $u['id'], $code, $title, $desc]);
         q('INSERT INTO user_vouchers (id, user_id, code, title, description, discount_type, discount_value, min_order, source, status, expires_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)
            ON DUPLICATE KEY UPDATE title = VALUES(title), description = VALUES(description), expires_at = VALUES(expires_at), status = "available"',
             [uid('uv-'), $u['id'], $code, $title, $desc, $dtype, $dval, 0, 'wheel', 'available', $expires]);
-        push_notification(
-            (int) $u['id'],
-            "Chúc mừng trúng {$title} ({$code})!",
-            'Phần thưởng từ Vòng quay ưu đãi đã được lưu vào Ví voucher và sẵn sàng áp dụng khi đặt sân.',
-            'promo',
-            '/tai-khoan?tab=vouchers',
-            null,
-            'customer',
-            ['voucherCode' => $code]
-        );
+        if (in_int('deferNotify', 0) !== 1) {
+            push_notification(
+                (int) $u['id'],
+                "Chúc mừng trúng {$title} ({$code})!",
+                'Phần thưởng từ Vòng quay ưu đãi đã được lưu vào Ví voucher và sẵn sàng áp dụng khi đặt sân.',
+                'promo',
+                '/tai-khoan?tab=vouchers',
+                'wheel_spin:' . $spinId,
+                'customer',
+                ['voucherCode' => $code]
+            );
+        }
         return [
+            'spinId' => $spinId,
             'nextSpinAt' => (time() + $cooldown) * 1000,
             'remainingSec' => $cooldown,
             'cooldownHours' => $cooldownHours,
@@ -435,6 +439,30 @@ run_api([
             'desc' => $desc,
             'expiresAt' => iso($expires),
         ];
+    },
+
+    // Đẩy thông báo trúng thưởng sau khi vòng quay đã dừng hẳn trên giao diện
+    'wheel_notify' => function () {
+        $u = api_require_login();
+        $spinId = trim(in_str('spinId'));
+        $spin = $spinId !== ''
+            ? q_one('SELECT * FROM wheel_spins WHERE id = ? AND user_id = ?', [$spinId, $u['id']])
+            : q_one('SELECT * FROM wheel_spins WHERE user_id = ? ORDER BY spun_at DESC LIMIT 1', [$u['id']]);
+        if (!$spin) return ['notified' => false];
+
+        $code = strtoupper((string) $spin['prize_code']);
+        $title = (string) ($spin['prize_title'] ?: ('Mã ưu đãi ' . $code));
+        $pushed = push_notification(
+            (int) $u['id'],
+            "Chúc mừng trúng {$title} ({$code})!",
+            'Phần thưởng từ Vòng quay ưu đãi đã được lưu vào Ví voucher và sẵn sàng áp dụng khi đặt sân.',
+            'promo',
+            '/tai-khoan?tab=vouchers',
+            'wheel_spin:' . $spin['id'],
+            'customer',
+            ['voucherCode' => $code]
+        );
+        return ['notified' => $pushed, 'spinId' => $spin['id']];
     },
 
     // ---------------- Thông báo 3 vai trò ----------------
