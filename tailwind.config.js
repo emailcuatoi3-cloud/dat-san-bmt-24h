@@ -6,6 +6,7 @@ const scale = (name) =>
   Object.fromEntries([50, 100, 200, 300, 400, 500, 600, 700, 800, 900, 950].map((k) => [k, `oklch(var(--${name}-${k}) / <alpha-value>)`]));
 
 module.exports = {
+  darkMode: 'class',
   content: ['./pages/**/*.php', './includes/**/*.php', './assets/js/**/*.js'],
   theme: {
     extend: {

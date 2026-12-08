@@ -543,7 +543,7 @@ run_api([
         $slots = slots_in_range($start, $duration);
         if ($bookingType !== 'recurring') {
             $clash = slots_conflict($court['id'], $date, $start, $duration, '', $actualFieldType, $spaceType);
-            if ($clash) fail('Khung giờ ' . implode(', ', $clash) . ' vừa có người đặt. Vui lòng chọn khung giờ khác.');
+            if ($clash) fail('Rất tiếc, khung giờ ' . implode(', ', $clash) . ' vừa có khách khác đặt trước. Vui lòng chọn khung giờ khác.');
         }
 
         $recurringWeekdays = array_values(array_unique(array_filter(array_map('intval', in_arr('recurringWeekdays')), fn($d) => $d >= 1 && $d <= 7)));

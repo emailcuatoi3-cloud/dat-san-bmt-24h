@@ -4,8 +4,8 @@
  * - Xử lý popup phóng to mã QR check-in, tải ảnh vé PNG, xuất file lịch .ics và chia sẻ link
  */
 /** Chi tiết đơn: vé QR, tóm tắt, nhắc lịch (Google Calendar / .ics), link chia sẻ. */
-import { $, PAGE, esc, url, openModal, statusBadge, formatVnd, api } from '../core/ui.js';
-import { ticketData, ticketQrUrl, downloadTicket, downloadQrImage, copyTicketCode } from '../core/ticket.js';
+import { $, PAGE, esc, url, openModal, statusBadge, formatVnd, api, copyText, toast } from '../core/ui.js';
+import { ticketData, ticketQrUrl, downloadTicket, downloadQrImage, copyTicketCode, openQrZoomModal, openPayShareModal } from '../core/ticket.js';
 import { formatLongDate, formatRelativeDay, formatShortDate, slotEndTime } from '../lib/format.js';
 import { buildBookingShareUrl, buildGoogleCalendarUrl, downloadBookingIcs, formatTimeUntil, getSessionWindow } from '../lib/bookingCalendar.js';
 import { cancelPolicyShort, formatCancelDeadline, isBeforeCancelCutoff } from '../lib/cancelPolicy.js';
@@ -81,29 +81,47 @@ if (b) {
     </div>
 
     ${isApprovedWaitingDeposit ? `
-      <div class="mt-4 rounded-xl border border-accent-300 bg-accent-50/70 p-4">
-        <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pb-3 mb-3 border-b border-accent-200">
+      <div class="mt-4 rounded-xl border-2 border-primary-300 bg-white p-4 sm:p-5">
+        <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pb-3 mb-4 border-b border-background-200">
           <div class="flex items-center gap-2">
             <i class="ri-alarm-warning-line text-lg text-accent-700 animate-pulse shrink-0"></i>
-            <span class="text-xs font-bold text-accent-950">Thời gian giữ sân để bạn chuyển cọc:</span>
+            <span class="text-xs font-bold text-foreground-900">Thời gian giữ sân để chuyển cọc:</span>
           </div>
-          <span class="inline-flex items-center gap-1.5 font-mono text-sm font-extrabold text-accent-700 bg-white px-3 py-1 rounded-md border border-accent-300 shadow-sm">
+          <span class="inline-flex items-center gap-1.5 font-mono text-sm font-extrabold text-accent-700 bg-accent-50 px-3 py-1 rounded-md border border-accent-300">
             <i class="ri-time-line text-xs"></i><span data-countdown="${esc(b.holdExpiresAt || '')}">${formatCountdown(secondsLeft)}</span>
           </span>
         </div>
-        <div class="flex flex-col gap-4 sm:flex-row sm:items-center">
-          <div class="mx-auto flex h-[190px] w-[190px] shrink-0 items-center justify-center rounded-lg border border-background-200 bg-white p-2">
-            <img src="${buildVietQrUrl(deposit, b.code)}" alt="VietQR cọc ${formatVnd(deposit)}" class="h-full w-full object-contain ${expired ? 'opacity-40' : ''}">
+        <div class="grid grid-cols-1 gap-5 md:grid-cols-[340px_1fr] md:items-stretch">
+          <div class="flex flex-col items-center gap-2.5">
+            <button type="button" data-zoom-vietqr aria-label="Phóng to mã VietQR" class="group relative flex h-[380px] w-full max-w-[340px] cursor-pointer items-center justify-center overflow-hidden rounded-xl border border-background-200 bg-white p-1 shadow-xs transition-all hover:border-primary-400">
+              <img src="${buildVietQrUrl(deposit, b.code)}" alt="VietQR cọc ${formatVnd(deposit)}" class="h-full w-full object-contain transition-transform duration-200 group-hover:scale-[1.02] ${expired ? 'opacity-40' : ''}">
+              <span class="absolute bottom-2 right-2 inline-flex items-center gap-1 rounded-md bg-background-50/90 px-2 py-1 text-[10px] font-semibold text-foreground-700 shadow-xs border border-background-200"><i class="ri-zoom-in-line" aria-hidden="true"></i>Phóng to</span>
+            </button>
+            <button type="button" data-download-vietqr class="inline-flex w-full max-w-[340px] cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-primary-300 bg-primary-50 px-3.5 py-2.5 text-xs font-bold text-primary-800 transition-colors hover:bg-primary-100 disabled:opacity-70">
+              <i class="ri-download-2-line text-sm" aria-hidden="true"></i><span>Tải ảnh mã VietQR</span>
+            </button>
           </div>
-          <div class="min-w-0 flex-1 space-y-2 text-xs">
-            <div class="flex justify-between"><span class="text-foreground-500">Ngân hàng</span><span class="font-semibold text-foreground-900">${esc(bankAccount.bankName)}</span></div>
-            <div class="flex justify-between"><span class="text-foreground-500">Số tài khoản</span><span class="font-mono font-bold text-foreground-900">${esc(bankAccount.accountNumber)}</span></div>
-            <div class="flex justify-between"><span class="text-foreground-500">Chủ tài khoản</span><span class="font-semibold text-foreground-900">${esc(bankAccount.accountName)}</span></div>
-            <div class="flex justify-between"><span class="text-foreground-500">Số tiền cọc</span><span class="font-heading font-black text-primary-600 text-sm">${formatVnd(deposit)}</span></div>
-            <div class="flex justify-between"><span class="text-foreground-500">Nội dung CK</span><span class="font-mono font-bold text-primary-700">${esc(b.code)}</span></div>
-            <div class="mt-3 flex gap-2 pt-2">
-              <button type="button" data-claim-deposit ${expired ? 'disabled' : ''} class="inline-flex cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-md bg-accent-500 px-4 py-2.5 text-xs font-bold text-background-950 transition-colors hover:bg-accent-600 disabled:opacity-50">
+          <div class="min-w-0 space-y-3 text-xs sm:text-sm">
+            <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary-200 bg-primary-50 px-4 py-3">
+              <span class="text-xs font-medium text-foreground-700">Số tiền cần chuyển:</span>
+              <span class="font-heading text-2xl font-black text-primary-600">${formatVnd(deposit)}</span>
+            </div>
+            <div class="divide-y divide-background-200 rounded-lg border border-background-200 bg-background-50 px-3.5 text-xs sm:text-sm">
+              <div class="flex justify-between py-2.5"><span class="text-foreground-500">Ngân hàng</span><span class="font-semibold text-foreground-900">${esc(bankAccount.bankName)}</span></div>
+              <div class="flex justify-between py-2.5"><span class="text-foreground-500">Số tài khoản</span><button type="button" data-copy="${esc(bankAccount.accountNumber)}" class="flex cursor-pointer items-center gap-1.5 font-mono font-bold text-foreground-900 hover:text-primary-600">${esc(bankAccount.accountNumber)}<i class="ri-file-copy-line" aria-hidden="true"></i></button></div>
+              <div class="flex justify-between py-2.5"><span class="text-foreground-500">Chủ tài khoản</span><span class="font-semibold text-foreground-900">${esc(bankAccount.accountName)}</span></div>
+              <div class="flex justify-between py-2.5"><span class="text-foreground-500">Số tiền</span><button type="button" data-copy="${deposit}" class="flex cursor-pointer items-center gap-1.5 font-bold text-primary-600 hover:text-primary-700">${formatVnd(deposit)}<i class="ri-file-copy-line" aria-hidden="true"></i></button></div>
+              <div class="flex justify-between py-2.5"><span class="text-foreground-500">Nội dung CK</span><button type="button" data-copy="${esc(b.code)}" class="flex cursor-pointer items-center gap-1.5 font-mono font-bold text-primary-700 hover:text-primary-800">${esc(b.code)}<i class="ri-file-copy-line" aria-hidden="true"></i></button></div>
+            </div>
+            <div class="flex flex-wrap gap-2 pt-1">
+              <button type="button" data-claim-deposit ${expired ? 'disabled' : ''} class="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-md bg-accent-500 px-4 py-2.5 text-xs font-bold text-background-950 transition-colors hover:bg-accent-600 disabled:opacity-50">
                 <i class="ri-check-double-line"></i>Tôi đã chuyển khoản
+              </button>
+              <button type="button" data-share-pay class="inline-flex cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-primary-300 bg-primary-50 px-3.5 py-2.5 text-xs font-semibold text-primary-800 transition-colors hover:bg-primary-100">
+                <i class="ri-share-forward-2-line text-sm"></i>Gửi nhờ thanh toán
+              </button>
+              <button type="button" data-copy-pay-link class="inline-flex cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-background-300 bg-white px-3.5 py-2.5 text-xs font-semibold text-foreground-800 transition-colors hover:border-primary-400">
+                <i class="ri-links-line text-sm"></i>Chép link
               </button>
             </div>
           </div>
@@ -231,14 +249,14 @@ if (b) {
             <span class="font-bold"><i class="ri-checkbox-circle-fill mr-1"></i>Đã hoàn cọc:</span>
             <span class="font-heading font-extrabold">${formatVnd(deposit)}</span>
           </div>`
-        : `<div class="flex items-center justify-between gap-3 rounded bg-accent-50/80 px-2.5 py-1.5 text-xs dark:bg-accent-950/40">
-          <span class="font-medium text-accent-900 dark:text-accent-200">${b.paymentStatus === 'paid' ? 'Đã thanh toán (100%):' : 'Tiền cọc đã thanh toán:'}</span>
-          <span class="font-heading font-bold text-accent-700 dark:text-accent-300">${formatVnd(deposit)}</span>
+        : `<div class="flex items-center justify-between gap-3 rounded border border-accent-200 bg-accent-50 px-2.5 py-1.5 text-xs">
+          <span class="font-medium text-accent-900">${b.paymentStatus === 'paid' ? 'Đã thanh toán (100%):' : 'Tiền cọc đã thanh toán:'}</span>
+          <span class="font-heading font-bold text-accent-700">${formatVnd(deposit)}</span>
         </div>
         ${b.paymentStatus !== 'paid' && !isCancelled ? `
           <div class="flex items-center justify-between gap-3 border-t border-dashed border-background-200 pt-1.5 text-xs text-foreground-600">
             <span>Còn lại thanh toán tại sân:</span>
-            <span class="font-heading text-sm font-extrabold text-primary-600 dark:text-primary-400">${formatVnd(remainder)}</span>
+            <span class="font-heading text-sm font-extrabold text-primary-600">${formatVnd(remainder)}</span>
           </div>` : ''}`}
       </div></div>
     </div>
@@ -341,6 +359,46 @@ if (b) {
       return;
     }
     if (t.closest('[data-copy-code]')) return copyTicketCode(b.code, t.closest('[data-copy-code]'));
+    if (t.closest('[data-copy]')) {
+      const btn = t.closest('[data-copy]');
+      const ok = await copyText(btn.dataset.copy);
+      const icon = btn.querySelector('i');
+      if (ok && icon) {
+        icon.className = 'ri-check-line text-primary-600';
+        setTimeout(() => (icon.className = 'ri-file-copy-line'), 1600);
+      }
+      if (ok) toast('Đã sao chép vào bộ nhớ tạm.');
+      return;
+    }
+    if (t.closest('[data-download-vietqr]')) {
+      return downloadQrImage(buildVietQrUrl(deposit, b.code), b.code, t.closest('[data-download-vietqr]'), 'vietqr');
+    }
+    if (t.closest('[data-zoom-vietqr]')) {
+      return openQrZoomModal(
+        buildVietQrUrl(deposit, b.code),
+        `Mã VietQR thanh toán #${b.code}`,
+        `${bankAccount.bankName} · STK ${bankAccount.accountNumber} · ${formatVnd(deposit)}`,
+        b.code,
+        'vietqr'
+      );
+    }
+    if (t.closest('[data-copy-pay-link]')) {
+      const payUrl = `${window.location.origin}${url(`/don-dat-san/${encodeURIComponent(b.code)}`)}`;
+      const ok = await copyText(payUrl);
+      return toast(ok ? 'Đã sao chép link thanh toán!' : 'Chưa sao chép được link.', ok ? 'success' : 'error');
+    }
+    if (t.closest('[data-share-pay]')) {
+      return openPayShareModal({
+        code: b.code,
+        courtName: b.courtName,
+        timeText: `${startSlotStr} - ${endTime} (${durLabel}) · ${formatLongDate(b.date)}`,
+        amount: deposit,
+        bankName: bankAccount.bankName,
+        accountNumber: bankAccount.accountNumber,
+        accountName: bankAccount.accountName,
+        qrUrl: buildVietQrUrl(deposit, b.code),
+      });
+    }
     if (t.closest('[data-download-qr]')) return downloadQrImage(data.qrUrl, b.code, t.closest('[data-download-qr]'));
     if (t.closest('[data-open-qr]')) return openQrModal();
     if (t.closest('#ticket-card [data-download]')) return doDownload($('#ticket-card'));

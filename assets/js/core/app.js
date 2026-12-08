@@ -1,9 +1,9 @@
 /**
  * Script chạy trên MỌI trang: thanh menu, giao diện sáng/tối, ngôn ngữ, đăng xuất.
  */
-import { $, $$, APP, api, toast, url } from './ui.js';
+import { $, $$, APP, api, esc, formatVnd, toast, url } from './ui.js';
 import { applyLanguage, getStoredLanguage, initDomLanguage, persistLanguage, watchDomChanges } from '../i18n/domTranslator.js?v=20261205_02';
-import { mountSiteNotificationBell } from './notificationCenter.js?v=20261203_04';
+import { mountSiteNotificationBell } from './notificationCenter.js?v=20261207_01';
 
 // ---------------- Giao diện sáng / tối ----------------
 const THEME_KEY = 'bmt24h-theme';
@@ -315,13 +315,205 @@ if (notice) {
 
 // Cập nhật số sân yêu thích trên menu khi người dùng bấm tim
 window.addEventListener('bmt24h-favorites', (event) => {
-  const count = (event.detail || []).length;
+  const favs = Array.isArray(event.detail) ? event.detail : [];
+  if (APP.user) APP.user.favorites = favs;
+  const count = favs.length;
   $$('[data-fav-count]').forEach((badge) => {
     badge.textContent = count > 9 ? '9+' : `${count}`;
     badge.classList.toggle('hidden', count === 0);
     badge.classList.toggle('flex', count > 0);
   });
 });
+
+function mountSiteFavoritesPopover() {
+  const panel = document.getElementById('site-fav-panel');
+  const toggles = $$('[data-fav-toggle]');
+  if (!panel || !toggles.length) return;
+
+  const ui = { open: false, pinned: false, hoverTimer: 0, loading: false };
+
+  function positionPanel(anchorEl) {
+    if (window.innerWidth < 640) {
+      panel.style.left = '12px';
+      panel.style.right = '12px';
+      panel.style.top = '72px';
+      return;
+    }
+    const visibleAnchor = anchorEl && anchorEl.offsetParent !== null
+      ? anchorEl
+      : toggles.find((b) => b.offsetParent !== null) || toggles[0];
+    const rect = visibleAnchor ? visibleAnchor.getBoundingClientRect() : null;
+    if (rect) {
+      const rightOffset = Math.max(12, window.innerWidth - rect.right);
+      panel.style.left = 'auto';
+      panel.style.right = `${rightOffset}px`;
+      panel.style.top = `${Math.round(rect.bottom + 8)}px`;
+    }
+  }
+
+  function renderPanel() {
+    const favSlugs = (APP.user && Array.isArray(APP.user.favorites)) ? APP.user.favorites : [];
+    const list = Array.isArray(APP.favoriteCourts)
+      ? APP.favoriteCourts.filter((c) => favSlugs.includes(c.slug))
+      : [];
+
+    let bodyHtml = '';
+    if (!APP.user) {
+      const loginHref = url('/dang-nhap?redirect=' + encodeURIComponent(window.location.pathname + window.location.search));
+      bodyHtml = `
+        <div class="p-5 text-center">
+          <span class="mx-auto flex h-11 w-11 items-center justify-center rounded-full bg-accent-50 text-accent-600"><i class="ri-heart-3-line text-xl" aria-hidden="true"></i></span>
+          <p class="mt-3 text-sm font-semibold text-foreground-900">Lưu những sân bạn yêu thích</p>
+          <p class="mt-1 text-xs leading-relaxed text-foreground-500">Đăng nhập để lưu sân hay chơi và đặt lại nhanh chóng chỉ với 1 lần chạm.</p>
+          <div class="mt-4 flex items-center justify-center gap-2">
+            <a href="${loginHref}" class="inline-flex items-center gap-1.5 rounded-md bg-primary-500 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-primary-600">Đăng nhập</a>
+            <a href="${url('/tim-san')}" class="inline-flex items-center gap-1.5 rounded-md border border-background-300 bg-white px-3.5 py-2 text-xs font-semibold text-foreground-800 transition-colors hover:border-primary-400">Khám phá sân</a>
+          </div>
+        </div>`;
+    } else if (ui.loading && !list.length) {
+      bodyHtml = '<div class="flex items-center justify-center gap-2 p-6 text-xs text-foreground-500"><i class="ri-loader-4-line animate-spin text-base text-primary-600" aria-hidden="true"></i>Đang tải danh sách sân yêu thích...</div>';
+    } else if (!list.length) {
+      bodyHtml = `
+        <div class="p-5 text-center">
+          <span class="mx-auto flex h-11 w-11 items-center justify-center rounded-full bg-accent-50 text-accent-600"><i class="ri-heart-3-line text-xl" aria-hidden="true"></i></span>
+          <p class="mt-3 text-sm font-semibold text-foreground-900">Chưa có sân yêu thích nào</p>
+          <p class="mt-1 text-xs leading-relaxed text-foreground-500">Bấm biểu tượng trái tim trên thẻ sân để lưu lại và đặt nhanh lần sau.</p>
+          <a href="${url('/tim-san')}" class="mt-3 inline-flex items-center gap-1.5 rounded-md bg-primary-500 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-primary-600"><i class="ri-search-line" aria-hidden="true"></i>Tìm sân ngay</a>
+        </div>`;
+    } else {
+      bodyHtml = `<div class="max-h-[340px] divide-y divide-background-200 overflow-y-auto">${list.map((c) => `
+        <div class="flex items-center gap-3 p-3 transition-colors hover:bg-background-100/70">
+          <a href="${url(`/san/${encodeURIComponent(c.slug)}`)}" class="h-14 w-16 shrink-0 overflow-hidden rounded-md bg-background-200">
+            <img src="${esc(c.image || '')}" alt="${esc(c.name)}" class="h-full w-full object-cover object-top">
+          </a>
+          <div class="min-w-0 flex-1">
+            <a href="${url(`/san/${encodeURIComponent(c.slug)}`)}" class="block truncate text-xs font-bold text-foreground-950 hover:text-primary-600">${esc(c.name)}</a>
+            <p class="mt-0.5 truncate text-[11px] text-foreground-500">${esc(c.area || c.address || '')}</p>
+            <p class="mt-0.5 text-[11px] font-semibold text-primary-600">${formatVnd(c.pricePerHour || 0)}<span class="font-normal text-foreground-500">/giờ</span></p>
+          </div>
+          <div class="flex shrink-0 items-center gap-1.5">
+            <a href="${url(`/dat-san/${encodeURIComponent(c.slug)}`)}" class="whitespace-nowrap rounded-md bg-primary-500 px-2.5 py-1.5 text-[11px] font-semibold text-white transition-colors hover:bg-primary-600">Đặt ngay</a>
+            <button type="button" data-fav-panel-remove="${esc(c.slug)}" title="Bỏ yêu thích" aria-label="Bỏ ${esc(c.name)} khỏi yêu thích" class="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border border-background-300 bg-white text-accent-600 transition-colors hover:border-accent-400 hover:bg-accent-50">
+              <i class="ri-heart-3-fill text-xs" aria-hidden="true"></i>
+            </button>
+          </div>
+        </div>`).join('')}</div>`;
+    }
+
+    const totalText = APP.user ? `${favSlugs.length} sân đã lưu` : 'Lưu sân để đặt nhanh';
+    panel.innerHTML = `
+      <div class="flex items-center justify-between gap-2 border-b border-background-200 bg-background-100 px-4 py-3">
+        <div class="min-w-0">
+          <p class="flex items-center gap-1.5 font-heading text-sm font-bold text-foreground-950">
+            <i class="ri-heart-3-fill text-accent-600" aria-hidden="true"></i>Sân yêu thích
+          </p>
+          <p class="mt-0.5 text-[11px] text-foreground-500">${esc(totalText)}</p>
+        </div>
+        <a href="${url('/tai-khoan?tab=favorites')}" class="whitespace-nowrap text-xs font-semibold text-primary-600 hover:underline">Xem tất cả</a>
+      </div>
+      ${bodyHtml}
+      <div class="border-t border-background-200 bg-background-100 px-4 py-2.5 text-center">
+        <a href="${url('/tai-khoan?tab=favorites')}" class="inline-flex items-center gap-1 text-xs font-semibold text-primary-700 hover:underline">Quản lý danh sách sân yêu thích <i class="ri-arrow-right-line" aria-hidden="true"></i></a>
+      </div>`;
+  }
+
+  async function ensureLoaded() {
+    const favSlugs = (APP.user && Array.isArray(APP.user.favorites)) ? APP.user.favorites : [];
+    if (!APP.user || !favSlugs.length) return;
+    const loadedSlugs = new Set((APP.favoriteCourts || []).map((c) => c.slug));
+    const missing = favSlugs.some((slug) => !loadedSlugs.has(slug));
+    if (!missing || ui.loading) return;
+    ui.loading = true;
+    renderPanel();
+    try {
+      const courts = await api('account', 'favorites', {}, 'GET');
+      if (Array.isArray(courts)) APP.favoriteCourts = courts;
+    } catch {}
+    ui.loading = false;
+    if (ui.open) renderPanel();
+  }
+
+  function setOpen(open, anchorEl) {
+    ui.open = Boolean(open);
+    if (ui.open) {
+      window.dispatchEvent(new CustomEvent('bmt24h-close-header-popovers', { detail: { except: 'fav' } }));
+      renderPanel();
+      positionPanel(anchorEl);
+      ensureLoaded();
+    }
+    panel.classList.toggle('hidden', !ui.open);
+    toggles.forEach((b) => b.setAttribute('aria-expanded', ui.open ? 'true' : 'false'));
+  }
+
+  toggles.forEach((btn) => {
+    btn.addEventListener('mouseenter', () => {
+      if (window.innerWidth < 1024) return;
+      clearTimeout(ui.hoverTimer);
+      setOpen(true, btn);
+    });
+    btn.addEventListener('mouseleave', () => {
+      if (window.innerWidth < 1024 || ui.pinned) return;
+      ui.hoverTimer = setTimeout(() => setOpen(false), 200);
+    });
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const willOpen = !ui.open || !ui.pinned;
+      ui.pinned = willOpen;
+      setOpen(willOpen, btn);
+    });
+  });
+
+  panel.addEventListener('mouseenter', () => clearTimeout(ui.hoverTimer));
+  panel.addEventListener('mouseleave', () => {
+    if (window.innerWidth < 1024 || ui.pinned) return;
+    ui.hoverTimer = setTimeout(() => setOpen(false), 200);
+  });
+
+  panel.addEventListener('click', async (e) => {
+    const removeBtn = e.target.closest('[data-fav-panel-remove]');
+    if (!removeBtn) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const slug = removeBtn.dataset.favPanelRemove;
+    removeBtn.disabled = true;
+    try {
+      const res = await api('account', 'toggle_favorite', { slug });
+      const favs = res.favorites || [];
+      if (APP.user) APP.user.favorites = favs;
+      if (Array.isArray(res.favoriteCourts)) APP.favoriteCourts = res.favoriteCourts;
+      window.dispatchEvent(new CustomEvent('bmt24h-favorites', { detail: favs }));
+      toast('Đã bỏ khỏi sân yêu thích', 'info');
+      renderPanel();
+    } catch {
+      removeBtn.disabled = false;
+      toast('Chưa bỏ lưu được, vui lòng thử lại.', 'error');
+    }
+  });
+
+  document.addEventListener('click', (e) => {
+    if (!ui.open) return;
+    if (panel.contains(e.target) || e.target.closest('[data-fav-toggle]')) return;
+    ui.pinned = false;
+    setOpen(false);
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && ui.open) {
+      ui.pinned = false;
+      setOpen(false);
+    }
+  });
+  window.addEventListener('resize', () => ui.open && positionPanel(null));
+  window.addEventListener('bmt24h-favorites', () => {
+    if (ui.open) renderPanel();
+  });
+  window.addEventListener('bmt24h-close-header-popovers', (e) => {
+    if (e.detail?.except !== 'fav' && ui.open) {
+      ui.pinned = false;
+      setOpen(false);
+    }
+  });
+}
 
 // Ghi nhớ trang nội bộ xem dở (để sau khi đăng nhập quay lại đúng trang này)
 try {
@@ -357,6 +549,7 @@ if (ghostBanner) {
 }
 
 mountSiteNotificationBell();
+mountSiteFavoritesPopover();
 
 // ---------------- Nút về đầu trang (kèm vòng tiến độ cuộn) ----------------
 function mountBackToTop() {

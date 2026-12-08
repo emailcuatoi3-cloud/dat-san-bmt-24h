@@ -28,6 +28,7 @@ function app_config(): array
     return [
         'base' => base_path(),
         'user' => public_profile($u),
+        'favoriteCourts' => ($u && !is_staff() && function_exists('favorite_courts_for')) ? favorite_courts_for(jd($u['favorites'])) : [],
         'siteName' => $cfg['site_name'] ?: SITE_NAME,
         'hotline' => $cfg['hotline'] ?: HOTLINE,
         'supportEmail' => $cfg['support_email'] ?: SUPPORT_EMAIL,
@@ -397,7 +398,7 @@ function render_site_header(bool $tr): void
         </div>
       </form>
       <a href="<?= url('/tim-san') ?>" title="Tìm sân" aria-label="Tìm sân" <?= tcls($tr, 'text-white hover:bg-white/15', 'text-foreground-600 hover:text-primary-600 hover:bg-background-100', 'hdr-search-icon h-8 w-8 items-center justify-center rounded-md transition-colors') ?>><i class="ri-search-line text-lg" aria-hidden="true"></i></a>
-      <a href="<?= url('/tai-khoan?tab=favorites') ?>" title="Sân yêu thích" aria-label="Sân yêu thích" <?= tcls($tr, 'text-white hover:bg-white/15', 'text-foreground-600 hover:bg-background-100 hover:text-accent-600', 'relative flex h-8 w-8 cursor-pointer items-center justify-center rounded-md transition-colors') ?>>
+      <a href="<?= url('/tai-khoan?tab=favorites') ?>" data-fav-toggle="desktop" aria-expanded="false" aria-haspopup="dialog" aria-label="Sân yêu thích" <?= tcls($tr, 'text-white hover:bg-white/15', 'text-foreground-600 hover:bg-background-100 hover:text-accent-600', 'relative flex h-8 w-8 cursor-pointer items-center justify-center rounded-md transition-colors') ?>>
         <i class="ri-heart-3-line text-lg" aria-hidden="true"></i>
         <span data-fav-count class="absolute -right-0.5 -top-0.5 <?= $favCount ? 'flex' : 'hidden' ?> h-4 min-w-[16px] items-center justify-center rounded-full bg-accent-500 px-1 text-[10px] font-bold text-background-950"><?= $favCount > 9 ? '9+' : $favCount ?></span>
       </a>
@@ -495,6 +496,7 @@ function render_site_header(bool $tr): void
   <?php if ($u): ?>
   <div id="site-notif-panel" data-notif-panel role="dialog" aria-label="Trung tâm thông báo" class="hidden fixed z-[120] sm:w-[400px] overflow-hidden rounded-xl border border-background-200 bg-background-50 text-foreground-900 shadow-2xl"></div>
   <?php endif; ?>
+  <div id="site-fav-panel" data-fav-panel role="dialog" aria-label="Sân yêu thích" class="hidden fixed z-[120] sm:w-[360px] overflow-hidden rounded-xl border border-background-200 bg-background-50 text-foreground-900 shadow-2xl"></div>
 
   <div id="mobile-menu" class="hidden max-h-[calc(100dvh-72px)] overflow-y-auto overscroll-contain bg-background-50 border-t border-background-200 animate-fade-in">
     <nav class="flex flex-col px-4 pt-3 pb-28" aria-label="Điều hướng di động">

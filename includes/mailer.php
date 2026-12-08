@@ -327,7 +327,7 @@ function send_booking_ticket_email(array $booking): bool
     }
 
     $rawSubject = 'Vé đặt sân #' . $info['code'] . ' - ' . ($info['courtName'] ?: 'Đặt Sân BMT 24H');
-    return send_app_mail($toEmail, $rawSubject, $html);
+    return queue_app_mail($toEmail, $rawSubject, $html);
 }
 
 /**
@@ -411,7 +411,7 @@ HTML;
     @file_put_contents($dir . '/' . ($booking['code'] ?? 'request') . '_request.html', $html);
 
     $rawSubject = 'Xác nhận yêu cầu đặt sân #' . ($booking['code'] ?? '') . ' - ' . SITE_NAME;
-    return send_app_mail($toEmail, $rawSubject, $html);
+    return queue_app_mail($toEmail, $rawSubject, $html);
 }
 
 /**
@@ -527,7 +527,7 @@ HTML;
     @file_put_contents($dir . '/' . ($info['code'] ?: 'booking') . "_{$suffix}.html", $html);
 
     $rawSubject = $titleText . ' - ' . SITE_NAME;
-    return send_app_mail($toEmail, $rawSubject, $html);
+    return queue_app_mail($toEmail, $rawSubject, $html);
 }
 
 /**
@@ -1232,6 +1232,131 @@ function send_app_mail(string $toEmail, string $rawSubject, string $html, string
 }
 
 /**
+ * Tìm đường dẫn php.exe / php CLI hợp lệ kể cả khi chạy dưới Apache mod_php (PHP_BINARY là httpd.exe)
+ */
+function mail_find_php_cli(): string
+{
+    $ini = php_ini_loaded_file();
+    $ext = PHP_OS_FAMILY === 'Windows' ? 'php.exe' : 'php';
+    $candidates = array_filter([
+        PHP_BINARY ?: '',
+        $ini ? dirname($ini) . DIRECTORY_SEPARATOR . $ext : '',
+        PHP_BINDIR ? PHP_BINDIR . DIRECTORY_SEPARATOR . $ext : '',
+    ]);
+    if (PHP_OS_FAMILY === 'Windows') {
+        foreach (['E:/laragon/bin/php/*/php.exe', 'C:/laragon/bin/php/*/php.exe', 'D:/laragon/bin/php/*/php.exe'] as $pattern) {
+            foreach ((@glob($pattern) ?: []) as $bin) {
+                $candidates[] = $bin;
+            }
+        }
+    }
+    foreach ($candidates as $cand) {
+        $base = strtolower(basename($cand));
+        if (($base === 'php.exe' || $base === 'php') && is_file($cand)) {
+            return $cand;
+        }
+    }
+    return '';
+}
+
+/**
+ * Đẩy thư vào hàng đợi nền trong request và xử lý sau khi API trả kết quả xong (tránh làm chậm nút đặt/hủy)
+ */
+function queue_app_mail(string $toEmail, string $rawSubject, string $html, string $previewName = '', string $replyTo = '', bool $isAdminCopy = false): bool
+{
+    if ($previewName !== '') {
+        $dir = __DIR__ . '/../uploads/emails';
+        if (!is_dir($dir)) {
+            @mkdir($dir, 0777, true);
+        }
+        $safePreview = preg_replace('/[^a-zA-Z0-9._-]/', '_', $previewName);
+        @file_put_contents($dir . '/' . $safePreview . '.html', $html);
+    }
+
+    $toEmail = trim($toEmail);
+    if (!$toEmail || !filter_var($toEmail, FILTER_VALIDATE_EMAIL)) {
+        return false;
+    }
+
+    $cfg = mail_resolve_config();
+    if (!$cfg['enabled']) {
+        return false;
+    }
+
+    if (!isset($GLOBALS['BMT_ASYNC_MAIL_QUEUE']) || !is_array($GLOBALS['BMT_ASYNC_MAIL_QUEUE'])) {
+        $GLOBALS['BMT_ASYNC_MAIL_QUEUE'] = [];
+    }
+    $GLOBALS['BMT_ASYNC_MAIL_QUEUE'][] = [
+        'toEmail' => $toEmail,
+        'rawSubject' => $rawSubject,
+        'html' => $html,
+        'replyTo' => $replyTo,
+        'isAdminCopy' => $isAdminCopy,
+    ];
+
+    if (empty($GLOBALS['BMT_ASYNC_MAIL_REGISTERED'])) {
+        $GLOBALS['BMT_ASYNC_MAIL_REGISTERED'] = true;
+        register_shutdown_function('mail_flush_async_queue');
+    }
+    return true;
+}
+
+/**
+ * Tách tiến trình nền gửi toàn bộ email đã xếp hàng khi request kết thúc
+ */
+function mail_flush_async_queue(): void
+{
+    $jobs = $GLOBALS['BMT_ASYNC_MAIL_QUEUE'] ?? [];
+    if (empty($jobs) || !is_array($jobs)) {
+        return;
+    }
+    $GLOBALS['BMT_ASYNC_MAIL_QUEUE'] = [];
+
+    $queueDir = __DIR__ . '/../uploads/emails/.queue';
+    if (!is_dir($queueDir)) {
+        @mkdir($queueDir, 0777, true);
+    }
+    $batchName = 'batch_' . date('YmdHis') . '_' . bin2hex(random_bytes(4)) . '.json';
+    $batchPath = $queueDir . '/' . $batchName;
+    $workerPath = __DIR__ . '/mail_worker.php';
+    $phpCli = mail_find_php_cli();
+
+    if ($phpCli !== '' && is_file($workerPath) && @file_put_contents($batchPath, json_encode($jobs, JSON_UNESCAPED_UNICODE)) !== false) {
+        if (PHP_OS_FAMILY === 'Windows' && function_exists('popen')) {
+            $cmd = 'start "" /B ' . escapeshellarg($phpCli) . ' ' . escapeshellarg($workerPath) . ' ' . escapeshellarg($batchName) . ' > NUL 2>&1';
+            $h = @popen($cmd, 'r');
+            if ($h) {
+                @pclose($h);
+                return;
+            }
+        } elseif (PHP_OS_FAMILY !== 'Windows' && function_exists('exec')) {
+            $cmd = escapeshellarg($phpCli) . ' ' . escapeshellarg($workerPath) . ' ' . escapeshellarg($batchName) . ' > /dev/null 2>&1 &';
+            @exec($cmd);
+            return;
+        }
+        @unlink($batchPath);
+    }
+
+    // Fallback an toàn nếu máy chủ tắt popen/exec: giải phóng kết nối client trước nếu có FastCGI rồi gửi
+    if (function_exists('fastcgi_finish_request')) {
+        @fastcgi_finish_request();
+    }
+    foreach ($jobs as $job) {
+        $err = null;
+        send_app_mail(
+            (string) ($job['toEmail'] ?? ''),
+            (string) ($job['rawSubject'] ?? ''),
+            (string) ($job['html'] ?? ''),
+            '',
+            $err,
+            null,
+            (string) ($job['replyTo'] ?? ''),
+            (bool) ($job['isAdminCopy'] ?? false)
+        );
+    }
+}
+
+/**
  * Kiểm tra cấu hình và gửi email thử nghiệm từ trang Quản trị
  */
 function mail_test_connection(string $toEmail, ?array $override = null): array
@@ -1366,7 +1491,7 @@ function send_owner_booking_email(array $booking, string $event = 'new_booking',
 HTML;
 
     $html = render_email_layout($subtitle, $body, $tone, $subject);
-    return send_app_mail((string) $owner['email'], $subject . ' - ' . SITE_NAME, $html, ($info['code'] ?: 'booking') . "_owner_{$event}");
+    return queue_app_mail((string) $owner['email'], $subject . ' - ' . SITE_NAME, $html, ($info['code'] ?: 'booking') . "_owner_{$event}");
 }
 
 /**
@@ -1403,7 +1528,7 @@ function send_booking_refund_email(array $booking, int $amount, string $methodLa
 HTML;
 
     $html = render_email_layout("Đã hoàn cọc đơn #{$info['code']}", $body, 'green', $subject);
-    return send_app_mail($info['customerEmail'], $subject, $html, ($info['code'] ?: 'booking') . '_refund');
+    return queue_app_mail($info['customerEmail'], $subject, $html, ($info['code'] ?: 'booking') . '_refund');
 }
 
 /**
@@ -1438,7 +1563,7 @@ function send_owner_request_submitted_email(array $req): bool
 HTML;
 
     $html = render_email_layout('Tiếp nhận đăng ký đối tác chủ sân', $body, 'amber', $subject);
-    return send_app_mail($toEmail, $subject, $html, $reqId . '_submitted');
+    return queue_app_mail($toEmail, $subject, $html, $reqId . '_submitted');
 }
 
 /**
@@ -1479,8 +1604,7 @@ HTML;
     $html = render_email_layout('Hồ sơ đăng ký chủ sân mới', $body, 'amber', $subject);
     $sent = false;
     foreach ($recipients as $idx => $to) {
-        $dummyErr = null;
-        $ok = send_app_mail($to, $subject, $html, $idx === 0 ? ($reqId . '_admin') : '', $dummyErr, null, '', true);
+        $ok = queue_app_mail($to, $subject, $html, $idx === 0 ? ($reqId . '_admin') : '', '', true);
         $sent = $sent || $ok;
     }
     return $sent;
@@ -1536,7 +1660,7 @@ HTML;
 
     $html = render_email_layout($subtitle, $body, $tone, $subject);
     $suffix = $approved ? 'approved' : 'rejected';
-    return send_app_mail($toEmail, $subject, $html, "{$reqId}_{$suffix}");
+    return queue_app_mail($toEmail, $subject, $html, "{$reqId}_{$suffix}");
 }
 
 /**
@@ -1566,7 +1690,7 @@ function send_contact_received_email(array $contact): bool
       </table>
 HTML;
     $html = render_email_layout('Đã tiếp nhận yêu cầu liên hệ', $body, 'green', $subject);
-    return send_app_mail($toEmail, $subject, $html, "contact_{$id}_received");
+    return queue_app_mail($toEmail, $subject, $html, "contact_{$id}_received");
 }
 
 /**
@@ -1612,8 +1736,7 @@ HTML;
     $sent = false;
     $idx = 0;
     foreach ($recipients as $to) {
-        $dummyErr = null;
-        $ok = send_app_mail($to, $subject, $html, $idx === 0 ? "contact_{$id}_admin" : '', $dummyErr, null, $rawEmail, true);
+        $ok = queue_app_mail($to, $subject, $html, $idx === 0 ? "contact_{$id}_admin" : '', $rawEmail, true);
         $sent = $sent || $ok;
         $idx++;
     }
