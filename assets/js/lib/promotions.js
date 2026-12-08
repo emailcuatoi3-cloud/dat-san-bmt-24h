@@ -9,6 +9,15 @@ const WEEKDAY_SHORT = {
   6: "T7",
   7: "CN"
 };
+const WEEKDAY_FULL = {
+  1: "Thứ 2",
+  2: "Thứ 3",
+  3: "Thứ 4",
+  4: "Thứ 5",
+  5: "Thứ 6",
+  6: "Thứ 7",
+  7: "Chủ nhật"
+};
 const WEEKDAY_ORDER = [1, 2, 3, 4, 5, 6, 7];
 const normalizePromoCode = (value) => (value || "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 16);
 const isoWeekday = (iso) => {
@@ -36,7 +45,7 @@ const describeConditions = (promotion) => {
   const parts = [];
   parts.push(`Từ ${promotion.startDate.split("-").reverse().join("/")} đến ${promotion.endDate.split("-").reverse().join("/")}`);
   if (promotion.weekdays.length > 0 && promotion.weekdays.length < 7) {
-    parts.push(promotion.weekdays.map((day) => WEEKDAY_SHORT[day]).join(", "));
+    parts.push(promotion.weekdays.map((day) => WEEKDAY_FULL[day] || WEEKDAY_SHORT[day]).join(", "));
   }
   if (promotion.startTime && promotion.endTime) {
     parts.push(`${promotion.startTime} – ${promotion.endTime}`);

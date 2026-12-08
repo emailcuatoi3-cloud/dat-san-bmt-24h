@@ -20,34 +20,136 @@ function ensureStatsStyles() {
   const st = document.createElement('style');
   st.id = 'sd-styles';
   st.textContent = `
-    .sd-wrap { color: #172B24; font-family: var(--font-body, Inter, sans-serif); }
-    .sd-filter-bar { background: #fff; border: 1px solid #E5E7EB; border-radius: 14px; padding: 12px 14px; box-shadow: 0 1px 3px rgba(4,19,16,.04); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+    :root {
+      --sd-surface: oklch(var(--background-100));
+      --sd-surface-alt: oklch(var(--background-50));
+      --sd-subbox-bg: oklch(var(--background-50) / 0.72);
+      --sd-hover-bg: oklch(var(--background-200) / 0.45);
+      --sd-border: oklch(var(--background-200));
+      --sd-border-soft: oklch(var(--background-200) / 0.65);
+      --sd-text: oklch(var(--foreground-900));
+      --sd-heading: oklch(var(--foreground-950));
+      --sd-label: oklch(var(--foreground-600));
+      --sd-muted: oklch(var(--foreground-500));
+      --sd-primary: #34d399;
+      --sd-accent: #fb923c;
+      --sd-grid-line: rgba(148, 163, 184, 0.16);
+      --sd-axis-line: rgba(148, 163, 184, 0.3);
+      --sd-dot-stroke: #0a1d19;
+      --sd-bar-empty: rgba(148, 163, 184, 0.18);
+      --sd-bar-mid: rgba(16, 185, 129, 0.5);
+      --sd-prog-bg: oklch(var(--background-200));
+      --sd-shadow: 0 4px 16px rgba(0, 0, 0, 0.24);
+      --sd-menu-shadow: 0 12px 28px rgba(0, 0, 0, 0.42);
+      --sd-tt-bg: rgba(8, 26, 22, 0.96);
+      --sd-tt-border: rgba(52, 211, 153, 0.4);
+      --sd-kpi-mint-bg: rgba(11, 150, 100, 0.14);
+      --sd-kpi-mint-bd: rgba(16, 185, 129, 0.32);
+      --sd-kpi-mint-ico-bg: rgba(16, 185, 129, 0.22);
+      --sd-kpi-mint-ico-fg: #34d399;
+      --sd-kpi-blue-bg: rgba(59, 130, 246, 0.14);
+      --sd-kpi-blue-bd: rgba(59, 130, 246, 0.32);
+      --sd-kpi-blue-ico-bg: rgba(59, 130, 246, 0.22);
+      --sd-kpi-blue-ico-fg: #60a5fa;
+      --sd-kpi-orange-bg: rgba(255, 122, 65, 0.14);
+      --sd-kpi-orange-bd: rgba(255, 122, 65, 0.32);
+      --sd-kpi-orange-ico-bg: rgba(255, 122, 65, 0.22);
+      --sd-kpi-orange-ico-fg: #fb923c;
+      --sd-kpi-purple-bg: rgba(139, 92, 246, 0.14);
+      --sd-kpi-purple-bd: rgba(139, 92, 246, 0.32);
+      --sd-kpi-purple-ico-bg: rgba(139, 92, 246, 0.22);
+      --sd-kpi-purple-ico-fg: #a78bfa;
+      --sd-badge-ok-bg: rgba(16, 185, 129, 0.18);
+      --sd-badge-ok-fg: #34d399;
+      --sd-badge-warn-bg: rgba(245, 158, 11, 0.18);
+      --sd-badge-warn-fg: #fbbf24;
+      --sd-badge-orange-bg: rgba(255, 122, 65, 0.18);
+      --sd-badge-orange-fg: #fb923c;
+      --sd-sort-active-bg: rgba(16, 185, 129, 0.18);
+      --sd-service-row-bg: rgba(11, 150, 100, 0.14);
+      --sd-insight-bg: rgba(11, 150, 100, 0.14);
+      --sd-insight-bd: rgba(16, 185, 129, 0.35);
+    }
+
+    html.light {
+      --sd-surface: #ffffff;
+      --sd-surface-alt: #f8fafc;
+      --sd-subbox-bg: #f8fafc;
+      --sd-hover-bg: #f5f8f7;
+      --sd-border: #e5e7eb;
+      --sd-border-soft: #f1f5f9;
+      --sd-text: #172b24;
+      --sd-heading: #041310;
+      --sd-label: #475569;
+      --sd-muted: #64748b;
+      --sd-primary: #0b9664;
+      --sd-accent: #ff7a41;
+      --sd-grid-line: #e5e7eb;
+      --sd-axis-line: #cbd5e1;
+      --sd-dot-stroke: #ffffff;
+      --sd-bar-empty: #e2e8f0;
+      --sd-bar-mid: #6ee7b7;
+      --sd-prog-bg: #e2e8f0;
+      --sd-shadow: 0 1px 3px rgba(4, 19, 16, 0.04);
+      --sd-menu-shadow: 0 10px 25px rgba(4, 19, 16, 0.12);
+      --sd-tt-bg: rgba(255, 255, 255, 0.97);
+      --sd-tt-border: #a7f3d0;
+      --sd-kpi-mint-bg: #ecfdf5;
+      --sd-kpi-mint-bd: #d1fae5;
+      --sd-kpi-mint-ico-bg: #d1fae5;
+      --sd-kpi-mint-ico-fg: #0b9664;
+      --sd-kpi-blue-bg: #eff6ff;
+      --sd-kpi-blue-bd: #dbeafe;
+      --sd-kpi-blue-ico-bg: #dbeafe;
+      --sd-kpi-blue-ico-fg: #2563eb;
+      --sd-kpi-orange-bg: #fff7ed;
+      --sd-kpi-orange-bd: #ffedd5;
+      --sd-kpi-orange-ico-bg: #ffedd5;
+      --sd-kpi-orange-ico-fg: #ff7a41;
+      --sd-kpi-purple-bg: #f5f3ff;
+      --sd-kpi-purple-bd: #ede9fe;
+      --sd-kpi-purple-ico-bg: #ede9fe;
+      --sd-kpi-purple-ico-fg: #7c3aed;
+      --sd-badge-ok-bg: #d1fae5;
+      --sd-badge-ok-fg: #0b9664;
+      --sd-badge-warn-bg: #fef3c7;
+      --sd-badge-warn-fg: #b45309;
+      --sd-badge-orange-bg: #fff7ed;
+      --sd-badge-orange-fg: #ff7a41;
+      --sd-sort-active-bg: #ecfdf5;
+      --sd-service-row-bg: #ecfdf5;
+      --sd-insight-bg: #ecfdf5;
+      --sd-insight-bd: #a7f3d0;
+    }
+
+    .sd-wrap { color: var(--sd-text); font-family: var(--font-body, Inter, sans-serif); }
+    .sd-filter-bar { background: var(--sd-surface); border: 1px solid var(--sd-border); border-radius: 14px; padding: 12px 14px; box-shadow: var(--sd-shadow); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
     .sd-presets { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
     .sd-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-    .sd-preset-btn { display: inline-flex; align-items: center; gap: 5px; padding: 6px 11px; border-radius: 8px; border: 1px solid #E5E7EB; background: #fff; color: #334155; font-size: 12px; font-weight: 600; cursor: pointer; transition: all .15s; }
-    .sd-preset-btn:hover { background: #F5F8F7; border-color: #CBD5E1; }
+    .sd-preset-btn { display: inline-flex; align-items: center; gap: 5px; padding: 6px 11px; border-radius: 8px; border: 1px solid var(--sd-border); background: var(--sd-surface-alt); color: var(--sd-label); font-size: 12px; font-weight: 600; cursor: pointer; transition: all .15s; }
+    .sd-preset-btn:hover { background: var(--sd-hover-bg); border-color: var(--sd-primary); color: var(--sd-heading); }
     .sd-preset-btn.is-active { background: #0B9664; border-color: #0B9664; color: #fff; }
-    .sd-select, .sd-date { border: 1px solid #E5E7EB; background: #fff; color: #172B24; border-radius: 8px; padding: 6px 10px; font-size: 12px; font-weight: 500; }
+    .sd-select, .sd-date { border: 1px solid var(--sd-border); background: var(--sd-surface-alt); color: var(--sd-heading); border-radius: 8px; padding: 6px 10px; font-size: 12px; font-weight: 500; }
     .sd-btn-export { display: inline-flex; align-items: center; gap: 6px; background: #0B9664; color: #fff; border: 0; border-radius: 8px; padding: 7px 13px; font-size: 12px; font-weight: 700; cursor: pointer; transition: background .15s; }
     .sd-btn-export:hover { background: #097d53; }
-    .sd-btn-icon { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 8px; border: 1px solid #E5E7EB; background: #fff; color: #475569; cursor: pointer; }
-    .sd-btn-icon:hover { border-color: #0B9664; color: #0B9664; }
-    .sd-exp-menu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 40; width: 178px; background: #fff; border: 1px solid #E5E7EB; border-radius: 12px; padding: 6px 0; box-shadow: 0 10px 25px rgba(4,19,16,.12); }
-    .sd-exp-item { width: 100%; display: flex; align-items: center; gap: 9px; padding: 8px 14px; font-size: 12px; font-weight: 600; color: #172B24; background: transparent; border: 0; text-align: left; cursor: pointer; }
-    .sd-exp-item:hover { background: #F5F8F7; }
+    .sd-btn-icon { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 8px; border: 1px solid var(--sd-border); background: var(--sd-surface-alt); color: var(--sd-label); cursor: pointer; transition: all .15s; }
+    .sd-btn-icon:hover { border-color: var(--sd-primary); color: var(--sd-primary); }
+    .sd-exp-menu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 40; width: 178px; background: var(--sd-surface); border: 1px solid var(--sd-border); border-radius: 12px; padding: 6px 0; box-shadow: var(--sd-menu-shadow); }
+    .sd-exp-item { width: 100%; display: flex; align-items: center; gap: 9px; padding: 8px 14px; font-size: 12px; font-weight: 600; color: var(--sd-text); background: transparent; border: 0; text-align: left; cursor: pointer; }
+    .sd-exp-item:hover { background: var(--sd-hover-bg); }
 
     .sd-kpi-grid { margin-top: 16px; display: grid; grid-template-columns: repeat(1, minmax(0, 1fr)); gap: 14px; }
     @media (min-width: 640px) { .sd-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
     @media (min-width: 1200px) { .sd-kpi-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
     .sd-kpi-card { display: flex; align-items: center; justify-content: space-between; gap: 10px; border-radius: 16px; padding: 16px; transition: transform .15s, box-shadow .15s; }
-    .sd-kpi-card:hover { transform: translateY(-2px); box-shadow: 0 6px 16px rgba(4,19,16,.06); }
-    .sd-kpi-mint { background: #ECFDF5; border: 1px solid #D1FAE5; }
-    .sd-kpi-blue { background: #EFF6FF; border: 1px solid #DBEAFE; }
-    .sd-kpi-orange { background: #FFF7ED; border: 1px solid #FFEDD5; }
-    .sd-kpi-purple { background: #F5F3FF; border: 1px solid #EDE9FE; }
+    .sd-kpi-card:hover { transform: translateY(-2px); box-shadow: var(--sd-shadow); }
+    .sd-kpi-mint { background: var(--sd-kpi-mint-bg); border: 1px solid var(--sd-kpi-mint-bd); }
+    .sd-kpi-blue { background: var(--sd-kpi-blue-bg); border: 1px solid var(--sd-kpi-blue-bd); }
+    .sd-kpi-orange { background: var(--sd-kpi-orange-bg); border: 1px solid var(--sd-kpi-orange-bd); }
+    .sd-kpi-purple { background: var(--sd-kpi-purple-bg); border: 1px solid var(--sd-kpi-purple-bd); }
     .sd-kpi-ico { width: 46px; height: 46px; border-radius: 9999px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; font-size: 20px; }
 
-    .sd-card { background: #fff; border: 1px solid #E5E7EB; border-radius: 16px; padding: 18px; box-shadow: 0 1px 3px rgba(4,19,16,.04); }
+    .sd-card { background: var(--sd-surface); border: 1px solid var(--sd-border); border-radius: 16px; padding: 18px; box-shadow: var(--sd-shadow); }
     .sd-mid-grid { margin-top: 16px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
     @media (min-width: 1024px) { .sd-mid-grid { grid-template-columns: minmax(0, 1.68fr) minmax(0, 1fr); } }
 
@@ -58,32 +160,38 @@ function ensureStatsStyles() {
     .sd-detail-grid { margin-top: 16px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
     @media (min-width: 1024px) { .sd-detail-grid { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) minmax(0, 0.85fr); } }
 
-    .sd-seg { display: inline-flex; background: #F1F5F9; border: 1px solid #E2E8F0; border-radius: 8px; padding: 2px; gap: 2px; }
-    .sd-seg-btn { border: 0; background: transparent; color: #64748B; font-size: 12px; font-weight: 600; padding: 4px 10px; border-radius: 6px; cursor: pointer; }
+    .sd-seg { display: inline-flex; background: var(--sd-surface-alt); border: 1px solid var(--sd-border); border-radius: 8px; padding: 2px; gap: 2px; }
+    .sd-seg-btn { border: 0; background: transparent; color: var(--sd-muted); font-size: 12px; font-weight: 600; padding: 4px 10px; border-radius: 6px; cursor: pointer; }
     .sd-seg-btn.is-active { background: #0B9664; color: #fff; }
-    .sd-subbox { background: #F8FAFC; border: 1px solid #F1F5F9; border-radius: 12px; padding: 11px; text-align: center; }
-    .sd-prog { height: 6px; border-radius: 9999px; background: #E2E8F0; overflow: hidden; margin-top: 8px; }
+    .sd-subbox { background: var(--sd-subbox-bg); border: 1px solid var(--sd-border-soft); border-radius: 12px; padding: 11px; text-align: center; }
+    .sd-prog { height: 6px; border-radius: 9999px; background: var(--sd-prog-bg); overflow: hidden; margin-top: 8px; }
     .sd-table-wrap { overflow-x: auto; }
     .sd-table { width: 100%; border-collapse: collapse; font-size: 12px; }
-    .sd-table th { background: #F8FAFC; color: #64748B; font-size: 11px; font-weight: 700; text-transform: uppercase; padding: 9px 12px; text-align: left; border-bottom: 1px solid #E5E7EB; }
-    .sd-table td { padding: 9px 12px; border-bottom: 1px solid #F1F5F9; color: #172B24; }
-    .sd-table tr:hover td { background: #F8FAFC; }
-    .sd-tt { position: absolute; right: 8px; top: 0; z-index: 25; background: rgba(255,255,255,.97); border: 1px solid #A7F3D0; border-radius: 10px; padding: 8px 12px; font-size: 12px; box-shadow: 0 8px 20px rgba(4,19,16,.1); pointer-events: none; }
+    .sd-table th { background: var(--sd-surface-alt); color: var(--sd-muted); font-size: 11px; font-weight: 700; text-transform: uppercase; padding: 9px 12px; text-align: left; border-bottom: 1px solid var(--sd-border); }
+    .sd-table td { padding: 9px 12px; border-bottom: 1px solid var(--sd-border-soft); color: var(--sd-text); }
+    .sd-table tr:hover td { background: var(--sd-hover-bg); }
+    .sd-tt { position: absolute; right: 8px; top: 0; z-index: 25; background: var(--sd-tt-bg); border: 1px solid var(--sd-tt-border); border-radius: 10px; padding: 8px 12px; font-size: 12px; box-shadow: var(--sd-menu-shadow); pointer-events: none; }
+    .sd-row-soft { background: var(--sd-subbox-bg); border: 1px solid var(--sd-border-soft); border-radius: 8px; padding: 7px 10px; }
+    .sd-svg-grid { stroke: var(--sd-grid-line); }
+    .sd-svg-axis { stroke: var(--sd-axis-line); }
+    .sd-svg-label { fill: var(--sd-muted); }
+    .sd-svg-heading { fill: var(--sd-heading); }
+    .sd-svg-dot { stroke: var(--sd-dot-stroke); }
   `;
   document.head.appendChild(st);
 }
 
 function trendText(cur, prev, isPoints = false) {
-  if (!prev && !cur) return '<span style="color:#64748B;font-size:11px;font-weight:500">0% so với kỳ trước</span>';
-  if (!prev) return '<span style="color:#0B9664;font-size:11px;font-weight:600">↑ Dữ liệu mới trong kỳ</span>';
+  if (!prev && !cur) return '<span style="color:var(--sd-muted);font-size:11px;font-weight:500">0% so với kỳ trước</span>';
+  if (!prev) return '<span style="color:var(--sd-primary);font-size:11px;font-weight:600">↑ Dữ liệu mới trong kỳ</span>';
   const diff = isPoints ? Number((cur - prev).toFixed(1)) : Number((((cur - prev) / prev) * 100).toFixed(1));
   const up = diff >= 0;
-  return `<span style="color:${up ? '#0B9664' : '#FF7A41'};font-size:11px;font-weight:700">${up ? '↑' : '↓'} ${Math.abs(diff)}%</span> <span style="color:#64748B;font-size:11px">so với kỳ trước</span>`;
+  return `<span style="color:${up ? 'var(--sd-primary)' : 'var(--sd-accent)'};font-size:11px;font-weight:700">${up ? '↑' : '↓'} ${Math.abs(diff)}%</span> <span style="color:var(--sd-muted);font-size:11px">so với kỳ trước</span>`;
 }
 
 /** Biểu đồ 2 đường cong mượt (Bóng đá #0B9664 & Cầu lông #FF7A41) giống hình mẫu */
 function buildSportAreaChart(series) {
-  if (!series.length) return '<p style="padding:48px 0;text-align:center;color:#64748B;font-size:13px">Không có dữ liệu trong khoảng thời gian này.</p>';
+  if (!series.length) return '<p style="padding:48px 0;text-align:center;color:var(--sd-muted);font-size:13px">Không có dữ liệu trong khoảng thời gian này.</p>';
   const maxVal = Math.max(300000, ...series.map((s) => Math.max(s.footballRevenue || 0, s.badmintonRevenue || 0)));
   const labelEvery = series.length > 16 ? Math.ceil(series.length / 7) : (series.length > 10 ? 2 : 1);
 
@@ -123,9 +231,9 @@ function buildSportAreaChart(series) {
 
   const grid = [0.25, 0.5, 0.75, 1].map((r) => {
     const y = (padT + plotH * (1 - r)).toFixed(1);
-    return `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="#E5E7EB" stroke-dasharray="4 4"/>
-      <text x="${padL - 8}" y="${Number(y) + 3}" text-anchor="end" font-size="10" fill="#64748B">${shortMoney(Math.round(maxVal * r))}</text>`;
-  }).join('') + `<line x1="${padL}" y1="${padT + plotH}" x2="${W - padR}" y2="${padT + plotH}" stroke="#CBD5E1"/>`;
+    return `<line class="sd-svg-grid" x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="#E5E7EB" stroke-dasharray="4 4"/>
+      <text class="sd-svg-label" x="${padL - 8}" y="${Number(y) + 3}" text-anchor="end" font-size="10" fill="#64748B">${shortMoney(Math.round(maxVal * r))}</text>`;
+  }).join('') + `<line class="sd-svg-axis" x1="${padL}" y1="${padT + plotH}" x2="${W - padR}" y2="${padT + plotH}" stroke="#CBD5E1"/>`;
 
   const points = series.map((s, i) => {
     const [fx, fy] = fbPts[i];
@@ -134,9 +242,9 @@ function buildSportAreaChart(series) {
     return `<g data-sd-idx="${i}" style="cursor:pointer">
       <circle cx="${fx.toFixed(1)}" cy="${fy.toFixed(1)}" r="14" fill="transparent"/>
       <circle cx="${bx.toFixed(1)}" cy="${by.toFixed(1)}" r="14" fill="transparent"/>
-      <circle cx="${fx.toFixed(1)}" cy="${fy.toFixed(1)}" r="4" fill="#0B9664" stroke="#ffffff" stroke-width="1.8"/>
-      <circle cx="${bx.toFixed(1)}" cy="${by.toFixed(1)}" r="4" fill="#FF7A41" stroke="#ffffff" stroke-width="1.8"/>
-      ${show ? `<text x="${fx.toFixed(1)}" y="${H - 6}" text-anchor="middle" font-size="10" fill="#64748B">${esc(s.label)}</text>` : ''}
+      <circle class="sd-svg-dot" cx="${fx.toFixed(1)}" cy="${fy.toFixed(1)}" r="4" fill="#0B9664" stroke="#ffffff" stroke-width="1.8"/>
+      <circle class="sd-svg-dot" cx="${bx.toFixed(1)}" cy="${by.toFixed(1)}" r="4" fill="#FF7A41" stroke="#ffffff" stroke-width="1.8"/>
+      ${show ? `<text class="sd-svg-label" x="${fx.toFixed(1)}" y="${H - 6}" text-anchor="middle" font-size="10" fill="#64748B">${esc(s.label)}</text>` : ''}
     </g>`;
   }).join('');
 
@@ -179,15 +287,15 @@ function buildDonutChart(statuses) {
     const seg = val > 0 ? `<circle cx="65" cy="65" r="${R}" fill="transparent" stroke="${color}" stroke-width="20" stroke-dasharray="${len.toFixed(2)} ${(C - len).toFixed(2)}" stroke-dashoffset="${(-offset).toFixed(2)}" transform="rotate(-90 65 65)"/>` : '';
     offset += len;
     return seg;
-  }).join('') : `<circle cx="65" cy="65" r="${R}" fill="transparent" stroke="#e2e8f0" stroke-width="20"/>`;
+  }).join('') : `<circle class="sd-svg-grid" cx="65" cy="65" r="${R}" fill="transparent" stroke="#e2e8f0" stroke-width="20"/>`;
 
   return {
     total,
     items,
     svg: `<svg viewBox="0 0 130 130" style="width:136px;height:136px;flex-shrink:0">
       ${segments}
-      <text x="65" y="63" text-anchor="middle" font-size="20" font-weight="800" fill="#041310">${total}</text>
-      <text x="65" y="79" text-anchor="middle" font-size="11" fill="#64748b">Đơn</text>
+      <text class="sd-svg-heading" x="65" y="63" text-anchor="middle" font-size="20" font-weight="800" fill="#041310">${total}</text>
+      <text class="sd-svg-label" x="65" y="79" text-anchor="middle" font-size="11" fill="#64748b">Đơn</text>
     </svg>`,
   };
 }
@@ -344,14 +452,14 @@ export async function mountStatsDashboard({
 
         <div class="sd-controls">
           ${mode === 'admin' ? `
-            <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:#64748B">
+            <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--sd-muted)">
               <span>Cơ sở:</span>
               <select id="sd-owner" class="sd-select">
                 <option value="0">Tất cả cơ sở</option>
                 ${d.filters.facilities.map((f) => `<option value="${f.id}" ${state.ownerId === f.id ? 'selected' : ''}>${esc(f.name)}</option>`).join('')}
               </select>
             </label>` : `
-            <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:#64748B">
+            <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--sd-muted)">
               <span>Cơ sở / Sân:</span>
               <select id="sd-court" class="sd-select">
                 <option value="">Tất cả sân</option>
@@ -359,7 +467,7 @@ export async function mountStatsDashboard({
               </select>
             </label>`}
 
-          <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:#64748B">
+          <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--sd-muted)">
             <span>Môn thể thao:</span>
             <select id="sd-sport" class="sd-select">
               <option value="all" ${state.sport === 'all' ? 'selected' : ''}>Tất cả</option>
@@ -376,16 +484,16 @@ export async function mountStatsDashboard({
             </button>
             <div id="sd-export-menu" class="sd-exp-menu hidden">
               <button type="button" id="sd-exp-pdf" class="sd-exp-item"><i class="ri-file-pdf-2-fill" style="color:#ef4444;font-size:15px"></i>Xuất PDF</button>
-              <button type="button" id="sd-exp-excel" class="sd-exp-item"><i class="ri-file-excel-2-fill" style="color:#0B9664;font-size:15px"></i>Xuất Excel</button>
-              <button type="button" id="sd-exp-csv" class="sd-exp-item"><i class="ri-file-list-3-line" style="color:#64748B;font-size:15px"></i>Xuất CSV</button>
-              <button type="button" id="sd-exp-png" class="sd-exp-item"><i class="ri-image-line" style="color:#0B9664;font-size:15px"></i>Ảnh biểu đồ PNG</button>
+              <button type="button" id="sd-exp-excel" class="sd-exp-item"><i class="ri-file-excel-2-fill" style="color:var(--sd-primary);font-size:15px"></i>Xuất Excel</button>
+              <button type="button" id="sd-exp-csv" class="sd-exp-item"><i class="ri-file-list-3-line" style="color:var(--sd-muted);font-size:15px"></i>Xuất CSV</button>
+              <button type="button" id="sd-exp-png" class="sd-exp-item"><i class="ri-image-line" style="color:var(--sd-primary);font-size:15px"></i>Ảnh biểu đồ PNG</button>
             </div>
           </div>
         </div>
 
         ${state.preset === 'custom' ? `
-          <form id="sd-custom-form" style="width:100%;display:flex;flex-wrap:wrap;align-items:center;gap:8px;border-top:1px solid #F1F5F9;padding-top:10px;font-size:12px">
-            <span style="font-weight:600;color:#64748B">Khoảng ngày:</span>
+          <form id="sd-custom-form" style="width:100%;display:flex;flex-wrap:wrap;align-items:center;gap:8px;border-top:1px solid var(--sd-border-soft);padding-top:10px;font-size:12px">
+            <span style="font-weight:600;color:var(--sd-muted)">Khoảng ngày:</span>
             <input type="date" id="sd-from" value="${esc(state.from || r.from)}" class="sd-date">
             <span>→</span>
             <input type="date" id="sd-to" value="${esc(state.to || r.to)}" class="sd-date">
@@ -394,54 +502,54 @@ export async function mountStatsDashboard({
           </form>` : ''}
       </div>
 
-      <!-- 4 KPI pastel cards -->
+      <!-- 4 KPI cards -->
       <div class="sd-kpi-grid">
         <div class="sd-kpi-card sd-kpi-mint" title="Tổng giá trị các đơn đã xác nhận & hoàn thành">
           <div style="display:flex;align-items:center;gap:12px">
-            <span class="sd-kpi-ico" style="background:#D1FAE5;color:#0B9664"><i class="ri-coin-line"></i></span>
+            <span class="sd-kpi-ico" style="background:var(--sd-kpi-mint-ico-bg);color:var(--sd-kpi-mint-ico-fg)"><i class="ri-coin-line"></i></span>
             <div>
-              <p style="font-size:12px;font-weight:600;color:#475569">Tổng doanh thu</p>
-              <p class="font-heading" style="margin-top:2px;font-size:20px;font-weight:800;color:#041310">${money(kpi.revenue)}</p>
+              <p style="font-size:12px;font-weight:600;color:var(--sd-label)">Tổng doanh thu</p>
+              <p class="font-heading" style="margin-top:2px;font-size:20px;font-weight:800;color:var(--sd-heading)">${money(kpi.revenue)}</p>
               <p style="margin-top:2px">${trendText(kpi.revenue, kpi.prevRevenue)}</p>
             </div>
           </div>
-          ${miniBars('#0B9664')}
+          ${miniBars('var(--sd-kpi-mint-ico-fg)')}
         </div>
 
         <div class="sd-kpi-card sd-kpi-blue">
           <div style="display:flex;align-items:center;gap:12px">
-            <span class="sd-kpi-ico" style="background:#DBEAFE;color:#2563EB"><i class="ri-calendar-check-fill"></i></span>
+            <span class="sd-kpi-ico" style="background:var(--sd-kpi-blue-ico-bg);color:var(--sd-kpi-blue-ico-fg)"><i class="ri-calendar-check-fill"></i></span>
             <div>
-              <p style="font-size:12px;font-weight:600;color:#475569">Tổng đơn đặt</p>
-              <p class="font-heading" style="margin-top:2px;font-size:20px;font-weight:800;color:#041310">${kpi.totalOrders} đơn</p>
+              <p style="font-size:12px;font-weight:600;color:var(--sd-label)">Tổng đơn đặt</p>
+              <p class="font-heading" style="margin-top:2px;font-size:20px;font-weight:800;color:var(--sd-heading)">${kpi.totalOrders} đơn</p>
               <p style="margin-top:2px">${trendText(kpi.bookings, kpi.prevBookings)}</p>
             </div>
           </div>
-          ${miniBars('#2563EB')}
+          ${miniBars('var(--sd-kpi-blue-ico-fg)')}
         </div>
 
         <div class="sd-kpi-card sd-kpi-orange" title="Tổng giờ đã đặt / Tổng giờ mở cửa khả dụng">
           <div style="display:flex;align-items:center;gap:12px">
-            <span class="sd-kpi-ico" style="background:#FFEDD5;color:#FF7A41"><i class="ri-pie-chart-2-fill"></i></span>
+            <span class="sd-kpi-ico" style="background:var(--sd-kpi-orange-ico-bg);color:var(--sd-kpi-orange-ico-fg)"><i class="ri-pie-chart-2-fill"></i></span>
             <div>
-              <p style="font-size:12px;font-weight:600;color:#475569">Tỷ lệ lấp đầy sân</p>
-              <p class="font-heading" style="margin-top:2px;font-size:20px;font-weight:800;color:#041310">${kpi.occupancy}%</p>
+              <p style="font-size:12px;font-weight:600;color:var(--sd-label)">Tỷ lệ lấp đầy sân</p>
+              <p class="font-heading" style="margin-top:2px;font-size:20px;font-weight:800;color:var(--sd-heading)">${kpi.occupancy}%</p>
               <p style="margin-top:2px">${trendText(kpi.occupancy, kpi.prevOccupancy, true)}</p>
             </div>
           </div>
-          ${miniBars('#FF7A41')}
+          ${miniBars('var(--sd-kpi-orange-ico-fg)')}
         </div>
 
         <div class="sd-kpi-card sd-kpi-purple">
           <div style="display:flex;align-items:center;gap:12px">
-            <span class="sd-kpi-ico" style="background:#EDE9FE;color:#7C3AED"><i class="ri-group-fill"></i></span>
+            <span class="sd-kpi-ico" style="background:var(--sd-kpi-purple-ico-bg);color:var(--sd-kpi-purple-ico-fg)"><i class="ri-group-fill"></i></span>
             <div>
-              <p style="font-size:12px;font-weight:600;color:#475569">Khách hàng</p>
-              <p class="font-heading" style="margin-top:2px;font-size:20px;font-weight:800;color:#041310">${kpi.customers} khách</p>
-              <p style="margin-top:2px;font-size:11px;font-weight:700;color:#0B9664">↑ ${kpi.newCustomers} <span style="font-weight:500;color:#64748B">khách mới</span></p>
+              <p style="font-size:12px;font-weight:600;color:var(--sd-label)">Khách hàng</p>
+              <p class="font-heading" style="margin-top:2px;font-size:20px;font-weight:800;color:var(--sd-heading)">${kpi.customers} khách</p>
+              <p style="margin-top:2px;font-size:11px;font-weight:700;color:var(--sd-primary)">↑ ${kpi.newCustomers} <span style="font-weight:500;color:var(--sd-muted)">khách mới</span></p>
             </div>
           </div>
-          ${miniBars('#7C3AED')}
+          ${miniBars('var(--sd-kpi-purple-ico-fg)')}
         </div>
       </div>
 
@@ -450,10 +558,10 @@ export async function mountStatsDashboard({
         <section class="sd-card">
           <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px">
             <div>
-              <h3 class="font-heading" style="display:flex;align-items:center;gap:8px;font-size:16px;font-weight:700;color:#041310">
-                <i class="ri-bar-chart-grouped-fill" style="color:#0B9664"></i> Doanh thu theo thời gian (Bóng đá &amp; Cầu lông)
+              <h3 class="font-heading" style="display:flex;align-items:center;gap:8px;font-size:16px;font-weight:700;color:var(--sd-heading)">
+                <i class="ri-bar-chart-grouped-fill" style="color:var(--sd-primary)"></i> Doanh thu theo thời gian (Bóng đá &amp; Cầu lông)
               </h3>
-              <p style="font-size:11px;color:#64748B;margin-top:2px">Tách riêng 2 bộ môn · Di chuột lên điểm dữ liệu để xem chi tiết</p>
+              <p style="font-size:11px;color:var(--sd-muted);margin-top:2px">Tách riêng 2 bộ môn · Di chuột lên điểm dữ liệu để xem chi tiết</p>
             </div>
             <div class="sd-seg">
               ${[['7d', 'Ngày'], ['30d', 'Tuần'], ['month', 'Tháng'], ['year', 'Năm']].map(([pk, pl]) =>
@@ -461,23 +569,23 @@ export async function mountStatsDashboard({
               ).join('')}
             </div>
           </div>
-          <div style="margin-top:10px;display:flex;align-items:center;justify-content:flex-end;gap:16px;font-size:12px;font-weight:600;color:#475569">
+          <div style="margin-top:10px;display:flex;align-items:center;justify-content:flex-end;gap:16px;font-size:12px;font-weight:600;color:var(--sd-label)">
             <span style="display:inline-flex;align-items:center;gap:6px"><span style="width:10px;height:10px;border-radius:9999px;background:#0B9664;display:inline-block"></span>Bóng đá</span>
             <span style="display:inline-flex;align-items:center;gap:6px"><span style="width:10px;height:10px;border-radius:9999px;background:#FF7A41;display:inline-block"></span>Cầu lông</span>
           </div>
           <div style="position:relative;margin-top:4px">
             <div id="sd-tt" class="sd-tt hidden">
-              <p id="sd-tt-lbl" style="font-weight:700;color:#041310"></p>
-              <p id="sd-tt-cur" style="font-weight:700;color:#0B9664;margin-top:2px"></p>
-              <p id="sd-tt-prev" style="font-size:11px;color:#64748B;margin-top:1px"></p>
+              <p id="sd-tt-lbl" style="font-weight:700;color:var(--sd-heading)"></p>
+              <p id="sd-tt-cur" style="font-weight:700;color:var(--sd-primary);margin-top:2px"></p>
+              <p id="sd-tt-prev" style="font-size:11px;color:var(--sd-muted);margin-top:1px"></p>
             </div>
             ${buildSportAreaChart(d.series)}
           </div>
         </section>
 
         <section class="sd-card">
-          <h3 class="font-heading" style="display:flex;align-items:center;gap:8px;font-size:16px;font-weight:700;color:#041310">
-            <i class="ri-line-chart-line" style="color:#0B9664"></i> Trạng thái đơn đặt
+          <h3 class="font-heading" style="display:flex;align-items:center;gap:8px;font-size:16px;font-weight:700;color:var(--sd-heading)">
+            <i class="ri-line-chart-line" style="color:var(--sd-primary)"></i> Trạng thái đơn đặt
           </h3>
           <div style="margin-top:18px;display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:18px">
             ${donut.svg}
@@ -486,9 +594,9 @@ export async function mountStatsDashboard({
                 const cnt = d.statuses[k] || 0;
                 const pct = donut.total ? ((cnt / donut.total) * 100).toFixed(1) : '0.0';
                 return `<li>
-                  <a href="${bookingsUrl}" style="display:flex;align-items:center;justify-content:space-between;color:#334155">
+                  <a href="${bookingsUrl}" style="display:flex;align-items:center;justify-content:space-between;color:var(--sd-label)">
                     <span style="display:inline-flex;align-items:center;gap:8px"><span style="width:9px;height:9px;border-radius:9999px;background:${col};display:inline-block"></span>${lb}</span>
-                    <b style="color:#041310">${pct}%</b>
+                    <b style="color:var(--sd-heading)">${pct}%</b>
                   </a>
                 </li>`;
               }).join('')}
@@ -501,56 +609,56 @@ export async function mountStatsDashboard({
       <div class="sd-bot-grid">
         <section class="sd-card">
           <div style="display:flex;align-items:center;justify-content:space-between">
-            <h3 class="font-heading" style="display:flex;align-items:center;gap:6px;font-size:14px;font-weight:700;color:#041310"><i class="ri-bar-chart-2-line" style="color:#0B9664"></i> Tỷ lệ sử dụng sân</h3>
-            <span style="font-size:12px;font-weight:700;color:#0B9664">Tổng: ${kpi.occupancy}%</span>
+            <h3 class="font-heading" style="display:flex;align-items:center;gap:6px;font-size:14px;font-weight:700;color:var(--sd-heading)"><i class="ri-bar-chart-2-line" style="color:var(--sd-primary)"></i> Tỷ lệ sử dụng sân</h3>
+            <span style="font-size:12px;font-weight:700;color:var(--sd-primary)">Tổng: ${kpi.occupancy}%</span>
           </div>
           <div style="margin-top:12px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px">
             <div class="sd-subbox">
-              <p style="font-size:12px;font-weight:600;color:#475569"><i class="ri-football-line" style="color:#0B9664;margin-right:4px"></i>Bóng đá</p>
-              <p class="font-heading" style="margin-top:4px;font-size:18px;font-weight:800;color:#041310">${fb.occupancy}%</p>
+              <p style="font-size:12px;font-weight:600;color:var(--sd-label)"><i class="ri-football-line" style="color:var(--sd-primary);margin-right:4px"></i>Bóng đá</p>
+              <p class="font-heading" style="margin-top:4px;font-size:18px;font-weight:800;color:var(--sd-heading)">${fb.occupancy}%</p>
               <div class="sd-prog"><div style="height:100%;border-radius:9999px;background:#0B9664;width:${Math.min(100, fb.occupancy)}%"></div></div>
-              <p style="margin-top:6px;font-size:10px;color:#64748B">${fb.bookings} đơn · ${shortMoney(fb.revenue)}</p>
+              <p style="margin-top:6px;font-size:10px;color:var(--sd-muted)">${fb.bookings} đơn · ${shortMoney(fb.revenue)}</p>
             </div>
             <div class="sd-subbox">
-              <p style="font-size:12px;font-weight:600;color:#475569"><i class="ri-ping-pong-line" style="color:#FF7A41;margin-right:4px"></i>Cầu lông</p>
-              <p class="font-heading" style="margin-top:4px;font-size:18px;font-weight:800;color:#041310">${bm.occupancy}%</p>
+              <p style="font-size:12px;font-weight:600;color:var(--sd-label)"><i class="ri-ping-pong-line" style="color:var(--sd-accent);margin-right:4px"></i>Cầu lông</p>
+              <p class="font-heading" style="margin-top:4px;font-size:18px;font-weight:800;color:var(--sd-heading)">${bm.occupancy}%</p>
               <div class="sd-prog"><div style="height:100%;border-radius:9999px;background:#FF7A41;width:${Math.min(100, bm.occupancy)}%"></div></div>
-              <p style="margin-top:6px;font-size:10px;color:#64748B">${bm.bookings} đơn · ${shortMoney(bm.revenue)}</p>
+              <p style="margin-top:6px;font-size:10px;color:var(--sd-muted)">${bm.bookings} đơn · ${shortMoney(bm.revenue)}</p>
             </div>
             <div class="sd-subbox">
-              <p style="font-size:11px;color:#64748B"><i class="ri-time-line" style="color:#0B9664;margin-right:4px"></i>Giờ đã đặt</p>
-              <p class="font-heading" style="margin-top:3px;font-size:16px;font-weight:800;color:#041310">${kpi.bookedHours}h</p>
+              <p style="font-size:11px;color:var(--sd-muted)"><i class="ri-time-line" style="color:var(--sd-primary);margin-right:4px"></i>Giờ đã đặt</p>
+              <p class="font-heading" style="margin-top:3px;font-size:16px;font-weight:800;color:var(--sd-heading)">${kpi.bookedHours}h</p>
             </div>
             <div class="sd-subbox">
-              <p style="font-size:11px;color:#64748B"><i class="ri-calendar-2-line" style="color:#64748B;margin-right:4px"></i>Giờ trống</p>
-              <p class="font-heading" style="margin-top:3px;font-size:16px;font-weight:800;color:#041310">${freeHours}h</p>
+              <p style="font-size:11px;color:var(--sd-muted)"><i class="ri-calendar-2-line" style="color:var(--sd-muted);margin-right:4px"></i>Giờ trống</p>
+              <p class="font-heading" style="margin-top:3px;font-size:16px;font-weight:800;color:var(--sd-heading)">${freeHours}h</p>
             </div>
           </div>
         </section>
 
         <section class="sd-card">
-          <h3 class="font-heading" style="display:flex;align-items:center;gap:6px;font-size:14px;font-weight:700;color:#041310"><i class="ri-time-line" style="color:#64748B"></i> Khung giờ đông khách</h3>
+          <h3 class="font-heading" style="display:flex;align-items:center;gap:6px;font-size:14px;font-weight:700;color:var(--sd-heading)"><i class="ri-time-line" style="color:var(--sd-muted)"></i> Khung giờ đông khách</h3>
           <div style="margin-top:16px;display:flex;height:145px;align-items:flex-end;gap:6px">
             ${d.peakHours.map((ph) => {
               const isPeak = busiestSlot && ph.count === busiestSlot.count && ph.count > 0;
               const hPct = ph.count > 0 ? Math.max(10, Math.round((ph.count / maxPeak) * 100)) : 4;
               return `<div style="flex:1;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;gap:4px" title="${ph.label}: ${ph.count} lượt">
-                <span style="font-size:10px;font-weight:700;color:${isPeak ? '#0B9664' : '#64748B'}">${ph.count || ''}</span>
-                <div style="width:100%;border-radius:4px 4px 0 0;background:${isPeak ? '#0B9664' : (ph.count > 0 ? '#6EE7B7' : '#E2E8F0')};height:${hPct}%"></div>
-                <span style="font-size:9px;color:#64748B">${ph.label.slice(0, 2)}-${ph.label.slice(6, 8)}</span>
+                <span style="font-size:10px;font-weight:700;color:${isPeak ? 'var(--sd-primary)' : 'var(--sd-muted)'}">${ph.count || ''}</span>
+                <div style="width:100%;border-radius:4px 4px 0 0;background:${isPeak ? '#0B9664' : (ph.count > 0 ? 'var(--sd-bar-mid)' : 'var(--sd-bar-empty)')};height:${hPct}%"></div>
+                <span style="font-size:9px;color:var(--sd-muted)">${ph.label.slice(0, 2)}-${ph.label.slice(6, 8)}</span>
               </div>`;
             }).join('')}
           </div>
         </section>
 
         <section class="sd-card" style="padding:0;overflow:hidden">
-          <div style="display:flex;align-items:center;justify-content:space-between;padding:14px 16px;border-bottom:1px solid #F1F5F9">
-            <h3 class="font-heading" style="display:flex;align-items:center;gap:6px;font-size:14px;font-weight:700;color:#041310"><i class="ri-trophy-fill" style="color:#F59E0B"></i> Top sân hoạt động tốt</h3>
+          <div style="display:flex;align-items:center;justify-content:space-between;padding:14px 16px;border-bottom:1px solid var(--sd-border-soft)">
+            <h3 class="font-heading" style="display:flex;align-items:center;gap:6px;font-size:14px;font-weight:700;color:var(--sd-heading)"><i class="ri-trophy-fill" style="color:#F59E0B"></i> Top sân hoạt động tốt</h3>
             <div style="display:flex;align-items:center;gap:6px;font-size:11px">
               ${[['revenue', 'Doanh thu'], ['bookings', 'Đơn'], ['occupancy', 'Lấp đầy']].map(([sk, lb]) =>
-                `<button type="button" data-sd-sort="${sk}" style="cursor:pointer;border:0;border-radius:5px;padding:3px 7px;font-weight:600;background:${state.sortBy === sk ? '#ECFDF5' : 'transparent'};color:${state.sortBy === sk ? '#0B9664' : '#64748B'}">${lb}</button>`
+                `<button type="button" data-sd-sort="${sk}" style="cursor:pointer;border:0;border-radius:5px;padding:3px 7px;font-weight:600;background:${state.sortBy === sk ? 'var(--sd-sort-active-bg)' : 'transparent'};color:${state.sortBy === sk ? 'var(--sd-primary)' : 'var(--sd-muted)'}">${lb}</button>`
               ).join('')}
-              ${sortedCourts.length > 5 ? `<button type="button" id="sd-toggle-courts" style="cursor:pointer;border:0;background:transparent;font-weight:700;color:#0B9664">${state.showAllCourts ? 'Thu gọn' : 'Xem tất cả →'}</button>` : ''}
+              ${sortedCourts.length > 5 ? `<button type="button" id="sd-toggle-courts" style="cursor:pointer;border:0;background:transparent;font-weight:700;color:var(--sd-primary)">${state.showAllCourts ? 'Thu gọn' : 'Xem tất cả →'}</button>` : ''}
             </div>
           </div>
           <div class="sd-table-wrap">
@@ -559,11 +667,11 @@ export async function mountStatsDashboard({
               <tbody>
                 ${(state.showAllCourts ? sortedCourts : sortedCourts.slice(0, 5)).map((c, idx) => `
                   <tr>
-                    <td style="font-weight:600">${idx + 1}. ${esc(c.name)}</td>
-                    <td style="color:#64748B">${esc(c.ownerName)}</td>
+                    <td style="font-weight:600;color:var(--sd-heading)">${idx + 1}. ${esc(c.name)}</td>
+                    <td style="color:var(--sd-muted)">${esc(c.ownerName)}</td>
                     <td style="text-align:right">${c.bookings}</td>
-                    <td style="text-align:right;font-weight:700">${money(c.revenue)}</td>
-                    <td style="text-align:right"><span style="display:inline-block;padding:2px 8px;border-radius:6px;font-size:11px;font-weight:700;background:${c.occupancy >= 50 ? '#D1FAE5' : '#FEF3C7'};color:${c.occupancy >= 50 ? '#0B9664' : '#B45309'}">${c.occupancy}%</span></td>
+                    <td style="text-align:right;font-weight:700;color:var(--sd-heading)">${money(c.revenue)}</td>
+                    <td style="text-align:right"><span style="display:inline-block;padding:2px 8px;border-radius:6px;font-size:11px;font-weight:700;background:${c.occupancy >= 50 ? 'var(--sd-badge-ok-bg)' : 'var(--sd-badge-warn-bg)'};color:${c.occupancy >= 50 ? 'var(--sd-badge-ok-fg)' : 'var(--sd-badge-warn-fg)'}">${c.occupancy}%</span></td>
                   </tr>`).join('')}
               </tbody>
             </table>
@@ -574,45 +682,45 @@ export async function mountStatsDashboard({
       <!-- Hàng 4: Tiền cọc & Thanh toán + Khách hàng + Đơn hủy & Dịch vụ -->
       <div class="sd-detail-grid">
         <section class="sd-card">
-          <h3 class="font-heading" style="font-size:14px;font-weight:700;color:#041310">Tiền cọc &amp; Thanh toán</h3>
+          <h3 class="font-heading" style="font-size:14px;font-weight:700;color:var(--sd-heading)">Tiền cọc &amp; Thanh toán</h3>
           <div style="margin-top:12px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px">
             ${[
-              ['Đã thu đủ', money(dep.paidTotal), '#0B9664'],
-              ['Cọc đã nhận', money(dep.depositPaid), '#0B9664'],
-              ['Cọc chờ duyệt', money(dep.depositClaimed), '#FF7A41'],
-              ['Còn phải thu', money(dep.remainingCollectible), '#041310'],
-              ['Hoàn cọc (' + dep.refundCount + ')', money(dep.refundedTotal), '#475569'],
-              ['Giao dịch', dep.txCount, '#041310'],
-            ].map(([lb, val, col]) => `<div class="sd-subbox" style="text-align:left"><p style="font-size:11px;color:#64748B">${lb}</p><p class="font-heading" style="margin-top:3px;font-size:14px;font-weight:800;color:${col}">${val}</p></div>`).join('')}
+              ['Đã thu đủ', money(dep.paidTotal), 'var(--sd-primary)'],
+              ['Cọc đã nhận', money(dep.depositPaid), 'var(--sd-primary)'],
+              ['Cọc chờ duyệt', money(dep.depositClaimed), 'var(--sd-accent)'],
+              ['Còn phải thu', money(dep.remainingCollectible), 'var(--sd-heading)'],
+              ['Hoàn cọc (' + dep.refundCount + ')', money(dep.refundedTotal), 'var(--sd-label)'],
+              ['Giao dịch', dep.txCount, 'var(--sd-heading)'],
+            ].map(([lb, val, col]) => `<div class="sd-subbox" style="text-align:left"><p style="font-size:11px;color:var(--sd-muted)">${lb}</p><p class="font-heading" style="margin-top:3px;font-size:14px;font-weight:800;color:${col}">${val}</p></div>`).join('')}
           </div>
         </section>
 
         <section class="sd-card">
-          <h3 class="font-heading" style="font-size:14px;font-weight:700;color:#041310">Khách hàng nổi bật (${kpi.newCustomers} mới / ${kpi.returningCustomers} quay lại)</h3>
+          <h3 class="font-heading" style="font-size:14px;font-weight:700;color:var(--sd-heading)">Khách hàng nổi bật (${kpi.newCustomers} mới / ${kpi.returningCustomers} quay lại)</h3>
           <div style="margin-top:12px;display:flex;flex-direction:column;gap:8px">
             ${d.topCustomers.slice(0, 4).map((cu, i) => `
-              <div style="display:flex;align-items:center;justify-content:space-between;background:#F8FAFC;border-radius:8px;padding:7px 10px;font-size:12px">
-                <span style="font-weight:600;color:#041310">${i + 1}. ${esc(cu.name)} <span style="color:#64748B;font-weight:400">(${cu.bookings} lượt)</span></span>
-                <b style="color:#0B9664">${money(cu.spend)}</b>
-              </div>`).join('') || '<p style="padding:16px 0;font-size:12px;color:#64748B">Chưa có khách trong kỳ.</p>'}
+              <div class="sd-row-soft" style="display:flex;align-items:center;justify-content:space-between;font-size:12px">
+                <span style="font-weight:600;color:var(--sd-heading)">${i + 1}. ${esc(cu.name)} <span style="color:var(--sd-muted);font-weight:400">(${cu.bookings} lượt)</span></span>
+                <b style="color:var(--sd-primary)">${money(cu.spend)}</b>
+              </div>`).join('') || '<p style="padding:16px 0;font-size:12px;color:var(--sd-muted)">Chưa có khách trong kỳ.</p>'}
           </div>
         </section>
 
         <section class="sd-card">
           <div style="display:flex;align-items:center;justify-content:space-between">
-            <h3 class="font-heading" style="font-size:14px;font-weight:700;color:#041310">Đơn hủy &amp; Dịch vụ</h3>
-            <span style="border-radius:9999px;background:#FFF7ED;color:#FF7A41;padding:2px 8px;font-size:11px;font-weight:700">Hủy ${d.cancellations.total} (${d.cancellations.rate}%)</span>
+            <h3 class="font-heading" style="font-size:14px;font-weight:700;color:var(--sd-heading)">Đơn hủy &amp; Dịch vụ</h3>
+            <span style="border-radius:9999px;background:var(--sd-badge-orange-bg);color:var(--sd-badge-orange-fg);padding:2px 8px;font-size:11px;font-weight:700">Hủy ${d.cancellations.total} (${d.cancellations.rate}%)</span>
           </div>
           <div style="margin-top:10px;display:flex;flex-direction:column;gap:6px;font-size:12px">
-            ${d.cancellations.reasons.slice(0, 2).map((rs) => `<p style="background:#F8FAFC;border-radius:6px;padding:6px 9px;color:#475569">• ${esc(rs.reason)} (<b>${rs.count}</b>)</p>`).join('')}
-            ${d.services.length ? d.services.slice(0, 2).map((sv) => `<p style="display:flex;justify-content:space-between;background:#ECFDF5;border-radius:6px;padding:6px 9px"><span>${esc(sv.name)} (${sv.qty})</span><b style="color:#0B9664">${money(sv.revenue)}</b></p>`).join('') : '<p style="font-size:11px;color:#94A3B8">Chưa có dịch vụ bán kèm phát sinh.</p>'}
+            ${d.cancellations.reasons.slice(0, 2).map((rs) => `<p class="sd-row-soft" style="padding:6px 9px;color:var(--sd-label)">• ${esc(rs.reason)} (<b style="color:var(--sd-heading)">${rs.count}</b>)</p>`).join('')}
+            ${d.services.length ? d.services.slice(0, 2).map((sv) => `<p style="display:flex;justify-content:space-between;background:var(--sd-service-row-bg);border-radius:6px;padding:6px 9px;color:var(--sd-text)"><span>${esc(sv.name)} (${sv.qty})</span><b style="color:var(--sd-primary)">${money(sv.revenue)}</b></p>`).join('') : '<p style="font-size:11px;color:var(--sd-muted)">Chưa có dịch vụ bán kèm phát sinh.</p>'}
           </div>
         </section>
       </div>
 
       ${d.insights.length ? `
         <div style="margin-top:14px;display:flex;flex-wrap:wrap;gap:8px">
-          ${d.insights.map((ins) => `<span style="display:inline-flex;align-items:center;gap:6px;border-radius:9999px;border:1px solid #A7F3D0;background:#ECFDF5;padding:5px 12px;font-size:12px;font-weight:500;color:#041310"><i class="${ins.icon}" style="color:#0B9664"></i>${esc(ins.text)}</span>`).join('')}
+          ${d.insights.map((ins) => `<span style="display:inline-flex;align-items:center;gap:6px;border-radius:9999px;border:1px solid var(--sd-insight-bd);background:var(--sd-insight-bg);padding:5px 12px;font-size:12px;font-weight:500;color:var(--sd-heading)"><i class="${ins.icon}" style="color:var(--sd-primary)"></i>${esc(ins.text)}</span>`).join('')}
         </div>` : ''}
     </div>`;
 

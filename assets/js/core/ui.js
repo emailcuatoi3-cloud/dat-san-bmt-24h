@@ -234,7 +234,7 @@ export function on(root, type, selector, handler) {
 // ---------------- Thành phần hiển thị ----------------
 
 const statusMap = {
-  active: ['Đang hoạt động', 'st-confirmed', 'st-dot-confirmed'],
+  active: ['Đang hoạt động', 'st-completed', 'st-dot-completed'],
   maintenance: ['Đang bảo trì', 'st-pending', 'st-dot-pending'],
   paused: ['Tạm dừng', 'bg-background-100 text-foreground-600 border-background-300', 'bg-foreground-400'],
   pending: ['Chờ xác nhận', 'st-pending', 'st-dot-pending'],

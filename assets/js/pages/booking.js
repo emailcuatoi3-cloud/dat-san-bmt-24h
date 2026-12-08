@@ -2187,7 +2187,7 @@ async function openVoucherModal() {
                       Còn <span data-voucher-countdown="${item.expiresAt}">${formatVoucherCountdown(item.expiresAt)}</span>
                     </span>
                   ` : (endFormatted ? `
-                    <span class="text-foreground-400 flex items-center gap-1"><i class="ri-time-line"></i>HSD: ${esc(endFormatted)}</span>
+                    <span class="text-foreground-400 flex items-center gap-1"><i class="ri-time-line"></i>Hạn sử dụng: ${esc(endFormatted)}</span>
                   ` : '')}
                   ${shownDiscount > 0 ? `<span class="font-bold text-emerald-700 flex items-center gap-0.5"><i class="ri-checkbox-circle-fill"></i>Tiết kiệm: -${formatVnd(shownDiscount)}</span>` : ''}
                   ${item.usageLimit ? `<span class="text-foreground-500 font-mono text-[10px] flex items-center gap-0.5"><i class="ri-numbers-line"></i>Còn ${item.remainingCount !== undefined && item.remainingCount !== null ? item.remainingCount : item.usageLimit}/${item.usageLimit}</span>` : ''}
@@ -2225,7 +2225,7 @@ async function openVoucherModal() {
                         Còn <span data-voucher-countdown="${item.expiresAt}">${formatVoucherCountdown(item.expiresAt)}</span>
                       </span>
                     ` : (endFormatted ? `
-                      <span class="text-foreground-400 flex items-center gap-1"><i class="ri-time-line"></i>HSD: ${esc(endFormatted)}</span>
+                      <span class="text-foreground-400 flex items-center gap-1"><i class="ri-time-line"></i>Hạn sử dụng: ${esc(endFormatted)}</span>
                     ` : '')}
                     ${item.usageLimit ? `<span class="text-foreground-500 font-mono text-[10px] flex items-center gap-0.5"><i class="ri-numbers-line"></i>Còn ${item.remainingCount !== undefined && item.remainingCount !== null ? item.remainingCount : item.usageLimit}/${item.usageLimit}</span>` : ''}
                   </div>
@@ -2237,8 +2237,8 @@ async function openVoucherModal() {
               </div>
             </div>
             <div class="shrink-0 flex justify-end">
-              <button type="button" disabled class="w-full sm:w-auto inline-flex items-center justify-center rounded-lg border border-background-300 bg-background-200 px-3.5 py-2 text-xs font-medium text-foreground-400 cursor-not-allowed">
-                Chưa đủ ĐK
+              <button type="button" disabled class="w-full sm:w-auto whitespace-nowrap inline-flex items-center justify-center rounded-lg border border-background-300 bg-background-200 px-3.5 py-2 text-xs font-medium text-foreground-400 cursor-not-allowed">
+                Chưa đủ điều kiện
               </button>
             </div>
           </div>

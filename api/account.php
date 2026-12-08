@@ -97,13 +97,20 @@ run_api([
             $bank = mb_substr(in_str('refundBank'), 0, 80);
             $acc = preg_replace('/\s+/', '', mb_substr(in_str('refundAccount'), 0, 60));
             $accName = mb_strtoupper(mb_substr(in_str('refundName'), 0, 120));
+            $qrImage = save_refund_qr_image(in_str('refundQrImage'));
             $bankInfo = trim($bank . ' ' . $acc . ($accName ? " ({$accName})" : ''));
+            if ($bankInfo === '' && $qrImage !== '') {
+                $bankInfo = 'đã gửi ảnh mã QR nhận hoàn';
+            } elseif ($qrImage !== '') {
+                $bankInfo .= ' + ảnh mã QR';
+            }
             $nextPaymentStatus = 'refund_pending';
             $refundInfoJson = j([
                 'bankBin' => $bankBin,
                 'bankName' => $bank,
                 'bankAccount' => $acc,
                 'bankHolder' => $accName ?: ($row['customer_name'] ?: 'Khách hàng'),
+                'qrImage' => $qrImage,
                 'amount' => $refundAmount,
                 'status' => 'pending',
                 'requestedAt' => date('c'),

@@ -2,9 +2,9 @@
  * KÊNH CHỦ SÂN — điểm vào theo 9 nhóm của Sitemap Chủ sân.
  */
 import { esc, errorBlock, loadingBlock, toast } from '../core/ui.js';
-import { mountDashboardNotificationBell, playNotifTone, triggerBrowserPush, fetchNotifications, showBellFlyoutPush } from '../core/notificationCenter.js?v=20261203_04';
+import { mountDashboardNotificationBell, playNotifTone, triggerBrowserPush, fetchNotifications, showBellFlyoutPush } from '../core/notificationCenter.js?v=20261208_09';
 import { PAGE, S, main, loadData, dateText, slotText, money } from './owner-shared.js?v=20261204_01';
-import { openCounterBooking, openBookingDetail, approveBooking, resetInvoices } from './owner-ops.js?v=20261205_03';
+import { openCounterBooking, openBookingDetail, approveBooking, resetInvoices } from './owner-ops.js?v=20261208_08';
 import {
   renderSitemapOverview,
   renderSitemapCourts,
@@ -16,7 +16,7 @@ import {
   renderSitemapStaff,
   renderSitemapSettings,
   renderSitemapAccount,
-} from './owner-sitemap.js?v=20261204_03';
+} from './owner-sitemap.js?v=20261208_08';
 
 const RENDER = {
   overview: renderSitemapOverview,
@@ -246,8 +246,8 @@ async function syncOwnerRealtime() {
       const target = (S.bookings || []).find((b) => b.code === openCode || b.id === openCode);
       if (target) openBookingDetail(target);
     }
-    // Tự động kiểm tra đơn mới mỗi 2.5 giây (Realtime)
-    setInterval(syncOwnerRealtime, 2500);
+    // Tự động kiểm tra đơn mới mỗi 60 giây
+    setInterval(syncOwnerRealtime, 60000);
   } catch (e) {
     main().innerHTML = errorBlock(e.message);
   }
