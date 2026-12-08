@@ -2,9 +2,9 @@
  * TRANG QUẢN TRỊ — vẽ từng mục theo ?tab=, dữ liệu lấy từ api/admin.php.
  */
 import { api, esc, toast, confirmBox, setBusy, formData, on, statusBadge, emptyState, loadingBlock, errorBlock, formatDateTime, downloadCsv, url } from '../core/ui.js?v=20261123_04';
-import { mountDashboardNotificationBell } from '../core/notificationCenter.js?v=20261203_04';
+import { mountDashboardNotificationBell } from '../core/notificationCenter.js?v=20261208_09';
 import { openInvoiceModal, invoiceBadge, filterByDate, exportInvoices } from '../core/invoice.js';
-import { mountStatsDashboard } from '../core/statsDashboard.js?v=20261130_04';
+import { mountStatsDashboard } from '../core/statsDashboard.js?v=20261208_06';
 import { describeDiscount, describeConditions, promotionState } from '../lib/promotions.js';
 import {
   PAGE, TODAY, main, actions, BTN, BTN_OUT, BTN_SM, BTN_SM_PRI, BTN_SM_DANGER, INPUT, LABEL, CARD,
@@ -2629,6 +2629,6 @@ setInterval(() => {
   if (!document.hidden) {
     refreshAdminOverviewBadges();
   }
-}, 5000);
+}, 60000);
 
           render();

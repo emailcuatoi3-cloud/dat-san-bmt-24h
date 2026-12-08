@@ -1451,7 +1451,20 @@ function send_owner_booking_email(array $booking, string $event = 'new_booking',
     $phone = mail_esc($info['customerPhone'] ?: '—');
     $safeReason = mail_esc($reason ?: 'Khách hàng thực hiện hủy lịch');
 
-    if ($event === 'cancelled') {
+    if ($event === 'checkin_expired') {
+        $tone = 'rose';
+        $subtitle = "Quá hạn check-in 30 phút · Đơn #{$info['code']} đã tự hủy";
+        $subject = "Quá hạn check-in 30 phút - Đơn #{$info['code']} ({$info['courtName']})";
+        $lead = "Khách hàng <strong>{$cust}</strong> không thực hiện check-in trong vòng 30 phút kể từ giờ bắt đầu. Hệ thống đã <strong>tự động chuyển đơn sang Đã hủy và mở lại khung giờ trống</strong> cho người chơi khác.";
+        $extraRow = "<tr><td style=\"padding:8px 0;color:#64748b;\">Chi tiết:</td><td style=\"padding:8px 0;font-weight:700;color:#be123c;\">{$safeReason}</td></tr>";
+    } elseif ($event === 'pending_reminder') {
+        $tone = 'amber';
+        $waitMins = !empty($booking['created_at']) ? max(15, (int) floor((time() - strtotime((string) $booking['created_at'])) / 60)) : 15;
+        $subtitle = "Nhắc xử lý đơn chờ duyệt #{$info['code']} (đã chờ {$waitMins} phút)";
+        $subject = "[Nhắc nhở] Đơn mới #{$info['code']} đã chờ duyệt {$waitMins} phút - {$info['courtName']}";
+        $lead = "Đơn đặt sân <strong>#{$code}</strong> của khách hàng <strong>{$cust}</strong> đã chờ xác nhận <strong>{$waitMins} phút</strong> nhưng chưa được xử lý. Vui lòng kiểm tra và duyệt hoặc từ chối sớm để tránh khách chờ lâu.";
+        $extraRow = "<tr><td style=\"padding:8px 0;color:#64748b;\">Trạng thái:</td><td style=\"padding:8px 0;font-weight:700;color:#b45309;\">Chờ xác nhận ({$waitMins} phút chưa xử lý)</td></tr>";
+    } elseif ($event === 'cancelled') {
         $tone = 'rose';
         $subtitle = "Khách hủy đơn đặt sân #{$info['code']}";
         $subject = "Khách hủy đơn #{$info['code']} - {$info['courtName']}";
@@ -1491,7 +1504,218 @@ function send_owner_booking_email(array $booking, string $event = 'new_booking',
 HTML;
 
     $html = render_email_layout($subtitle, $body, $tone, $subject);
-    return queue_app_mail((string) $owner['email'], $subject . ' - ' . SITE_NAME, $html, ($info['code'] ?: 'booking') . "_owner_{$event}");
+    $skipAdminCopy = in_array($event, ['checkin_expired', 'pending_reminder'], true);
+    return queue_app_mail((string) $owner['email'], $subject . ' - ' . SITE_NAME, $html, ($info['code'] ?: 'booking') . "_owner_{$event}", '', $skipAdminCopy);
+}
+
+/**
+ * Gửi email nhắc Khách hàng khi đến khung giờ mở check-in (trước giờ chơi 30 phút)
+ */
+function send_checkin_reminder_email(array $booking): bool
+{
+    $info = mail_booking_extract($booking);
+    if ($info['customerEmail'] === '') return false;
+
+    $win = function_exists('booking_checkin_window') ? booking_checkin_window($booking) : null;
+    $openClock = $win ? mail_esc($win['openClock']) : mail_esc($info['startSlot']);
+    $closeClock = $win ? mail_esc($win['closeClock']) : mail_esc($info['startSlot']);
+    $name = mail_esc($info['customerName']);
+    $code = mail_esc($info['code']);
+    $court = mail_esc($info['courtName']);
+    $address = mail_esc((string) ($info['courtAddress'] ?? ($booking['court_address'] ?? ($booking['area'] ?? 'TP. Buôn Ma Thuột, Đắk Lắk'))));
+    $qrBox = render_mail_checkin_qr_box($booking);
+    $detailUrl = mail_app_link('/don-dat-san/' . $info['code'] . '?ve=1');
+    $ctaHtml = $detailUrl !== ''
+        ? "<div style=\"margin-top:20px;text-align:center;\"><a href=\"" . mail_esc($detailUrl) . "\" style=\"display:inline-block;background-color:#059669;color:#ffffff;text-decoration:none;padding:12px 24px;border-radius:8px;font-size:14px;font-weight:700;\">Xem chi tiết</a></div>"
+        : '';
+
+    $body = <<<HTML
+      <p style="margin:0 0 12px;font-size:15px;">Xin chào <strong>{$name}</strong>,</p>
+      <p style="margin:0 0 16px;font-size:14px;line-height:1.6;color:#475569;">
+        Đã đến khung giờ mở check-in cho lịch đặt sân của bạn tại <strong>{$court}</strong>. Vui lòng mang mã QR bên dưới đến quầy để nhận sân.
+      </p>
+      <div style="background-color:#fffbeb;border:1px solid #fde68a;border-radius:8px;padding:14px 16px;margin-bottom:18px;font-size:13px;line-height:1.6;color:#92400e;">
+        <strong>Lưu ý thời gian check-in:</strong><br>
+        • Khung giờ check-in hợp lệ: <strong>{$openClock} – {$closeClock}</strong> ngày <strong>{$info['dateLabel']}</strong> (trước giờ chơi 30 phút, muộn tối đa 30 phút).<br>
+        • Sau <strong>{$closeClock}</strong> nếu bạn chưa check-in, hệ thống sẽ <strong>tự động hủy đơn</strong> và mở lại khung giờ trống cho người chơi khác.
+      </div>
+      {$qrBox}
+      <table role="presentation" width="100%" style="border-collapse:collapse;font-size:13px;">
+        <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;width:140px;">Mã đơn:</td><td style="padding:8px 0;font-weight:700;color:#059669;">#{$code}</td></tr>
+        <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;">Sân:</td><td style="padding:8px 0;font-weight:700;">{$court}</td></tr>
+        <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;">Địa chỉ:</td><td style="padding:8px 0;">{$address}</td></tr>
+        <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;">Giờ chơi:</td><td style="padding:8px 0;font-weight:700;">{$info['startSlot']} ({$info['duration']} phút) · {$info['dateLabel']}</td></tr>
+        <tr><td style="padding:8px 0;color:#64748b;">Hạn chót check-in:</td><td style="padding:8px 0;font-weight:700;color:#b45309;">{$closeClock} · {$info['dateLabel']}</td></tr>
+      </table>
+      {$ctaHtml}
+HTML;
+
+    $subject = "Đã mở check-in đơn #{$info['code']} ({$openClock} – {$closeClock}) - " . SITE_NAME;
+    $html = render_email_layout("Nhắc check-in nhận sân · #{$info['code']}", $body, 'green', $subject);
+    return queue_app_mail($info['customerEmail'], $subject, $html, ($info['code'] ?: 'booking') . '_checkin_reminder', '', true);
+}
+
+/**
+ * Gửi email thông báo cho Khách hàng khi đơn bị tự động hủy do quá hạn check-in 30 phút
+ */
+function send_checkin_expired_customer_email(array $booking, string $reason = ''): bool
+{
+    $info = mail_booking_extract($booking);
+    if ($info['customerEmail'] === '') return false;
+
+    $win = function_exists('booking_checkin_window') ? booking_checkin_window($booking) : null;
+    $closeClock = $win ? mail_esc($win['closeClock']) : mail_esc($info['startSlot']);
+    $name = mail_esc($info['customerName']);
+    $code = mail_esc($info['code']);
+    $court = mail_esc($info['courtName']);
+    $safeReason = mail_esc($reason ?: "Quá thời hạn check-in 30 phút sau giờ bắt đầu (hạn cuối {$closeClock}).");
+    $detailUrl = mail_app_link('/don-dat-san/' . $info['code']);
+    $ctaHtml = $detailUrl !== ''
+        ? "<div style=\"margin-top:20px;text-align:center;\"><a href=\"" . mail_esc($detailUrl) . "\" style=\"display:inline-block;background-color:#059669;color:#ffffff;text-decoration:none;padding:11px 22px;border-radius:8px;font-size:13px;font-weight:700;\">Xem chi tiết</a></div>"
+        : '';
+
+    $body = <<<HTML
+      <p style="margin:0 0 12px;font-size:15px;">Xin chào <strong>{$name}</strong>,</p>
+      <p style="margin:0 0 16px;font-size:14px;line-height:1.6;color:#475569;">
+        Đơn đặt sân <strong>#{$code}</strong> của bạn tại <strong>{$court}</strong> đã quá thời hạn check-in (muộn quá 30 phút so với giờ bắt đầu) nên hệ thống đã <strong>tự động hủy đơn và mở lại khung giờ trống</strong>.
+      </p>
+      <div style="background-color:#fff1f2;border:1px solid #fecdd3;border-radius:8px;padding:12px 14px;margin-bottom:18px;font-size:13px;color:#9f1239;line-height:1.5;">
+        <strong>Lý do hủy tự động:</strong> {$safeReason}
+      </div>
+      <table role="presentation" width="100%" style="border-collapse:collapse;font-size:13px;">
+        <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;width:140px;">Mã đơn:</td><td style="padding:8px 0;font-weight:700;">#{$code}</td></tr>
+        <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;">Sân:</td><td style="padding:8px 0;font-weight:700;">{$court}</td></tr>
+        <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;">Giờ chơi:</td><td style="padding:8px 0;font-weight:600;">{$info['startSlot']} ({$info['duration']} phút) · {$info['dateLabel']}</td></tr>
+        <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;">Hạn chót check-in:</td><td style="padding:8px 0;font-weight:700;color:#be123c;">{$closeClock} · {$info['dateLabel']}</td></tr>
+        <tr><td style="padding:8px 0;color:#64748b;">Tổng tiền đơn:</td><td style="padding:8px 0;font-weight:700;">{$info['totalFmt']}</td></tr>
+      </table>
+      {$ctaHtml}
+HTML;
+
+    $subject = "Đơn #{$info['code']} đã tự hủy do quá hạn check-in 30 phút - " . SITE_NAME;
+    $html = render_email_layout("Hết hạn check-in · Đơn #{$info['code']}", $body, 'rose', $subject);
+    return queue_app_mail($info['customerEmail'], $subject, $html, ($info['code'] ?: 'booking') . '_checkin_expired_customer', '', true);
+}
+
+/**
+ * Gửi email thông báo cho Quản trị viên khi có đơn tự động hủy do khách quá hạn check-in 30 phút
+ */
+function send_checkin_expired_admin_email(array $booking, string $reason = ''): bool
+{
+    $recipients = mail_admin_recipients();
+    if (!$recipients) return false;
+
+    $info = mail_booking_extract($booking);
+    $win = function_exists('booking_checkin_window') ? booking_checkin_window($booking) : null;
+    $closeClock = $win ? mail_esc($win['closeClock']) : mail_esc($info['startSlot']);
+    $code = mail_esc($info['code']);
+    $court = mail_esc($info['courtName']);
+    $cust = mail_esc($info['customerName']);
+    $phone = mail_esc($info['customerPhone'] ?: '—');
+    $custEmail = mail_esc($info['customerEmail'] ?: '—');
+    $safeReason = mail_esc($reason ?: "Khách không check-in trong vòng 30 phút sau giờ bắt đầu (hạn cuối {$closeClock}).");
+
+    $ownerName = '—';
+    if ($info['courtId'] !== '') {
+        $ownerRow = q_one('SELECT u.full_name, u.business_name FROM courts c JOIN users u ON u.id = c.owner_id WHERE c.id = ? LIMIT 1', [$info['courtId']]);
+        if ($ownerRow) {
+            $ownerName = mail_esc((string) ($ownerRow['business_name'] ?: $ownerRow['full_name'] ?: '—'));
+        }
+    }
+
+    $manageUrl = mail_app_link('/quan-tri?tab=bookings');
+    $ctaHtml = $manageUrl !== ''
+        ? "<div style=\"margin-top:20px;\"><a href=\"" . mail_esc($manageUrl) . "\" style=\"display:inline-block;background-color:#059669;color:#ffffff;text-decoration:none;padding:11px 20px;border-radius:8px;font-size:13px;font-weight:700;\">Xem chi tiết</a></div>"
+        : '';
+
+    $body = <<<HTML
+      <p style="margin:0 0 12px;font-size:15px;">Xin chào <strong>Quản trị viên</strong>,</p>
+      <p style="margin:0 0 16px;font-size:14px;line-height:1.6;color:#475569;">
+        Hệ thống vừa <strong>tự động hủy đơn #{$code}</strong> do khách hàng quá thời hạn check-in 30 phút mà chưa đến nhận sân. Khung giờ đã được mở lại trên hệ thống.
+      </p>
+      <div style="background-color:#fff1f2;border:1px solid #fecdd3;border-radius:8px;padding:12px 14px;margin-bottom:18px;font-size:13px;color:#9f1239;line-height:1.5;">
+        <strong>Chi tiết sự kiện:</strong> {$safeReason}
+      </div>
+      <table role="presentation" width="100%" style="border-collapse:collapse;font-size:13px;">
+        <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;width:140px;">Mã đơn:</td><td style="padding:8px 0;font-weight:700;color:#be123c;">#{$code}</td></tr>
+        <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;">Cơ sở / Sân:</td><td style="padding:8px 0;font-weight:700;">{$court} ({$ownerName})</td></tr>
+        <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;">Khách hàng:</td><td style="padding:8px 0;font-weight:600;">{$cust} · {$phone} · {$custEmail}</td></tr>
+        <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;">Ngày &amp; giờ chơi:</td><td style="padding:8px 0;font-weight:600;">{$info['startSlot']} ({$info['duration']} phút) · {$info['dateLabel']}</td></tr>
+        <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;">Hạn chót check-in:</td><td style="padding:8px 0;font-weight:700;color:#be123c;">{$closeClock} · {$info['dateLabel']}</td></tr>
+        <tr><td style="padding:8px 0;color:#64748b;">Tổng tiền / Cọc:</td><td style="padding:8px 0;font-weight:700;">{$info['totalFmt']} · Cọc: {$info['depositFmt']}</td></tr>
+      </table>
+      {$ctaHtml}
+HTML;
+
+    $subject = "[Quản trị] Đơn #{$info['code']} tự hủy do quá hạn check-in 30 phút - " . SITE_NAME;
+    $html = render_email_layout("Cảnh báo quá hạn check-in · #{$info['code']}", $body, 'rose', $subject);
+    $ok = false;
+    foreach ($recipients as $admEmail) {
+        if (queue_app_mail($admEmail, $subject, $html, ($info['code'] ?: 'booking') . '_checkin_expired_admin', '', true)) {
+            $ok = true;
+        }
+    }
+    return $ok;
+}
+
+/**
+ * Gửi email nhắc nhở Quản trị viên khi có đơn mới chờ duyệt quá 15 phút chưa được xử lý
+ */
+function send_pending_booking_reminder_admin_email(array $booking): bool
+{
+    $recipients = mail_admin_recipients();
+    if (!$recipients) return false;
+
+    $info = mail_booking_extract($booking);
+    $code = mail_esc($info['code']);
+    $court = mail_esc($info['courtName']);
+    $cust = mail_esc($info['customerName']);
+    $phone = mail_esc($info['customerPhone'] ?: '—');
+    $custEmail = mail_esc($info['customerEmail'] ?: '—');
+    $waitMins = !empty($booking['created_at']) ? max(15, (int) floor((time() - strtotime((string) $booking['created_at'])) / 60)) : 15;
+    $createdLabel = !empty($booking['created_at']) ? date('H:i d/m/Y', strtotime((string) $booking['created_at'])) : '—';
+
+    $ownerName = '—';
+    if ($info['courtId'] !== '') {
+        $ownerRow = q_one('SELECT u.full_name, u.business_name FROM courts c JOIN users u ON u.id = c.owner_id WHERE c.id = ? LIMIT 1', [$info['courtId']]);
+        if ($ownerRow) {
+            $ownerName = mail_esc((string) ($ownerRow['business_name'] ?: $ownerRow['full_name'] ?: '—'));
+        }
+    }
+
+    $manageUrl = mail_app_link('/quan-tri?tab=bookings');
+    $ctaHtml = $manageUrl !== ''
+        ? "<div style=\"margin-top:20px;\"><a href=\"" . mail_esc($manageUrl) . "\" style=\"display:inline-block;background-color:#059669;color:#ffffff;text-decoration:none;padding:11px 20px;border-radius:8px;font-size:13px;font-weight:700;\">Xem chi tiết</a></div>"
+        : '';
+
+    $body = <<<HTML
+      <p style="margin:0 0 12px;font-size:15px;">Xin chào <strong>Quản trị viên</strong>,</p>
+      <p style="margin:0 0 16px;font-size:14px;line-height:1.6;color:#475569;">
+        Đơn đặt sân mới <strong>#{$code}</strong> tại <strong>{$court}</strong> đã chờ duyệt <strong>{$waitMins} phút</strong> (tạo lúc {$createdLabel}) nhưng chủ sân/quản trị viên vẫn chưa xử lý. Vui lòng kiểm tra và đôn đốc xử lý kịp thời.
+      </p>
+      <div style="background-color:#fffbeb;border:1px solid #fde68a;border-radius:8px;padding:12px 14px;margin-bottom:18px;font-size:13px;color:#92400e;line-height:1.5;">
+        <strong>Cảnh báo quá hạn phản hồi 15 phút:</strong> Đơn vẫn đang ở trạng thái <strong>Chờ xác nhận</strong>.
+      </div>
+      <table role="presentation" width="100%" style="border-collapse:collapse;font-size:13px;">
+        <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;width:140px;">Mã đơn:</td><td style="padding:8px 0;font-weight:700;color:#b45309;">#{$code}</td></tr>
+        <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;">Cơ sở / Sân:</td><td style="padding:8px 0;font-weight:700;">{$court} ({$ownerName})</td></tr>
+        <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;">Khách hàng:</td><td style="padding:8px 0;font-weight:600;">{$cust} · {$phone} · {$custEmail}</td></tr>
+        <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;">Ngày &amp; giờ chơi:</td><td style="padding:8px 0;font-weight:600;">{$info['startSlot']} ({$info['duration']} phút) · {$info['dateLabel']}</td></tr>
+        <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;">Thời điểm đặt:</td><td style="padding:8px 0;font-weight:600;">{$createdLabel} (đã chờ {$waitMins} phút)</td></tr>
+        <tr><td style="padding:8px 0;color:#64748b;">Tổng tiền / Cọc:</td><td style="padding:8px 0;font-weight:700;">{$info['totalFmt']} · Cọc dự kiến: {$info['depositFmt']}</td></tr>
+      </table>
+      {$ctaHtml}
+HTML;
+
+    $subject = "[Quản trị] Nhắc duyệt đơn mới #{$info['code']} (đã chờ {$waitMins} phút) - " . SITE_NAME;
+    $html = render_email_layout("Nhắc xử lý đơn mới · #{$info['code']}", $body, 'amber', $subject);
+    $ok = false;
+    foreach ($recipients as $admEmail) {
+        if (queue_app_mail($admEmail, $subject, $html, ($info['code'] ?: 'booking') . '_pending_reminder_admin', '', true)) {
+            $ok = true;
+        }
+    }
+    return $ok;
 }
 
 /**

@@ -3,7 +3,7 @@ import { $, $$, APP, PAGE, api, esc, url, toast, openModal, statusBadge, setBusy
 import {
   ntStore, NOTIF_TYPE_META, SCOPE_LABEL, fetchNotifications, markNotificationRead, clearReadNotifications,
   saveNotifyPrefs, formatRelativeTime, updatePushBtnElement, handlePushPermissionClick,
-} from '../core/notificationCenter.js?v=20261203_04';
+} from '../core/notificationCenter.js?v=20261208_09';
 import { bindFavoriteButtons, courtCard, getFavorites } from '../core/components.js';
 import { openReviewModal } from '../core/reviewModal.js';
 import { openReportModal } from '../core/reportModal.js';
@@ -13,7 +13,7 @@ import { formatLongDate, formatRelativeDay, formatShortDate, isTodayOrLater, par
 import { formatCountdown, remainingHoldSeconds } from '../lib/booking.js?v=20261203_04';
 import { readMyBookingCodes, rememberBookingCode } from '../lib/myBookings.js';
 import { CANCEL_CUTOFF_HOURS, cancelLockedNotice, cancelPolicyFull, formatCancelDeadline, isBeforeCancelCutoff } from '../lib/cancelPolicy.js';
-import { HOTLINE, HOLD_MINUTES, VIETQR_BANKS } from '../lib/payment.js?v=20261204_05';
+import { HOTLINE, HOLD_MINUTES, VIETQR_BANKS, readQrImageFile, resolveRefundQrSrc } from '../lib/payment.js?v=20261208_01';
 import { WEEKDAY_SHORT } from '../lib/promotions.js';
 
 const user = APP.user;
@@ -168,7 +168,7 @@ function bookingItem(b) {
         </div>` : active && isTodayOrLater(b.date) ? `<p class="flex items-center gap-1.5 rounded-md bg-accent-50 px-2.5 py-1.5 text-[11px] font-semibold text-accent-800"><i class="ri-alarm-line" aria-hidden="true"></i>${formatRelativeDay(b.date)} • ${b.status === 'pending' ? 'Đang chờ chủ sân xác nhận' : 'Chủ sân đã xác nhận'}</p>` : ''}
       ${locked ? `<p class="flex items-start gap-1.5 rounded-md bg-background-100 px-2.5 py-1.5 text-[11px] font-medium text-foreground-600"><i class="ri-lock-2-line mt-0.5" aria-hidden="true"></i>${cancelLockedNotice}</p>` : ''}
       ${isPaidOrDeposited ? `<p class="flex items-center gap-1.5 rounded-md bg-emerald-50 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-700"><i class="ri-checkbox-circle-line" aria-hidden="true"></i>${b.paymentStatus === 'paid' ? `Đã thanh toán đủ ${formatVnd(b.totalPrice)}` : `Đã nhận cọc ${formatVnd(b.depositAmount)}`}</p>` : ''}
-      ${b.status === 'cancelled' && (b.rejectReason || b.cancelReason || b.cancelledBy || b.paymentStatus === 'refund_pending' || b.paymentStatus === 'refunded') ? `<div class="flex flex-wrap items-center justify-between gap-2 rounded-md ${b.paymentStatus === 'refund_pending' ? 'border border-amber-200 bg-amber-50/80 px-3 py-2 text-[11px] text-amber-900' : b.paymentStatus === 'refunded' ? 'border border-emerald-200 bg-emerald-50/80 px-3 py-2 text-[11px] text-emerald-900' : 'bg-rose-50 px-2.5 py-1.5 text-[11px] text-rose-700'}"><span class="flex items-start gap-1.5"><i class="ri-information-line mt-0.5" aria-hidden="true"></i><span><b>${esc(cancelActorText(b))}:</b> ${esc(b.rejectReason || b.cancelReason || 'Không có lý do chi tiết')}${b.refundInfo?.bankAccount ? ` · TK nhận: <b>${esc(b.refundInfo.bankName || '')} ${esc(b.refundInfo.bankAccount)}</b>` : ''}</span></span>${refundBadge}</div>` : ''}
+      ${b.status === 'cancelled' && (b.rejectReason || b.cancelReason || b.cancelledBy || b.paymentStatus === 'refund_pending' || b.paymentStatus === 'refunded') ? `<div class="flex flex-wrap items-center justify-between gap-2 rounded-md ${b.paymentStatus === 'refund_pending' ? 'border border-amber-200 bg-amber-50/80 px-3 py-2 text-[11px] text-amber-900' : b.paymentStatus === 'refunded' ? 'border border-emerald-200 bg-emerald-50/80 px-3 py-2 text-[11px] text-emerald-900' : 'bg-rose-50 px-2.5 py-1.5 text-[11px] text-rose-700'}"><span class="flex items-start gap-1.5"><i class="ri-information-line mt-0.5" aria-hidden="true"></i><span><b>${esc(cancelActorText(b))}:</b> ${esc(b.rejectReason || b.cancelReason || 'Không có lý do chi tiết')}${b.refundInfo?.bankAccount ? ` · TK nhận: <b>${esc(b.refundInfo.bankName || '')} ${esc(b.refundInfo.bankAccount)}</b>` : ''}${b.refundInfo?.qrImage ? ` · <a href="${esc(resolveRefundQrSrc(b.refundInfo.qrImage))}" target="_blank" rel="noopener" class="font-bold underline">Xem ảnh QR hoàn cọc</a>` : ''}</span></span>${refundBadge}</div>` : ''}
       <div class="mt-auto flex flex-wrap items-center gap-2 pt-1">
         ${isApprovedWaitingDeposit ? `<a href="${url(`/don-dat-san/${b.code}`)}" class="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md bg-accent-500 px-3.5 py-2 text-xs font-bold text-white shadow-sm transition-colors hover:bg-accent-600 animate-pulse"><i class="ri-bank-card-line text-sm"></i>Chuyển cọc ngay (<span data-countdown="${esc(b.holdExpiresAt || '')}">${formatCountdown(secondsLeft)}</span>)</a>` : ''}
         ${btn(`data-view="${b.id}"`, 'ri-file-list-3-line', 'Xem chi tiết', 'border border-background-300 bg-background-200 text-foreground-950 hover:border-primary-400')}
@@ -838,23 +838,53 @@ function openCancel(b) {
         <i class="ri-bank-card-line text-lg text-primary-700" aria-hidden="true"></i>
         <div>
           <p class="font-heading text-xs font-bold text-primary-950">Thông tin nhận hoàn tiền cọc (${formatVnd(refundAmount)})</p>
-          <p class="text-[11px] text-primary-800">Đơn đủ điều kiện hoàn 100% tiền cọc. Vui lòng nhập số tài khoản để nhận tiền hoàn.</p>
+          <p class="text-[11px] text-primary-800">Đơn đủ điều kiện hoàn 100% tiền cọc. Bạn có thể <b>tải ảnh mã QR nhận tiền</b> hoặc nhập số tài khoản bên dưới.</p>
         </div>
       </div>
+
+      <div class="mt-3 rounded-lg border border-dashed border-primary-300 bg-white p-3">
+        <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" data-refund-qr-file class="hidden">
+        <div data-refund-qr-empty class="flex flex-wrap items-center justify-between gap-2.5">
+          <div class="flex items-center gap-2 min-w-0">
+            <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary-50 text-primary-700"><i class="ri-qr-code-line text-lg" aria-hidden="true"></i></span>
+            <div class="min-w-0">
+              <p class="text-xs font-bold text-foreground-900">Tải ảnh mã QR ngân hàng / ví</p>
+              <p class="text-[11px] text-foreground-500">Chủ sân quét trực tiếp, không cần nhập tay STK (PNG/JPG ≤ 5MB)</p>
+            </div>
+          </div>
+          <button type="button" data-refund-qr-pick class="cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-primary-400 bg-primary-50 px-3 py-1.5 text-xs font-bold text-primary-800 transition-colors hover:bg-primary-100">
+            <i class="ri-upload-2-line" aria-hidden="true"></i>Chọn ảnh QR
+          </button>
+        </div>
+        <div data-refund-qr-preview-wrap class="hidden">
+          <div class="flex flex-col items-center gap-2.5 sm:flex-row">
+            <img data-refund-qr-img alt="Ảnh mã QR nhận hoàn" class="h-24 w-24 shrink-0 rounded-md border border-background-200 bg-white object-contain p-1">
+            <div class="min-w-0 flex-1 text-center sm:text-left">
+              <p class="text-xs font-bold text-emerald-800"><i class="ri-checkbox-circle-fill mr-1"></i>Đã tải ảnh mã QR nhận hoàn</p>
+              <p data-refund-qr-status class="mt-0.5 text-[11px] text-foreground-600">Chủ sân sẽ quét trực tiếp mã QR này để hoàn tiền cho bạn.</p>
+              <div class="mt-2 flex flex-wrap justify-center gap-2 sm:justify-start">
+                <button type="button" data-refund-qr-pick class="cursor-pointer rounded border border-primary-300 bg-primary-50 px-2.5 py-1 text-[11px] font-semibold text-primary-800 hover:bg-primary-100"><i class="ri-refresh-line mr-1"></i>Đổi ảnh</button>
+                <button type="button" data-refund-qr-clear class="cursor-pointer rounded border border-background-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-foreground-600 hover:border-accent-400 hover:text-accent-700"><i class="ri-delete-bin-line mr-1"></i>Xóa ảnh</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
       <div class="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2 text-xs">
         <div>
-          <label class="block font-semibold text-foreground-700 mb-1">Ngân hàng nhận hoàn <span class="text-accent-600">*</span></label>
+          <label class="block font-semibold text-foreground-700 mb-1">Ngân hàng nhận hoàn <span data-refund-req class="text-accent-600">*</span></label>
           <select data-refund-bank class="w-full cursor-pointer rounded border border-background-300 bg-white px-2.5 py-2 text-xs text-foreground-950 focus:border-primary-400 focus:outline-none">
             <option value="">-- Chọn ngân hàng --</option>
             ${VIETQR_BANKS.map((bk) => `<option value="${esc(bk.bin)}|${esc(bk.name)}">${esc(bk.name)} (${esc(bk.code)})</option>`).join('')}
           </select>
         </div>
         <div>
-          <label class="block font-semibold text-foreground-700 mb-1">Số tài khoản <span class="text-accent-600">*</span></label>
+          <label class="block font-semibold text-foreground-700 mb-1">Số tài khoản <span data-refund-req class="text-accent-600">*</span></label>
           <input type="text" data-refund-acc placeholder="VD: 0388888888" class="w-full rounded border border-background-300 bg-white px-2.5 py-2 font-mono focus:border-primary-400 focus:outline-none">
         </div>
         <div class="sm:col-span-2">
-          <label class="block font-semibold text-foreground-700 mb-1">Tên chủ tài khoản <span class="text-accent-600">*</span></label>
+          <label class="block font-semibold text-foreground-700 mb-1">Tên chủ tài khoản <span data-refund-req class="text-accent-600">*</span></label>
           <input type="text" data-refund-name placeholder="VD: NGUYEN VAN A" class="w-full rounded border border-background-300 bg-white px-2.5 py-2 uppercase focus:border-primary-400 focus:outline-none">
         </div>
       </div>
@@ -882,7 +912,63 @@ function openCancel(b) {
     p.classList.toggle('hidden', !m);
     p.classList.toggle('flex', Boolean(m));
   };
-  el.addEventListener('change', () => el.querySelector('[data-other]').classList.toggle('hidden', el.querySelector('input[name=reason]:checked')?.value !== other));
+  let refundQrImage = '';
+  const qrFileInput = el.querySelector('[data-refund-qr-file]');
+  const qrEmptyEl = el.querySelector('[data-refund-qr-empty]');
+  const qrWrapEl = el.querySelector('[data-refund-qr-preview-wrap]');
+  const qrImgEl = el.querySelector('[data-refund-qr-img]');
+  const qrStatusEl = el.querySelector('[data-refund-qr-status]');
+  const syncRefundQrUi = (statusText = '') => {
+    const hasQr = Boolean(refundQrImage);
+    qrEmptyEl?.classList.toggle('hidden', hasQr);
+    qrWrapEl?.classList.toggle('hidden', !hasQr);
+    if (qrImgEl) {
+      if (hasQr) qrImgEl.src = resolveRefundQrSrc(refundQrImage);
+      else qrImgEl.removeAttribute('src');
+    }
+    if (qrStatusEl && statusText) qrStatusEl.textContent = statusText;
+    el.querySelectorAll('[data-refund-req]').forEach((star) => star.classList.toggle('hidden', hasQr));
+  };
+  el.querySelectorAll('[data-refund-qr-pick]').forEach((btn) => {
+    btn.addEventListener('click', () => qrFileInput?.click());
+  });
+  el.querySelector('[data-refund-qr-clear]')?.addEventListener('click', () => {
+    refundQrImage = '';
+    if (qrFileInput) qrFileInput.value = '';
+    syncRefundQrUi('Chủ sân sẽ quét trực tiếp mã QR này để hoàn tiền cho bạn.');
+  });
+  qrFileInput?.addEventListener('change', async () => {
+    const file = qrFileInput.files?.[0];
+    if (!file) return;
+    err('');
+    try {
+      const { dataUrl, decoded } = await readQrImageFile(file);
+      refundQrImage = dataUrl;
+      let statusMsg = 'Chủ sân sẽ quét trực tiếp mã QR này để hoàn tiền cho bạn.';
+      if (decoded) {
+        const bankSel = el.querySelector('[data-refund-bank]');
+        const accInp = el.querySelector('[data-refund-acc]');
+        const nameInp = el.querySelector('[data-refund-name]');
+        if (bankSel && decoded.bankBin) {
+          const opt = [...bankSel.options].find((o) => o.value.startsWith(`${decoded.bankBin}|`));
+          if (opt) bankSel.value = opt.value;
+        }
+        if (accInp && decoded.bankAccount && !accInp.value.trim()) accInp.value = decoded.bankAccount;
+        if (nameInp && decoded.bankHolder && !nameInp.value.trim()) nameInp.value = decoded.bankHolder;
+        statusMsg = `Đã tự nhận diện VietQR: ${decoded.bankName || decoded.bankBin} · STK ${decoded.bankAccount}.`;
+      }
+      syncRefundQrUi(statusMsg);
+    } catch (e) {
+      if (qrFileInput) qrFileInput.value = '';
+      err(e.message || 'Không thể đọc ảnh mã QR.');
+    }
+  });
+
+  el.addEventListener('change', (ev) => {
+    if (ev.target?.name === 'reason') {
+      el.querySelector('[data-other]').classList.toggle('hidden', el.querySelector('input[name=reason]:checked')?.value !== other);
+    }
+  });
   el.querySelector('[data-ok]')?.addEventListener('click', async (e) => {
     const picked = el.querySelector('input[name=reason]:checked')?.value;
     const note = el.querySelector('textarea').value.trim();
@@ -900,8 +986,8 @@ function openCancel(b) {
       refundBank = (bName || '').trim();
       refundAccount = (el.querySelector('[data-refund-acc]')?.value || '').trim();
       refundName = (el.querySelector('[data-refund-name]')?.value || '').trim();
-      if (!refundBank || !refundAccount || !refundName) {
-        return err('Vui lòng chọn ngân hàng và điền đầy đủ số tài khoản, tên chủ tài khoản để nhận hoàn cọc.');
+      if (!refundQrImage && (!refundBank || !refundAccount || !refundName)) {
+        return err('Vui lòng tải ảnh mã QR nhận tiền hoặc điền đầy đủ ngân hàng, số tài khoản và tên chủ tài khoản.');
       }
     }
 
@@ -915,6 +1001,7 @@ function openCancel(b) {
         refundBank,
         refundAccount,
         refundName,
+        refundQrImage,
       });
       st.bookings = st.bookings.map((x) => (x.id === b.id ? updated : x));
       st.invoices = null;
