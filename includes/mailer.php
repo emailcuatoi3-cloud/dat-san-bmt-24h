@@ -6,22 +6,218 @@
  */
 require_once __DIR__ . '/bootstrap.php';
 
+function mail_bank_config(): array
+{
+    $cfg = function_exists('system_settings_all') ? system_settings_all() : [];
+    return [
+        'bin' => trim((string) (($cfg['bank_id'] ?? '') ?: (defined('BANK_BIN') ? BANK_BIN : '970422'))),
+        'name' => trim((string) (($cfg['bank_name'] ?? '') ?: (defined('BANK_NAME') ? BANK_NAME : 'MB Bank'))),
+        'account' => trim((string) (($cfg['bank_account'] ?? '') ?: (defined('BANK_ACCOUNT') ? BANK_ACCOUNT : ''))),
+        'accountName' => trim((string) (($cfg['bank_holder'] ?? '') ?: (defined('BANK_ACCOUNT_NAME') ? BANK_ACCOUNT_NAME : ''))),
+    ];
+}
+
+/**
+ * Chuỗi payload QR check-in khớp 100% với assets/js/core/ticket.js (ticketPayload):
+ * code|courtName|YYYY-MM-DD|startSlot|durationMinutes
+ */
+function mail_ticket_qr_payload(array $b): string
+{
+    $info = mail_booking_extract($b);
+    return $info['code'] . '|' . $info['courtName'] . '|' . $info['rawDate'] . '|' . $info['startSlot'] . '|' . $info['duration'];
+}
+
+/** URL ảnh QR check-in chuẩn (khớp 100% với ticketQrUrl ở frontend) */
+function mail_ticket_qr_url(array $b): string
+{
+    return 'https://api.qrserver.com/v1/create-qr-code/?size=260x260&margin=6&data=' . rawurlencode(mail_ticket_qr_payload($b));
+}
+
+/** URL ảnh QR thanh toán VietQR chuẩn dạng PNG (tương thích 100% với Gmail & app ngân hàng) */
+function mail_vietqr_url(int $amount, string $transferContent, ?array $bank = null): string
+{
+    $bk = $bank ?: mail_bank_config();
+    if ($bk['bin'] === '' || $bk['account'] === '') return '';
+    // qr.sepay.vn trả ảnh PNG chuẩn VietQR (img.vietqr.io redirect sang SVG nên Gmail chặn không hiển thị)
+    return 'https://qr.sepay.vn/img?acc=' . rawurlencode($bk['account'])
+        . '&bank=' . rawurlencode($bk['bin'])
+        . '&amount=' . max(0, $amount)
+        . '&des=' . rawurlencode($transferContent)
+        . '&template=compact';
+}
+
+/**
+ * Tải ảnh QR PNG từ qr.sepay.vn / api.qrserver.com và nhúng trực tiếp dạng CID inline
+ * để Gmail/Outlook hiển thị 100% ổn định, không bị proxy ảnh chặn.
+ */
+function mail_inline_qr_images(string $html): array
+{
+    static $cache = [];
+    $inlineParts = [];
+    $caFile = mail_detect_cafile();
+    $idx = 0;
+
+    $updatedHtml = preg_replace_callback(
+        '#(<img\b[^>]*\bsrc=")((?:https://(?:qr\.sepay\.vn|api\.qrserver\.com)/[^"]+))(")#i',
+        function (array $m) use (&$inlineParts, &$idx, &$cache, $caFile): string {
+            $rawUrl = html_entity_decode($m[2], ENT_QUOTES | ENT_HTML5, 'UTF-8');
+            if (!array_key_exists($rawUrl, $cache)) {
+                $sslOpts = ['verify_peer' => true, 'verify_peer_name' => true];
+                if ($caFile !== '') $sslOpts['cafile'] = $caFile;
+                $ctx = stream_context_create([
+                    'http' => ['timeout' => 8, 'header' => "User-Agent: Mozilla/5.0\r\n"],
+                    'ssl' => $sslOpts,
+                ]);
+                $bin = @file_get_contents($rawUrl, false, $ctx);
+                if (is_string($bin) && strlen($bin) > 64) {
+                    if (strncmp($bin, "\x89PNG", 4) === 0) {
+                        $cache[$rawUrl] = ['mime' => 'image/png', 'ext' => 'png', 'data' => $bin];
+                    } elseif (strncmp($bin, "\xFF\xD8\xFF", 3) === 0) {
+                        $cache[$rawUrl] = ['mime' => 'image/jpeg', 'ext' => 'jpg', 'data' => $bin];
+                    } else {
+                        $cache[$rawUrl] = null;
+                    }
+                } else {
+                    $cache[$rawUrl] = null;
+                }
+            }
+            $asset = $cache[$rawUrl];
+            if (!$asset) {
+                return $m[0];
+            }
+            $idx++;
+            $cid = 'qr_' . $idx . '_' . substr(md5($rawUrl), 0, 8) . '@bmt24h';
+            $inlineParts[] = [
+                'cid' => $cid,
+                'mime' => $asset['mime'],
+                'name' => "qr_{$idx}.{$asset['ext']}",
+                'data' => $asset['data'],
+            ];
+            return $m[1] . 'cid:' . $cid . $m[3];
+        },
+        $html
+    );
+
+    return [$updatedHtml ?? $html, $inlineParts];
+}
+
+/** Khối HTML hiển thị mã QR Check-in chuẩn */
+function render_mail_checkin_qr_box(array $b): string
+{
+    $info = mail_booking_extract($b);
+    $code = mail_esc($info['code']);
+    $court = mail_esc($info['courtName']);
+    $qrUrl = mail_esc(mail_ticket_qr_url($b));
+    $slotInfo = mail_esc($info['startSlot'] . ' (' . $info['duration'] . ' phút) · ' . $info['dateLabel']);
+
+    return <<<HTML
+              <table role="presentation" width="100%" style="background-color: #f8fafc; border: 2px dashed #10b981; border-radius: 10px; margin-bottom: 20px;">
+                <tr>
+                  <td style="padding: 20px; text-align: center;">
+                    <span style="display: inline-block; background-color: #ecfdf5; color: #047857; font-size: 11px; font-weight: 700; padding: 4px 10px; border-radius: 9999px; text-transform: uppercase;">Vé QR Check-in hợp lệ</span>
+                    <h2 style="margin: 10px 0 4px; font-size: 20px; font-family: monospace; color: #047857; letter-spacing: 1px;">#{$code}</h2>
+                    <p style="margin: 0 0 14px; font-size: 12px; color: #64748b;">Đưa mã QR này cho nhân viên sân quét khi đến nhận sân</p>
+                    <img src="{$qrUrl}" alt="Mã QR check-in vé {$code}" width="180" height="180" style="display: block; margin: 0 auto; border-radius: 8px; border: 1px solid #e2e8f0; background: #ffffff; padding: 6px;">
+                    <p style="margin: 10px 0 0; font-size: 11px; color: #475569;">{$court} · {$slotInfo}</p>
+                  </td>
+                </tr>
+              </table>
+HTML;
+}
+
+/** Khối HTML hiển thị mã QR thanh toán VietQR chuẩn kèm thông tin chuyển khoản */
+function render_mail_payment_qr_box(string $bookingCode, int $amount, string $badge = 'QR thanh toán VietQR', string $heading = '', string $hint = ''): string
+{
+    if ($amount <= 0) return '';
+    $bank = mail_bank_config();
+    $vietQr = mail_vietqr_url($amount, $bookingCode, $bank);
+    if ($vietQr === '') return '';
+
+    $safeBadge = mail_esc($badge);
+    $amountFmt = number_format($amount, 0, ',', '.') . 'đ';
+    $safeHeading = mail_esc($heading !== '' ? $heading : "Quét mã VietQR để chuyển khoản {$amountFmt}");
+    $safeHint = mail_esc($hint !== '' ? $hint : 'Mở ứng dụng ngân hàng để quét mã — hệ thống tự động đối soát khi giữ nguyên nội dung chuyển khoản.');
+    $safeQr = mail_esc($vietQr);
+    $safeBankName = mail_esc($bank['name']);
+    $safeAccount = mail_esc($bank['account']);
+    $safeHolder = mail_esc($bank['accountName']);
+    $safeCode = mail_esc($bookingCode);
+
+    return <<<HTML
+              <table role="presentation" width="100%" style="background-color: #f0fdf4; border: 1.5px solid #86efac; border-radius: 10px; margin-bottom: 20px;">
+                <tr>
+                  <td style="padding: 18px 20px; text-align: center;">
+                    <span style="display: inline-block; background-color: #dcfce7; color: #166534; font-size: 11px; font-weight: 700; padding: 4px 10px; border-radius: 9999px; text-transform: uppercase;">{$safeBadge}</span>
+                    <p style="margin: 10px 0 4px; font-size: 15px; font-weight: 700; color: #0f172a;">{$safeHeading}</p>
+                    <p style="margin: 0 0 14px; font-size: 12px; color: #475569; line-height: 1.5;">{$safeHint}</p>
+                    <img src="{$safeQr}" alt="Mã VietQR thanh toán {$amountFmt} cho đơn {$safeCode}" width="220" style="display: block; max-width: 220px; width: 100%; height: auto; margin: 0 auto 14px; border-radius: 8px; border: 1px solid #bbf7d0; background: #ffffff; padding: 6px;">
+                    <table role="presentation" width="100%" style="border-collapse: collapse; background-color: #ffffff; border: 1px solid #dcfce7; border-radius: 8px; font-size: 12px; text-align: left;">
+                      <tr style="border-bottom: 1px solid #f1f5f9;">
+                        <td style="padding: 7px 12px; color: #64748b; width: 140px;">Ngân hàng:</td>
+                        <td style="padding: 7px 12px; font-weight: 700; color: #0f172a;">{$safeBankName}</td>
+                      </tr>
+                      <tr style="border-bottom: 1px solid #f1f5f9;">
+                        <td style="padding: 7px 12px; color: #64748b;">Số tài khoản:</td>
+                        <td style="padding: 7px 12px; font-weight: 700; font-family: monospace; color: #0f172a;">{$safeAccount}</td>
+                      </tr>
+                      <tr style="border-bottom: 1px solid #f1f5f9;">
+                        <td style="padding: 7px 12px; color: #64748b;">Chủ tài khoản:</td>
+                        <td style="padding: 7px 12px; font-weight: 600; color: #0f172a;">{$safeHolder}</td>
+                      </tr>
+                      <tr style="border-bottom: 1px solid #f1f5f9;">
+                        <td style="padding: 7px 12px; color: #64748b;">Số tiền:</td>
+                        <td style="padding: 7px 12px; font-weight: 800; color: #059669;">{$amountFmt}</td>
+                      </tr>
+                      <tr>
+                        <td style="padding: 7px 12px; color: #64748b;">Nội dung CK:</td>
+                        <td style="padding: 7px 12px; font-weight: 800; font-family: monospace; color: #b45309;">{$safeCode}</td>
+                      </tr>
+                    </table>
+                  </td>
+                </tr>
+              </table>
+HTML;
+}
+
 function render_ticket_email_html(array $b): string
 {
-    $code = htmlspecialchars($b['code'] ?? '');
-    $name = htmlspecialchars($b['customer_name'] ?? 'Quý khách');
-    $court = htmlspecialchars($b['court_name'] ?? 'Sân thể thao');
-    $date = date('d/m/Y', strtotime($b['booking_date'] ?? 'now'));
-    $slots = is_array($b['slots']) ? $b['slots'] : (json_decode($b['slots'] ?? '[]', true) ?: [$b['start_slot'] ?? '18:00']);
-    $start = $slots[0] ?? '18:00';
-    $duration = (int) ($b['duration_minutes'] ?? 60);
-    $timeRange = $start . ' (' . $duration . ' phút)';
-    $total = number_format((int) ($b['total_price'] ?? 0), 0, ',', '.') . 'đ';
-    $isPaidFull = ($b['payment_status'] ?? '') === 'paid' || ($b['payment_method'] ?? '') === 'vietqr-full';
-    $paidAmount = number_format((int) ($isPaidFull ? ($b['total_price'] ?? 0) : ($b['deposit_amount'] ?? 0)), 0, ',', '.') . 'đ';
-    $debt = (int) ($b['total_price'] ?? 0) - (int) ($isPaidFull ? ($b['total_price'] ?? 0) : ($b['deposit_amount'] ?? 0));
-    $debtText = $debt > 0 ? number_format($debt, 0, ',', '.') . 'đ (thanh toán tại sân)' : 'Đã thanh toán đủ 100%';
-    $qrUrl = 'https://api.qrserver.com/v1/create-qr-code/?size=260x260&margin=6&data=' . urlencode($code);
+    $info = mail_booking_extract($b);
+    $code = mail_esc($info['code']);
+    $name = mail_esc($info['customerName']);
+    $court = mail_esc($info['courtName']);
+    $date = mail_esc($info['dateLabel']);
+    $timeRange = mail_esc($info['startSlot'] . ' (' . $info['duration'] . ' phút)');
+    $total = $info['totalFmt'];
+    $paidAmount = number_format($info['paidAmount'], 0, ',', '.') . 'đ';
+    $debt = $info['remainingAmount'];
+    $debtText = $debt > 0 ? number_format($debt, 0, ',', '.') . 'đ (thanh toán tại sân hoặc quét VietQR)' : 'Đã thanh toán đủ 100%';
+    $paidStatusLabel = $info['paymentStatus'] === 'unpaid' ? 'Chưa thanh toán' : 'Xác nhận thành công';
+
+    $checkinQrBox = render_mail_checkin_qr_box($b);
+    $paymentQrBox = '';
+    if ($info['paymentStatus'] === 'unpaid' && $info['payAmount'] > 0) {
+        $payLabel = $info['isFullMode'] ? 'thanh toán 100% đơn đặt sân' : 'chuyển cọc giữ sân';
+        $paymentQrBox = render_mail_payment_qr_box(
+            $info['code'],
+            $info['payAmount'],
+            'QR thanh toán VietQR',
+            'Quét mã VietQR để ' . $payLabel . ' (' . number_format($info['payAmount'], 0, ',', '.') . 'đ)',
+            'Quét bằng app ngân hàng và giữ nguyên nội dung chuyển khoản để hệ thống xác nhận tự động.'
+        );
+    } elseif ($debt > 0) {
+        $paymentQrBox = render_mail_payment_qr_box(
+            $info['code'],
+            $debt,
+            'QR thanh toán phần còn lại (VietQR)',
+            'Thanh toán phần còn lại ' . number_format($debt, 0, ',', '.') . 'đ qua VietQR',
+            'Bạn đã cọc ' . $paidAmount . '. Có thể quét mã VietQR này để thanh toán nốt phần còn lại trước hoặc khi đến sân.'
+        );
+    }
+
+    $detailUrl = mail_app_link('/don-dat-san/' . rawurlencode($info['code']) . '?ve=1');
+    $ctaHtml = $detailUrl !== ''
+        ? '<div style="margin: 20px 0; text-align: center;"><a href="' . mail_esc($detailUrl) . '" style="display: inline-block; background-color: #059669; color: #ffffff; text-decoration: none; padding: 11px 22px; border-radius: 8px; font-size: 13px; font-weight: 700;">Xem chi tiết</a></div>'
+        : '';
 
     return <<<HTML
 <!DOCTYPE html>
@@ -48,25 +244,19 @@ function render_ticket_email_html(array $b): string
             <td style="padding: 28px 24px;">
               <p style="margin: 0 0 16px; font-size: 15px; line-height: 1.5;">Xin chào <strong>{$name}</strong>,</p>
               <p style="margin: 0 0 20px; font-size: 14px; line-height: 1.6; color: #475569;">
-                Yêu cầu đặt sân của bạn đã được xác nhận tiền cọc thành công! Dưới đây là thông tin chi tiết và <strong>Vé QR Check-in</strong> để bạn xuất trình khi đến sân:
+                Yêu cầu đặt sân của bạn đã được xác nhận! Dưới đây là thông tin chi tiết và <strong>Vé QR Check-in</strong> để bạn xuất trình khi đến sân:
               </p>
 
-              <!-- QR Ticket Box -->
-              <table role="presentation" width="100%" style="background-color: #f8fafc; border: 2px dashed #cbd5e1; border-radius: 10px; margin-bottom: 24px;">
-                <tr>
-                  <td style="padding: 20px; text-align: center;">
-                    <span style="display: inline-block; background-color: #ecfdf5; color: #047857; font-size: 11px; font-weight: 700; padding: 4px 10px; border-radius: 9999px; text-transform: uppercase;">Vé điện tử hợp lệ</span>
-                    <h2 style="margin: 10px 0 4px; font-size: 20px; font-family: monospace; color: #047857; letter-spacing: 1px;">#{$code}</h2>
-                    <p style="margin: 0 0 16px; font-size: 12px; color: #64748b;">Đưa mã QR này cho nhân viên sân đối chiếu</p>
-                    <img src="{$qrUrl}" alt="Vé QR {$code}" width="160" height="160" style="display: block; margin: 0 auto; border-radius: 8px; border: 1px solid #e2e8f0; background: #ffffff; padding: 6px;">
-                  </td>
-                </tr>
-              </table>
+              <!-- QR Check-in Box -->
+              {$checkinQrBox}
+
+              <!-- Payment VietQR Box (nếu còn số tiền cần thanh toán) -->
+              {$paymentQrBox}
 
               <!-- Details Table -->
-              <table role="presentation" width="100%" style="border-collapse: collapse; font-size: 13px; line-height: 1.6; margin-bottom: 24px;">
+              <table role="presentation" width="100%" style="border-collapse: collapse; font-size: 13px; line-height: 1.6; margin-bottom: 20px;">
                 <tr style="border-bottom: 1px solid #f1f5f9;">
-                  <td style="padding: 10px 0; color: #64748b; width: 140px;">Sân thể thao:</td>
+                  <td style="padding: 10px 0; color: #64748b; width: 145px;">Sân thể thao:</td>
                   <td style="padding: 10px 0; font-weight: 700; color: #0f172a;">{$court}</td>
                 </tr>
                 <tr style="border-bottom: 1px solid #f1f5f9;">
@@ -83,13 +273,15 @@ function render_ticket_email_html(array $b): string
                 </tr>
                 <tr style="border-bottom: 1px solid #f1f5f9;">
                   <td style="padding: 10px 0; color: #64748b;">Đã thanh toán/cọc:</td>
-                  <td style="padding: 10px 0; font-weight: 700; color: #059669;">{$paidAmount} (Xác nhận thành công)</td>
+                  <td style="padding: 10px 0; font-weight: 700; color: #059669;">{$paidAmount} ({$paidStatusLabel})</td>
                 </tr>
                 <tr>
-                  <td style="padding: 10px 0; color: #64748b;">Còn lại tại sân:</td>
+                  <td style="padding: 10px 0; color: #64748b;">Còn lại:</td>
                   <td style="padding: 10px 0; font-weight: 600; color: #b45309;">{$debtText}</td>
                 </tr>
               </table>
+
+              {$ctaHtml}
 
               <div style="background-color: #fef3c7; border-left: 4px solid #f59e0b; padding: 12px 14px; border-radius: 4px; font-size: 12px; color: #92400e; line-height: 1.5;">
                 <strong>Lưu ý:</strong> Vui lòng có mặt trước giờ chơi 10 phút. Nếu có việc bận cần hủy, bạn có thể tự hủy trên web trước giờ chơi ít nhất 4 tiếng để được hoàn lại 100% tiền cọc.
@@ -118,10 +310,8 @@ HTML;
  */
 function send_booking_ticket_email(array $booking): bool
 {
-    $toEmail = trim($booking['customer_email'] ?? '');
-    if (!$toEmail && !empty($booking['customer_id'])) {
-        $toEmail = q_val('SELECT email FROM users WHERE id = ?', [$booking['customer_id']]);
-    }
+    $info = mail_booking_extract($booking);
+    $toEmail = $info['customerEmail'];
 
     $html = render_ticket_email_html($booking);
 
@@ -130,13 +320,13 @@ function send_booking_ticket_email(array $booking): bool
     if (!is_dir($dir)) {
         @mkdir($dir, 0777, true);
     }
-    @file_put_contents($dir . '/' . ($booking['code'] ?? 'ticket') . '.html', $html);
+    @file_put_contents($dir . '/' . ($info['code'] ?: 'ticket') . '.html', $html);
 
     if (!$toEmail || !filter_var($toEmail, FILTER_VALIDATE_EMAIL)) {
         return false;
     }
 
-    $rawSubject = 'Vé đặt sân #' . $booking['code'] . ' - ' . ($booking['court_name'] ?? 'Đặt Sân BMT 24H');
+    $rawSubject = 'Vé đặt sân #' . $info['code'] . ' - ' . ($info['courtName'] ?: 'Đặt Sân BMT 24H');
     return send_app_mail($toEmail, $rawSubject, $html);
 }
 
@@ -170,6 +360,11 @@ function send_booking_request_email(array $booking): bool
     $depositFmt = number_format($depositAmt, 0, ',', '.') . 'đ';
     $holdMins = max(1, (int) (function_exists('system_setting') ? system_setting('hold_minutes', (string) (defined('HOLD_MINUTES') ? HOLD_MINUTES : 15)) : (defined('HOLD_MINUTES') ? HOLD_MINUTES : 15)));
 
+    $detailUrl = mail_app_link('/don-dat-san/' . rawurlencode((string) ($booking['code'] ?? '')));
+    $ctaHtml = $detailUrl !== ''
+        ? '<div style="margin:0 0 18px;"><a href="' . mail_esc($detailUrl) . '" style="display:inline-block;background-color:#059669;color:#ffffff;text-decoration:none;padding:11px 20px;border-radius:8px;font-size:13px;font-weight:700;">Xem chi tiết</a></div>'
+        : '';
+
     $html = <<<HTML
 <!DOCTYPE html>
 <html lang="vi">
@@ -188,7 +383,7 @@ function send_booking_request_email(array $booking): bool
           <td style="padding:24px;">
             <p style="margin:0 0 12px;font-size:15px;">Xin chào <strong>{$name}</strong>,</p>
             <p style="margin:0 0 18px;font-size:14px;line-height:1.6;color:#475569;">
-              Hệ thống đã tiếp nhận yêu cầu đặt sân của bạn và gửi đến chủ sân duyệt. Sau khi chủ sân duyệt, bạn có {$holdMins} phút để chuyển cọc giữ chỗ.
+              Hệ thống đã tiếp nhận yêu cầu đặt sân của bạn và gửi đến chủ sân duyệt. Sau khi chủ sân duyệt, bạn sẽ nhận được email kèm <strong>mã VietQR chuyển cọc</strong> trong vòng {$holdMins} phút để hoàn tất giữ sân.
             </p>
             <table role="presentation" width="100%" style="border-collapse:collapse;font-size:13px;margin-bottom:20px;">
               <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;width:140px;">Mã đơn:</td><td style="padding:8px 0;font-weight:700;color:#059669;">#{$code}</td></tr>
@@ -198,6 +393,7 @@ function send_booking_request_email(array $booking): bool
               <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;">Tổng tiền đơn:</td><td style="padding:8px 0;font-weight:700;">{$totalFmt}</td></tr>
               <tr><td style="padding:8px 0;color:#64748b;">Tiền cọc dự kiến:</td><td style="padding:8px 0;font-weight:700;color:#b45309;">{$depositFmt}</td></tr>
             </table>
+            {$ctaHtml}
             <p style="margin:0;font-size:12px;color:#64748b;">Hotline hỗ trợ: <strong style="color:#059669;">0262 399 8888</strong></p>
           </td>
         </tr>
@@ -223,31 +419,23 @@ HTML;
  */
 function send_booking_status_email(array $booking, string $status, string $reason = '', string $actor = 'owner'): bool
 {
-    $toEmail = trim((string) ($booking['customerEmail'] ?? $booking['customer_email'] ?? ''));
-    if (!$toEmail && !empty($booking['customerId'])) {
-        $toEmail = (string) q_val('SELECT email FROM users WHERE id = ?', [$booking['customerId']]);
-    }
-    if (!$toEmail && !empty($booking['customer_id'])) {
-        $toEmail = (string) q_val('SELECT email FROM users WHERE id = ?', [$booking['customer_id']]);
-    }
+    $info = mail_booking_extract($booking);
+    $toEmail = $info['customerEmail'];
     if (!$toEmail || !filter_var($toEmail, FILTER_VALIDATE_EMAIL)) {
         return false;
     }
 
-    $code = htmlspecialchars((string) ($booking['code'] ?? ''), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
-    $name = htmlspecialchars((string) ($booking['customerName'] ?? $booking['customer_name'] ?? 'Quý khách'), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
-    $court = htmlspecialchars((string) ($booking['courtName'] ?? $booking['court_name'] ?? 'Sân thể thao'), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
-    $rawDate = (string) ($booking['date'] ?? $booking['booking_date'] ?? 'now');
-    $date = date('d/m/Y', strtotime($rawDate));
-    $slots = $booking['slots'] ?? [];
-    if (is_string($slots)) $slots = json_decode($slots, true) ?: [];
-    $start = (string) ($booking['startSlot'] ?? $booking['start_slot'] ?? ($slots[0] ?? '18:00'));
-    $duration = (int) ($booking['durationMinutes'] ?? $booking['duration_minutes'] ?? 60);
-    $totalFmt = number_format((int) ($booking['totalPrice'] ?? $booking['total_price'] ?? 0), 0, ',', '.') . 'đ';
-    $depositAmt = (int) ($booking['depositAmount'] ?? $booking['deposit_amount'] ?? 0);
-    $depositFmt = number_format($depositAmt, 0, ',', '.') . 'đ';
-    $paymentStatus = (string) ($booking['paymentStatus'] ?? $booking['payment_status'] ?? 'unpaid');
-    $safeReason = htmlspecialchars($reason ?: 'Theo yêu cầu xử lý đơn', ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+    $code = mail_esc($info['code']);
+    $name = mail_esc($info['customerName']);
+    $court = mail_esc($info['courtName']);
+    $date = mail_esc($info['dateLabel']);
+    $start = mail_esc($info['startSlot']);
+    $duration = $info['duration'];
+    $totalFmt = $info['totalFmt'];
+    $payAmount = $info['payAmount'];
+    $payFmt = number_format($payAmount, 0, ',', '.') . 'đ';
+    $paymentStatus = $info['paymentStatus'];
+    $safeReason = mail_esc($reason ?: 'Theo yêu cầu xử lý đơn');
 
     $isConfirmed = ($status === 'confirmed');
     $actorLabel = $actor === 'customer' ? 'Khách hàng tự hủy' : ($actor === 'system' ? 'Hệ thống tự động hủy (quá hạn giữ chỗ)' : ($actor === 'admin' ? 'Quản trị viên từ chối / hủy đơn' : 'Chủ sân từ chối / hủy đơn'));
@@ -255,13 +443,45 @@ function send_booking_status_email(array $booking, string $status, string $reaso
     $titleText = $isConfirmed ? "Đơn #{$code} đã được " . ($actor === 'admin' ? 'quản trị viên' : 'chủ sân') . " duyệt" : "Thông báo hủy đơn đặt sân #{$code}";
     $holdMins = max(1, (int) (function_exists('system_setting') ? system_setting('hold_minutes', (string) (defined('HOLD_MINUTES') ? HOLD_MINUTES : 15)) : (defined('HOLD_MINUTES') ? HOLD_MINUTES : 15)));
     $leadText = $isConfirmed
-        ? ($paymentStatus === 'unpaid' && $depositAmt > 0
-            ? ($actor === 'admin' ? 'Quản trị viên' : 'Chủ sân') . " đã xác nhận lịch chơi của bạn. Vui lòng chuyển khoản tiền cọc <strong>{$depositFmt}</strong> trong vòng <strong>{$holdMins} phút</strong> để hoàn tất giữ sân và nhận mã QR."
-            : 'Đơn đặt sân của bạn đã được xác nhận thành công. Vui lòng có mặt đúng giờ tại sân.')
+        ? ($paymentStatus === 'unpaid' && $payAmount > 0
+            ? ($actor === 'admin' ? 'Quản trị viên' : 'Chủ sân') . " đã xác nhận lịch chơi của bạn. Vui lòng quét mã <strong>VietQR bên dưới</strong> để chuyển khoản <strong>{$payFmt}</strong> trong vòng <strong>{$holdMins} phút</strong> để hoàn tất giữ sân và nhận vé check-in."
+            : 'Đơn đặt sân của bạn đã được xác nhận thành công. Vui lòng xuất trình mã QR check-in bên dưới khi đến sân.')
         : "Đơn đặt sân của bạn đã chuyển sang trạng thái <strong>Đã hủy</strong>.<br><strong>Người thực hiện:</strong> {$actorLabel}<br><strong>Lý do:</strong> {$safeReason}";
     $reasonRow = !$isConfirmed
         ? "<tr><td style=\"padding:8px 0;color:#64748b;\">Lý do &amp; người hủy:</td><td style=\"padding:8px 0;font-weight:700;color:#be123c;\">{$actorLabel}: {$safeReason}</td></tr>"
-        : "<tr><td style=\"padding:8px 0;color:#64748b;\">Tiền cọc / Thanh toán:</td><td style=\"padding:8px 0;font-weight:700;color:#059669;\">{$depositFmt}</td></tr>";
+        : "<tr><td style=\"padding:8px 0;color:#64748b;\">Tiền cọc / Thanh toán:</td><td style=\"padding:8px 0;font-weight:700;color:#059669;\">{$payFmt}</td></tr>";
+
+    $qrSectionHtml = '';
+    if ($isConfirmed) {
+        if ($paymentStatus === 'unpaid' && $payAmount > 0) {
+            $payLabel = $info['isFullMode'] ? 'thanh toán 100% đơn đặt sân' : 'chuyển cọc giữ sân';
+            $qrSectionHtml = render_mail_payment_qr_box(
+                $info['code'],
+                $payAmount,
+                'QR thanh toán VietQR',
+                "Quét mã VietQR để {$payLabel} ({$payFmt})",
+                "Vui lòng chuyển khoản đúng số tiền và giữ nguyên nội dung {$info['code']} trong vòng {$holdMins} phút để hệ thống xác nhận tự động."
+            );
+        } else {
+            $qrSectionHtml = render_mail_checkin_qr_box($booking);
+            if ($info['remainingAmount'] > 0) {
+                $remFmt = number_format($info['remainingAmount'], 0, ',', '.') . 'đ';
+                $qrSectionHtml .= render_mail_payment_qr_box(
+                    $info['code'],
+                    $info['remainingAmount'],
+                    'QR thanh toán phần còn lại (VietQR)',
+                    "Thanh toán phần còn lại {$remFmt} qua VietQR",
+                    'Bạn có thể quét mã VietQR này để thanh toán nốt phần còn lại trước hoặc tại sân.'
+                );
+            }
+        }
+    }
+
+    $detailPath = '/don-dat-san/' . rawurlencode($info['code']) . ($isConfirmed && $paymentStatus !== 'unpaid' ? '?ve=1' : '');
+    $detailUrl = mail_app_link($detailPath);
+    $ctaHtml = $detailUrl !== ''
+        ? '<div style="margin:0 0 18px;text-align:center;"><a href="' . mail_esc($detailUrl) . '" style="display:inline-block;background-color:#059669;color:#ffffff;text-decoration:none;padding:11px 22px;border-radius:8px;font-size:13px;font-weight:700;">Xem chi tiết</a></div>'
+        : '';
 
     $html = <<<HTML
 <!DOCTYPE html>
@@ -281,6 +501,7 @@ function send_booking_status_email(array $booking, string $status, string $reaso
           <td style="padding:24px;">
             <p style="margin:0 0 12px;font-size:15px;">Xin chào <strong>{$name}</strong>,</p>
             <p style="margin:0 0 18px;font-size:14px;line-height:1.6;color:#475569;">{$leadText}</p>
+            {$qrSectionHtml}
             <table role="presentation" width="100%" style="border-collapse:collapse;font-size:13px;margin-bottom:20px;">
               <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;width:150px;">Mã đơn:</td><td style="padding:8px 0;font-weight:700;color:#059669;">#{$code}</td></tr>
               <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;">Sân:</td><td style="padding:8px 0;font-weight:700;">{$court}</td></tr>
@@ -289,6 +510,7 @@ function send_booking_status_email(array $booking, string $status, string $reaso
               <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;">Tổng tiền đơn:</td><td style="padding:8px 0;font-weight:700;">{$totalFmt}</td></tr>
               {$reasonRow}
             </table>
+            {$ctaHtml}
             <p style="margin:0;font-size:12px;color:#64748b;">Cần hỗ trợ? Hotline: <strong style="color:#059669;">0262 399 8888</strong></p>
           </td>
         </tr>
@@ -302,7 +524,7 @@ HTML;
     $dir = __DIR__ . '/../uploads/emails';
     if (!is_dir($dir)) @mkdir($dir, 0777, true);
     $suffix = $isConfirmed ? 'approved' : 'cancelled';
-    @file_put_contents($dir . '/' . ($booking['code'] ?? 'booking') . "_{$suffix}.html", $html);
+    @file_put_contents($dir . '/' . ($info['code'] ?: 'booking') . "_{$suffix}.html", $html);
 
     $rawSubject = $titleText . ' - ' . SITE_NAME;
     return send_app_mail($toEmail, $rawSubject, $html);
@@ -503,6 +725,7 @@ function mail_resolve_config(?array $override = null): array
     $dbPass = preg_replace('/\s+/', '', (string) ($db['smtp_pass'] ?? ''));
     $dbFromName = trim((string) ($db['smtp_from_name'] ?? ''));
     $dbAdminNotify = trim((string) ($db['mail_admin_notify'] ?? ''));
+    $dbAdminCopyAll = (string) ($db['mail_admin_copy_all'] ?? '1') !== '0';
     $dbEnabled = (string) ($db['mail_enabled'] ?? '1') !== '0';
 
     $host = trim((string) ($ov['smtp_host'] ?? '')) ?: ($dbHost !== '' ? $dbHost : $envHost);
@@ -527,6 +750,7 @@ function mail_resolve_config(?array $override = null): array
 
     $fromName = trim((string) ($ov['smtp_from_name'] ?? '')) ?: ($dbFromName !== '' ? $dbFromName : $envFromName);
     $adminNotify = array_key_exists('mail_admin_notify', $ov) ? trim((string) $ov['mail_admin_notify']) : $dbAdminNotify;
+    $adminCopyAll = array_key_exists('mail_admin_copy_all', $ov) ? ((string) $ov['mail_admin_copy_all'] !== '0') : $dbAdminCopyAll;
     $enabled = array_key_exists('mail_enabled', $ov) ? ((string) $ov['mail_enabled'] !== '0') : $dbEnabled;
 
     return [
@@ -537,9 +761,84 @@ function mail_resolve_config(?array $override = null): array
         'pass' => $pass,
         'from_name' => $fromName,
         'admin_notify' => $adminNotify,
+        'admin_copy_all' => $adminCopyAll,
         'pass_source' => $passSource,
         'configured' => $host !== '' && $user !== '' && $pass !== '',
     ];
+}
+
+/**
+ * Kiểm tra email thuộc tên miền mẫu/giả lập không tồn tại thật để tránh Gmail trả lỗi bounce
+ */
+function mail_is_dummy_address(string $email): bool
+{
+    static $mxCache = [];
+    $email = strtolower(trim($email));
+    if ($email === '' || !str_contains($email, '@')) return true;
+    $exactDummies = ['admin@gmail.com'];
+    if (in_array($email, $exactDummies, true)) return true;
+
+    $domain = substr($email, strrpos($email, '@') + 1);
+    $dummyDomains = [
+        'bmt24h.vn',
+        'datsanbmt24h.vn',
+        'hungsport.vn',
+        'example.com',
+        'example.org',
+        'example.net',
+        'example.vn',
+        'localhost',
+        'test',
+        'local',
+        'invalid',
+    ];
+    foreach ($dummyDomains as $d) {
+        if ($domain === $d || str_ends_with($domain, '.' . $d)) return true;
+    }
+
+    $trustedDomains = ['gmail.com', 'googlemail.com', 'outlook.com', 'hotmail.com', 'live.com', 'yahoo.com', 'yahoo.com.vn', 'icloud.com', 'fpt.edu.vn'];
+    if (in_array($domain, $trustedDomains, true)) {
+        return false;
+    }
+
+    if (!array_key_exists($domain, $mxCache)) {
+        $mxCache[$domain] = function_exists('checkdnsrr') ? (bool) @checkdnsrr($domain, 'MX') : true;
+    }
+    return !$mxCache[$domain];
+}
+
+/**
+ * Danh sách email quản trị hợp lệ (đã lọc email mẫu) để nhận thông báo & bản sao toàn bộ email
+ */
+function mail_admin_recipients(?array $cfg = null): array
+{
+    $cfg = $cfg ?: mail_resolve_config();
+    $recipients = [];
+
+    if (!empty($cfg['admin_notify'])) {
+        foreach (preg_split('/[\s,;]+/', (string) $cfg['admin_notify']) as $em) {
+            $em = trim($em);
+            if ($em !== '' && filter_var($em, FILTER_VALIDATE_EMAIL) && !mail_is_dummy_address($em)) {
+                $recipients[strtolower($em)] = $em;
+            }
+        }
+    }
+    if (!$recipients && !empty($cfg['user']) && filter_var($cfg['user'], FILTER_VALIDATE_EMAIL) && !mail_is_dummy_address($cfg['user'])) {
+        $recipients[strtolower($cfg['user'])] = $cfg['user'];
+    }
+    if (!$recipients && function_exists('q_all')) {
+        try {
+            $admins = q_all("SELECT email FROM users WHERE role = 'admin' AND status = 'active' AND email <> ''");
+            foreach ($admins as $adm) {
+                $em = trim((string) ($adm['email'] ?? ''));
+                if ($em !== '' && filter_var($em, FILTER_VALIDATE_EMAIL) && !mail_is_dummy_address($em)) {
+                    $recipients[strtolower($em)] = $em;
+                }
+            }
+        } catch (Throwable $e) {}
+    }
+
+    return array_values($recipients);
 }
 
 /**
@@ -568,6 +867,11 @@ function mail_detect_cafile(): string
  */
 function send_smtp_mail(string $to, string $subject, string $html, ?string &$errorOut = null, ?array $configOverride = null, string $replyTo = ''): bool
 {
+    if (mail_is_dummy_address($to)) {
+        $errorOut = "Bỏ qua gửi SMTP tới địa chỉ không có tên miền mail hợp lệ ({$to}).";
+        return false;
+    }
+
     $cfg = mail_resolve_config($configOverride);
     $host = $cfg['host'];
     $port = (int) $cfg['port'];
@@ -660,8 +964,12 @@ function send_smtp_mail(string $to, string $subject, string $html, ?string &$err
     // Message-ID theo tên miền người gửi (tên máy tính cá nhân dễ bị bộ lọc spam chấm điểm xấu)
     $fromDomain = substr((string) strrchr($from, '@'), 1) ?: 'localhost';
     $msgId = '<' . bin2hex(random_bytes(12)) . '@' . $fromDomain . '>';
-    $boundary = 'bmt_' . bin2hex(random_bytes(12));
+    $altBoundary = 'bmt_alt_' . bin2hex(random_bytes(10));
     $safeReplyTo = ($replyTo !== '' && filter_var($replyTo, FILTER_VALIDATE_EMAIL)) ? $replyTo : $from;
+
+    // Nhúng trực tiếp các ảnh QR PNG dạng CID inline để Gmail/Outlook hiển thị 100% ổn định
+    [$mailHtml, $inlineParts] = mail_inline_qr_images($html);
+    $plainText = mail_html_to_text($html);
 
     $headers = "Date: " . date('r') . "\r\n";
     $headers .= "Message-ID: {$msgId}\r\n";
@@ -671,18 +979,36 @@ function send_smtp_mail(string $to, string $subject, string $html, ?string &$err
     $headers .= "To: <{$to}>\r\n";
     $headers .= "Subject: {$subject}\r\n";
     $headers .= "Auto-Submitted: auto-generated\r\n";
-    $headers .= "Content-Type: multipart/alternative; boundary=\"{$boundary}\"\r\n";
 
-    // Gửi kèm cả bản chữ thuần lẫn bản HTML: thư chỉ có HTML dễ bị xếp vào spam.
-    // Nội dung mã hóa base64 nên không lỗi dòng dài hay ký tự tiếng Việt.
-    $body = '';
-    foreach (['text/plain' => mail_html_to_text($html), 'text/html' => $html] as $type => $content) {
-        $body .= "--{$boundary}\r\n"
+    $altBody = '';
+    foreach (['text/plain' => $plainText, 'text/html' => $mailHtml] as $type => $content) {
+        $altBody .= "--{$altBoundary}\r\n"
             . "Content-Type: {$type}; charset=UTF-8\r\n"
             . "Content-Transfer-Encoding: base64\r\n\r\n"
             . chunk_split(base64_encode($content));
     }
-    $body .= "--{$boundary}--\r\n";
+    $altBody .= "--{$altBoundary}--\r\n";
+
+    if (!empty($inlineParts)) {
+        $relBoundary = 'bmt_rel_' . bin2hex(random_bytes(10));
+        $headers .= "Content-Type: multipart/related; boundary=\"{$relBoundary}\"\r\n";
+        $body = "--{$relBoundary}\r\n"
+            . "Content-Type: multipart/alternative; boundary=\"{$altBoundary}\"\r\n\r\n"
+            . $altBody;
+        foreach ($inlineParts as $part) {
+            $body .= "--{$relBoundary}\r\n"
+                . "Content-Type: {$part['mime']}; name=\"{$part['name']}\"\r\n"
+                . "Content-Transfer-Encoding: base64\r\n"
+                . "Content-Disposition: inline; filename=\"{$part['name']}\"\r\n"
+                . "Content-ID: <{$part['cid']}>\r\n\r\n"
+                . chunk_split(base64_encode($part['data']));
+        }
+        $body .= "--{$relBoundary}--\r\n";
+    } else {
+        $headers .= "Content-Type: multipart/alternative; boundary=\"{$altBoundary}\"\r\n";
+        $body = $altBody;
+    }
+
     $message = $headers . "\r\n" . $body . ".";
 
     if (!$sendCmd($message, [250])) { fclose($socket); return false; }
@@ -726,6 +1052,7 @@ function mail_booking_extract(array $b): array
     if (is_string($slots)) {
         $slots = json_decode($slots, true) ?: [];
     }
+    if (!is_array($slots)) $slots = [];
     $customerId = (int) ($b['customerId'] ?? $b['customer_id'] ?? 0);
     $toEmail = trim((string) ($b['customerEmail'] ?? $b['customer_email'] ?? ''));
     if (!$toEmail && $customerId > 0) {
@@ -733,7 +1060,19 @@ function mail_booking_extract(array $b): array
     }
     $total = (int) ($b['totalPrice'] ?? $b['total_price'] ?? 0);
     $deposit = (int) ($b['depositAmount'] ?? $b['deposit_amount'] ?? 0);
-    $rawDate = (string) ($b['date'] ?? $b['booking_date'] ?? 'now');
+    $rawDate = (string) ($b['date'] ?? $b['booking_date'] ?? date('Y-m-d'));
+    if (strlen($rawDate) >= 10) $rawDate = substr($rawDate, 0, 10);
+    $startSlot = (string) ($b['startSlot'] ?? $b['start_slot'] ?? ($slots[0] ?? '18:00'));
+    $duration = (int) ($b['durationMinutes'] ?? $b['duration_minutes'] ?? (count($slots) > 0 ? count($slots) * 60 : 60));
+    if ($duration <= 0) $duration = 60;
+    $paymentMethod = (string) ($b['paymentMethod'] ?? $b['payment_method'] ?? 'vietqr-deposit');
+    $paymentStatus = (string) ($b['paymentStatus'] ?? $b['payment_status'] ?? 'unpaid');
+    $isFullMode = ($paymentMethod === 'vietqr-full');
+    $isPaidFull = ($paymentStatus === 'paid');
+    $isPaidDeposit = ($paymentStatus === 'deposit_paid');
+    $payAmount = $isFullMode ? $total : ($deposit > 0 ? $deposit : (function_exists('calc_deposit') ? calc_deposit($total) : (int) round($total * 0.3 / 1000) * 1000));
+    $paidAmount = $isPaidFull ? $total : ($isPaidDeposit ? ($deposit > 0 ? $deposit : $total) : 0);
+    $remainingAmount = max(0, $total - $paidAmount);
 
     return [
         'id' => (string) ($b['id'] ?? ''),
@@ -743,14 +1082,21 @@ function mail_booking_extract(array $b): array
         'customerName' => (string) ($b['customerName'] ?? $b['customer_name'] ?? 'Quý khách'),
         'customerPhone' => (string) ($b['customerPhone'] ?? $b['customer_phone'] ?? ''),
         'customerEmail' => $toEmail,
+        'rawDate' => $rawDate,
         'dateLabel' => date('d/m/Y', strtotime($rawDate)),
-        'startSlot' => (string) ($b['startSlot'] ?? $b['start_slot'] ?? ($slots[0] ?? '18:00')),
-        'duration' => (int) ($b['durationMinutes'] ?? $b['duration_minutes'] ?? 60),
+        'slots' => $slots,
+        'startSlot' => $startSlot,
+        'duration' => $duration,
         'total' => $total,
         'deposit' => $deposit,
+        'payAmount' => $payAmount,
+        'paidAmount' => $paidAmount,
+        'remainingAmount' => $remainingAmount,
         'totalFmt' => number_format($total, 0, ',', '.') . 'đ',
         'depositFmt' => number_format($deposit, 0, ',', '.') . 'đ',
-        'paymentStatus' => (string) ($b['paymentStatus'] ?? $b['payment_status'] ?? 'unpaid'),
+        'paymentMethod' => $paymentMethod,
+        'paymentStatus' => $paymentStatus,
+        'isFullMode' => $isFullMode,
     ];
 }
 
@@ -802,8 +1148,10 @@ HTML;
 
 /**
  * Lưu bản xem trước HTML và gửi email an toàn (ưu tiên SMTP, fallback PHP mail)
+ * - Tự động chuyển hướng email thuộc tên miền mẫu (@bmt24h.vn, @example.com...) về email quản trị để không bị bounce.
+ * - Khi bật `mail_admin_copy_all`, tự động gửi 1 bản sao về email quản trị (không gửi trùng).
  */
-function send_app_mail(string $toEmail, string $rawSubject, string $html, string $previewName = '', ?string &$errorOut = null, ?array $configOverride = null, string $replyTo = ''): bool
+function send_app_mail(string $toEmail, string $rawSubject, string $html, string $previewName = '', ?string &$errorOut = null, ?array $configOverride = null, string $replyTo = '', bool $isAdminCopy = false): bool
 {
     if ($previewName !== '') {
         $dir = __DIR__ . '/../uploads/emails';
@@ -814,8 +1162,8 @@ function send_app_mail(string $toEmail, string $rawSubject, string $html, string
         @file_put_contents($dir . '/' . $safePreview . '.html', $html);
     }
 
-    $toEmail = trim($toEmail);
-    if (!$toEmail || !filter_var($toEmail, FILTER_VALIDATE_EMAIL)) {
+    $origTo = trim($toEmail);
+    if (!$origTo || !filter_var($origTo, FILTER_VALIDATE_EMAIL)) {
         $errorOut = 'Email người nhận không hợp lệ.';
         return false;
     }
@@ -826,31 +1174,61 @@ function send_app_mail(string $toEmail, string $rawSubject, string $html, string
         return false;
     }
 
-    $subject = '=?UTF-8?B?' . base64_encode($rawSubject) . '?=';
-    try {
-        if ($cfg['configured']) {
-            return send_smtp_mail($toEmail, $subject, $html, $errorOut, $configOverride, $replyTo);
+    $isTest = ($previewName === 'smtp_test');
+    $adminRecipients = mail_admin_recipients($cfg);
+    $effectiveTo = $origTo;
+    $effectiveSubject = $rawSubject;
+    $effectiveHtml = $html;
+    $redirectedDummy = false;
+
+    if (!$isAdminCopy && !$isTest && mail_is_dummy_address($origTo)) {
+        if (!$adminRecipients) {
+            return true; // Bỏ qua gửi SMTP ra tên miền ảo khi chưa có email quản trị thật
         }
-        $encodedFromName = '=?UTF-8?B?' . base64_encode($cfg['from_name']) . '?=';
-        $headers = [
-            'MIME-Version: 1.0',
-            'Content-type: text/html; charset=UTF-8',
-            'From: ' . $encodedFromName . ' <' . ($cfg['user'] ?: 'no-reply@datsanbmt24h.vn') . '>',
-            'X-Mailer: PHP/' . phpversion(),
-        ];
-        if ($replyTo !== '' && filter_var($replyTo, FILTER_VALIDATE_EMAIL)) {
-            $headers[] = 'Reply-To: ' . $replyTo;
-        }
-        $ok = @mail($toEmail, $subject, $html, implode("\r\n", $headers));
-        if (!$ok && !$errorOut) {
-            $errorOut = 'Chưa cấu hình SMTP và máy chủ không hỗ trợ PHP mail().';
-        }
-        return $ok;
-    } catch (Throwable $e) {
-        $errorOut = $e->getMessage();
-        error_log('[Mail] ' . $errorOut);
-        return false;
+        $effectiveTo = $adminRecipients[0];
+        $redirectedDummy = true;
     }
+
+    $dispatch = function (string $targetEmail, string $subjText, string $bodyHtml, ?string &$err) use ($cfg, $configOverride, $replyTo): bool {
+        $encodedSubject = '=?UTF-8?B?' . base64_encode($subjText) . '?=';
+        try {
+            if ($cfg['configured']) {
+                return send_smtp_mail($targetEmail, $encodedSubject, $bodyHtml, $err, $configOverride, $replyTo);
+            }
+            $encodedFromName = '=?UTF-8?B?' . base64_encode($cfg['from_name']) . '?=';
+            $headers = [
+                'MIME-Version: 1.0',
+                'Content-type: text/html; charset=UTF-8',
+                'From: ' . $encodedFromName . ' <' . ($cfg['user'] ?: 'no-reply@datsanbmt24h.vn') . '>',
+                'X-Mailer: PHP/' . phpversion(),
+            ];
+            if ($replyTo !== '' && filter_var($replyTo, FILTER_VALIDATE_EMAIL)) {
+                $headers[] = 'Reply-To: ' . $replyTo;
+            }
+            $ok = @mail($targetEmail, $encodedSubject, $bodyHtml, implode("\r\n", $headers));
+            if (!$ok && !$err) {
+                $err = 'Chưa cấu hình SMTP và máy chủ không hỗ trợ PHP mail().';
+            }
+            return $ok;
+        } catch (Throwable $e) {
+            $err = $e->getMessage();
+            error_log('[Mail] ' . $err);
+            return false;
+        }
+    };
+
+    $ok = $dispatch($effectiveTo, $effectiveSubject, $effectiveHtml, $errorOut);
+
+    // Gửi bản sao tới các email quản trị khác nếu bật `mail_admin_copy_all` (chống trùng với người nhận chính)
+    if (!$isAdminCopy && !$isTest && !empty($cfg['admin_copy_all']) && $adminRecipients) {
+        foreach ($adminRecipients as $admEmail) {
+            if (strtolower($admEmail) === strtolower($effectiveTo)) continue;
+            $dummyErr = null;
+            @$dispatch($admEmail, $rawSubject, $html, $dummyErr);
+        }
+    }
+
+    return $ok;
 }
 
 /**
@@ -970,7 +1348,7 @@ function send_owner_booking_email(array $booking, string $event = 'new_booking',
 
     $manageUrl = mail_app_link('/chu-san?tab=bookings');
     $ctaHtml = $manageUrl !== ''
-        ? "<div style=\"margin-top:20px;\"><a href=\"" . mail_esc($manageUrl) . "\" style=\"display:inline-block;background-color:#059669;color:#ffffff;text-decoration:none;padding:11px 20px;border-radius:8px;font-size:13px;font-weight:700;\">Mở danh sách đơn đặt sân</a></div>"
+        ? "<div style=\"margin-top:20px;\"><a href=\"" . mail_esc($manageUrl) . "\" style=\"display:inline-block;background-color:#059669;color:#ffffff;text-decoration:none;padding:11px 20px;border-radius:8px;font-size:13px;font-weight:700;\">Xem chi tiết</a></div>"
         : '';
 
     $body = <<<HTML
@@ -1068,8 +1446,8 @@ HTML;
  */
 function send_owner_request_admin_email(array $req): bool
 {
-    $admins = q_all("SELECT email, full_name FROM users WHERE role = 'admin' AND status = 'active' AND email <> ''");
-    if (!$admins) return false;
+    $recipients = mail_admin_recipients();
+    if (!$recipients) return false;
 
     $contactName = mail_esc((string) ($req['contactName'] ?? $req['contact_name'] ?? ''));
     $business = mail_esc((string) ($req['businessName'] ?? $req['business_name'] ?? ''));
@@ -1100,8 +1478,9 @@ HTML;
 
     $html = render_email_layout('Hồ sơ đăng ký chủ sân mới', $body, 'amber', $subject);
     $sent = false;
-    foreach ($admins as $idx => $adm) {
-        $ok = send_app_mail((string) $adm['email'], $subject, $html, $idx === 0 ? ($reqId . '_admin') : '');
+    foreach ($recipients as $idx => $to) {
+        $dummyErr = null;
+        $ok = send_app_mail($to, $subject, $html, $idx === 0 ? ($reqId . '_admin') : '', $dummyErr, null, '', true);
         $sent = $sent || $ok;
     }
     return $sent;
@@ -1195,29 +1574,7 @@ HTML;
  */
 function send_contact_admin_email(array $contact): bool
 {
-    $cfg = mail_resolve_config();
-    $recipients = [];
-
-    if ($cfg['admin_notify'] !== '') {
-        foreach (preg_split('/[\s,;]+/', $cfg['admin_notify']) as $em) {
-            $em = trim($em);
-            if ($em !== '' && filter_var($em, FILTER_VALIDATE_EMAIL)) {
-                $recipients[strtolower($em)] = $em;
-            }
-        }
-    }
-    if (!$recipients && $cfg['user'] !== '' && filter_var($cfg['user'], FILTER_VALIDATE_EMAIL)) {
-        $recipients[strtolower($cfg['user'])] = $cfg['user'];
-    }
-    if (!$recipients) {
-        $admins = q_all("SELECT email FROM users WHERE role = 'admin' AND status = 'active' AND email <> ''");
-        foreach ($admins as $adm) {
-            $em = trim((string) ($adm['email'] ?? ''));
-            if ($em !== '' && filter_var($em, FILTER_VALIDATE_EMAIL)) {
-                $recipients[strtolower($em)] = $em;
-            }
-        }
-    }
+    $recipients = mail_admin_recipients();
     if (!$recipients) return false;
 
     $rawName = (string) ($contact['name'] ?? 'Khách hàng');
@@ -1255,7 +1612,8 @@ HTML;
     $sent = false;
     $idx = 0;
     foreach ($recipients as $to) {
-        $ok = send_app_mail($to, $subject, $html, $idx === 0 ? "contact_{$id}_admin" : '', $dummyErr, null, $rawEmail);
+        $dummyErr = null;
+        $ok = send_app_mail($to, $subject, $html, $idx === 0 ? "contact_{$id}_admin" : '', $dummyErr, null, $rawEmail, true);
         $sent = $sent || $ok;
         $idx++;
     }

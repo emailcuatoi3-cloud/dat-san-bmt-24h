@@ -1398,6 +1398,7 @@ run_api([
         $cfg['smtp_pass'] = '';
         $cfg['smtp_from_name'] = $mailCfg['from_name'];
         $cfg['mail_admin_notify'] = $mailCfg['admin_notify'];
+        $cfg['mail_admin_copy_all'] = $mailCfg['admin_copy_all'] ? '1' : '0';
         $cfg['smtp_pass_configured'] = $mailCfg['pass'] !== '';
         $cfg['smtp_pass_source'] = $mailCfg['pass_source'];
         $cfg['mail_configured'] = $mailCfg['configured'];
@@ -1410,7 +1411,7 @@ run_api([
         $in = input();
         $allowed = ['site_name', 'hotline', 'support_email', 'site_address', 'bank_id', 'bank_name', 'bank_account', 'bank_holder',
             'deposit_rate', 'hold_minutes', 'cancel_cutoff_hours', 'general_policy',
-            'mail_enabled', 'smtp_host', 'smtp_port', 'smtp_user', 'smtp_pass', 'smtp_from_name', 'mail_admin_notify',
+            'mail_enabled', 'smtp_host', 'smtp_port', 'smtp_user', 'smtp_pass', 'smtp_from_name', 'mail_admin_notify', 'mail_admin_copy_all',
             'ai_enabled', 'ai_bot_name', 'ai_greeting',
             'ai_quick_replies', 'ai_fallback_reply', 'ai_custom_qa', 'ai_provider', 'ai_model', 'ai_base_url', 'ai_api_key'];
         $pairs = [];
@@ -1434,7 +1435,7 @@ run_api([
         if ($pairs) {
             system_settings_save($pairs);
             $isAi = isset($pairs['ai_bot_name']) || isset($pairs['ai_enabled']) || isset($pairs['ai_custom_qa']) || isset($pairs['ai_provider']) || isset($pairs['ai_model']) || isset($pairs['ai_base_url']) || isset($pairs['ai_api_key']);
-            $isMail = isset($pairs['mail_enabled']) || isset($pairs['smtp_host']) || isset($pairs['smtp_port']) || isset($pairs['smtp_user']) || isset($pairs['smtp_pass']) || isset($pairs['smtp_from_name']) || isset($pairs['mail_admin_notify']);
+            $isMail = isset($pairs['mail_enabled']) || isset($pairs['smtp_host']) || isset($pairs['smtp_port']) || isset($pairs['smtp_user']) || isset($pairs['smtp_pass']) || isset($pairs['smtp_from_name']) || isset($pairs['mail_admin_notify']) || isset($pairs['mail_admin_copy_all']);
             $auditLabel = $isAi ? 'Cập nhật cấu hình Chatbot AI' : ($isMail ? 'Cập nhật cấu hình Email SMTP' : 'Cập nhật cấu hình hệ thống');
             $safeKeys = array_keys($pairs);
             audit($isAi ? 'ai' : 'settings', $auditLabel, implode(', ', $safeKeys), '', 'success');

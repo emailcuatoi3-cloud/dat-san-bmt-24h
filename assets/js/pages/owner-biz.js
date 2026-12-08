@@ -840,7 +840,8 @@ export async function renderPromotions() {
   }
   const { promotions, redemptions } = pm.data;
   const valid = redemptions.filter((r) => r.status !== 'cancelled');
-  const stat = (code) => { const l = valid.filter((r) => r.code === code); return { uses: l.length, discount: l.reduce((s, r) => s + r.discount, 0), revenue: l.reduce((s, r) => s + r.paidTotal, 0) }; };
+  const hasCode = (raw, code) => String(raw || '').split(',').map((s) => s.trim().toUpperCase()).includes(String(code || '').toUpperCase());
+  const stat = (code) => { const l = valid.filter((r) => hasCode(r.code, code)); return { uses: l.length, discount: l.reduce((s, r) => s + r.discount, 0), revenue: l.reduce((s, r) => s + r.paidTotal, 0) }; };
   const list = promotions.filter((p) => {
     if (pm.filter === 'all') return true;
     if (pm.filter === 'used') return stat(p.code).uses > 0;

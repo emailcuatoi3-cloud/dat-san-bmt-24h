@@ -484,6 +484,8 @@ function initPromoWheel() {
     wheelBusy = true;
     wheelWinnerIdx = -1;
     renderPrizeList();
+    const resBox = $('#promo-spin-result');
+    if (resBox) resBox.innerHTML = '';
     spinBtn.disabled = true;
     if (spinCta) {
       spinCta.disabled = true;
@@ -493,6 +495,7 @@ function initPromoWheel() {
     const idx = Math.floor(Math.random() * WHEEL_PRIZES.length);
     const prize = WHEEL_PRIZES[idx];
     let nextAt = Date.now() + WHEEL_COOLDOWN_MS;
+    let spinId = '';
     let savedNote = 'Đăng nhập để tự động lưu phần thưởng vào Ví voucher.';
 
     if (APP.user) {
@@ -503,7 +506,9 @@ function initPromoWheel() {
           description: prize.desc,
           discountType: prize.type,
           discountValue: prize.value,
+          deferNotify: 1,
         });
+        if (res && res.spinId) spinId = String(res.spinId);
         if (res && res.remainingSec) {
           nextAt = Date.now() + Number(res.remainingSec) * 1000;
         } else if (res && res.nextSpinAt) {
@@ -534,17 +539,43 @@ function initPromoWheel() {
     const curMod = ((wheelDeg % 360) + 360) % 360;
     const delta = (targetMod - curMod + 360) % 360;
     wheelDeg += 360 * 5 + delta;
-    wheel.style.transform = `rotate(${wheelDeg}deg)`;
 
-    setTimeout(() => {
-      wheelBusy = false;
-      wheelWinnerIdx = idx;
-      stage?.classList.remove('is-spinning');
-      renderPrizeList();
-      renderWinBanner(prize, savedNote, false);
-      if (APP.user) toast(`Chúc mừng! Đã lưu mã ${prize.code} vào Ví voucher.`);
-      startWheelCountdown(nextAt);
-    }, 4300);
+    let finished = false;
+    let fallbackTimer = 0;
+    const finishSpin = () => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(fallbackTimer);
+      wheel.removeEventListener('transitionend', onTransitionEnd);
+      // Chờ nhẹ 120ms sau khi transition dừng hẳn rồi mới hiện thông báo thưởng
+      setTimeout(() => {
+        wheelBusy = false;
+        wheelWinnerIdx = idx;
+        stage?.classList.remove('is-spinning');
+        renderPrizeList();
+        renderWinBanner(prize, savedNote, false);
+        if (APP.user) {
+          toast(`Chúc mừng! Đã lưu mã ${prize.code} vào Ví voucher.`);
+          api('account', 'wheel_notify', { spinId }).catch(() => {});
+        } else {
+          toast(`Chúc mừng bạn trúng ${prize.title} (${prize.code})!`);
+        }
+        startWheelCountdown(nextAt);
+      }, 120);
+    };
+
+    const onTransitionEnd = (e) => {
+      if (e.target === wheel && e.propertyName === 'transform') {
+        finishSpin();
+      }
+    };
+
+    wheel.addEventListener('transitionend', onTransitionEnd);
+    fallbackTimer = setTimeout(finishSpin, 4600);
+
+    requestAnimationFrame(() => {
+      wheel.style.transform = `rotate(${wheelDeg}deg)`;
+    });
   };
 
   spinBtn.addEventListener('click', doSpin);

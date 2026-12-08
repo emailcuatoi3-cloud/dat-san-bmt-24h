@@ -207,7 +207,7 @@ CREATE TABLE `bookings` (
   `unit_price` int NOT NULL DEFAULT '0',
   `base_total` int NOT NULL DEFAULT '0' COMMENT 'Tổng trước giảm giá',
   `discount_amount` int NOT NULL DEFAULT '0',
-  `promo_code` varchar(20) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `promo_code` varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `total_price` int NOT NULL DEFAULT '0',
   `deposit_amount` int NOT NULL DEFAULT '0',
   `extras` text COLLATE utf8mb4_unicode_ci COMMENT 'JSON: dịch vụ thêm',
