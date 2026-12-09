@@ -4,6 +4,47 @@
  * Chạy an toàn nhiều lần (idempotent) và chỉ kiểm tra 1 lần mỗi tiến trình hoặc khi bảng chưa tồn tại.
  */
 
+function wheel_default_prizes(): array
+{
+    return [
+        ['code' => 'QUAY10', 'short' => '-10%', 'sub' => 'Tiền sân', 'badge' => '-10%', 'title' => 'Giảm 10% tiền sân', 'type' => 'percent', 'value' => 10, 'minOrder' => 100000, 'desc' => 'Áp dụng cho mọi khung giờ từ 100.000đ', 'color' => '#15803d', 'colorDark' => '#166534', 'weight' => 100, 'active' => true],
+        ['code' => 'QUAY20K', 'short' => '20K', 'sub' => 'Voucher', 'badge' => '20K', 'title' => 'Voucher 20.000đ', 'type' => 'amount', 'value' => 20000, 'minOrder' => 0, 'desc' => 'Trừ trực tiếp 20.000đ vào đơn đặt sân', 'color' => '#ea580c', 'colorDark' => '#c2410c', 'weight' => 100, 'active' => true],
+        ['code' => 'NUOCFREE', 'short' => '2 Nước', 'sub' => 'Miễn phí', 'badge' => 'FREE', 'title' => 'Tặng 2 chai nước suối', 'type' => 'gift', 'value' => 0, 'minOrder' => 0, 'desc' => 'Đưa mã cho nhân viên sân khi check-in', 'color' => '#0f766e', 'colorDark' => '#115e59', 'weight' => 100, 'active' => true],
+        ['code' => 'QUAY15', 'short' => '-15%', 'sub' => 'Giờ vàng', 'badge' => '-15%', 'title' => 'Giảm 15% giờ vàng', 'type' => 'percent', 'value' => 15, 'minOrder' => 0, 'desc' => 'Áp dụng khung sáng – chiều 05:00 - 16:00', 'color' => '#d97706', 'colorDark' => '#b45309', 'weight' => 100, 'active' => true],
+        ['code' => 'QUAY50K', 'short' => '50K', 'sub' => 'VIP', 'badge' => '50K', 'title' => 'Voucher VIP 50.000đ', 'type' => 'amount', 'value' => 50000, 'minOrder' => 300000, 'desc' => 'Áp dụng cho đơn đặt từ 300.000đ', 'color' => '#2563eb', 'colorDark' => '#1d4ed8', 'weight' => 100, 'active' => true],
+        ['code' => 'THEM30P', 'short' => '+30 Phút', 'sub' => 'Chơi thêm', 'badge' => '+30P', 'title' => 'Tặng 30 phút chơi thêm', 'type' => 'gift', 'value' => 0, 'minOrder' => 0, 'desc' => 'Áp dụng khi sân còn trống khung liền kề', 'color' => '#7c3aed', 'colorDark' => '#6d28d9', 'weight' => 100, 'active' => true],
+    ];
+}
+
+function wheel_config(bool $fresh = false): array
+{
+    $settings = system_settings_all($fresh);
+    $raw = trim((string) ($settings['wheel_prizes'] ?? ''));
+    if ($raw === '') {
+        $prizes = wheel_default_prizes();
+    } else {
+        $prizes = json_decode($raw, true);
+        if (!is_array($prizes) || json_last_error() !== JSON_ERROR_NONE) {
+            throw new RuntimeException('Cấu hình phần thưởng vòng quay không hợp lệ.');
+        }
+    }
+
+    $known = [];
+    foreach (wheel_default_prizes() as $prize) $known[$prize['code']] = $prize;
+    foreach ($prizes as $prize) {
+        if (!is_array($prize) || empty($prize['code']) || !isset($known[$prize['code']])) {
+            throw new RuntimeException('Cấu hình vòng quay chứa mã phần thưởng không được hỗ trợ.');
+        }
+        $known[$prize['code']] = array_merge($known[$prize['code']], $prize);
+    }
+
+    return [
+        'enabled' => (string) ($settings['wheel_enabled'] ?? '1') === '1',
+        'cooldownHours' => max(1, min(8760, (int) ($settings['wheel_cooldown_hours'] ?? (defined('WHEEL_COOLDOWN_HOURS') ? WHEEL_COOLDOWN_HOURS : 168)))),
+        'prizes' => array_values($known),
+    ];
+}
+
 function system_settings_all(bool $fresh = false): array
 {
     static $cache = null;
@@ -34,6 +75,9 @@ function system_settings_all(bool $fresh = false): array
         'smtp_from_name' => defined('SMTP_FROM_NAME') ? SMTP_FROM_NAME : SITE_NAME,
         'mail_admin_notify' => '',
         'mail_admin_copy_all' => '1',
+        'wheel_enabled' => '1',
+        'wheel_cooldown_hours' => (string) (defined('WHEEL_COOLDOWN_HOURS') ? WHEEL_COOLDOWN_HOURS : 168),
+        'wheel_prizes' => j(wheel_default_prizes()),
         'ai_enabled' => '1',
         'ai_bot_name' => 'Trợ lý AI BMT 24H',
         'ai_greeting' => 'Chào bạn, mình là trợ lý AI của Đặt Sân BMT 24H. Bạn cần hỏi về giá sân, khung giờ trống, lịch cố định hay ưu đãi hôm nay?',
@@ -141,9 +185,26 @@ function ensure_sitemap_schema(): void
 
     // Bổ sung cột đăng nhập mạng xã hội (Google / Facebook OAuth) cho users
     try {
-        $hasOauthProvider = $pdo->query("SHOW COLUMNS FROM users LIKE 'oauth_provider'")->fetchColumn();
-        if (!$hasOauthProvider) {
-            $pdo->exec("ALTER TABLE users ADD COLUMN oauth_provider VARCHAR(20) NULL DEFAULT NULL AFTER status, ADD COLUMN oauth_id VARCHAR(120) NULL DEFAULT NULL AFTER oauth_provider, ADD COLUMN avatar VARCHAR(500) NOT NULL DEFAULT '' AFTER oauth_id, ADD INDEX idx_users_oauth (oauth_provider, oauth_id)");
+        if (!$pdo->query("SHOW COLUMNS FROM users LIKE 'oauth_provider'")->fetchColumn()) {
+            $pdo->exec("ALTER TABLE users ADD COLUMN oauth_provider VARCHAR(20) NULL DEFAULT NULL AFTER status");
+        }
+        if (!$pdo->query("SHOW COLUMNS FROM users LIKE 'oauth_id'")->fetchColumn()) {
+            $pdo->exec("ALTER TABLE users ADD COLUMN oauth_id VARCHAR(120) NULL DEFAULT NULL AFTER oauth_provider");
+        }
+        if (!$pdo->query("SHOW COLUMNS FROM users LIKE 'avatar'")->fetchColumn()) {
+            $pdo->exec("ALTER TABLE users ADD COLUMN avatar VARCHAR(500) NOT NULL DEFAULT '' AFTER oauth_id");
+        }
+        if (!$pdo->query("SHOW INDEX FROM users WHERE Key_name = 'idx_users_oauth'")->fetchColumn()) {
+            $pdo->exec("ALTER TABLE users ADD INDEX idx_users_oauth (oauth_provider, oauth_id)");
+        }
+        // Đồng bộ dữ liệu từ cột cũ (google_id / facebook_id) nếu có
+        $hasGoogleCol = (bool) $pdo->query("SHOW COLUMNS FROM users LIKE 'google_id'")->fetchColumn();
+        if ($hasGoogleCol) {
+            $pdo->exec("UPDATE users SET oauth_provider = 'google', oauth_id = google_id WHERE oauth_provider IS NULL AND google_id IS NOT NULL AND google_id <> ''");
+        }
+        $hasFacebookCol = (bool) $pdo->query("SHOW COLUMNS FROM users LIKE 'facebook_id'")->fetchColumn();
+        if ($hasFacebookCol) {
+            $pdo->exec("UPDATE users SET oauth_provider = 'facebook', oauth_id = facebook_id WHERE oauth_provider IS NULL AND facebook_id IS NOT NULL AND facebook_id <> ''");
         }
     } catch (Throwable $e) {}
 

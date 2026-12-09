@@ -371,7 +371,8 @@ run_api([
         $expires = date('Y-m-d H:i:s', $expireTs);
 
         q('INSERT INTO user_vouchers (id, user_id, code, title, description, discount_type, discount_value, min_order, source, status, expires_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)
-           ON DUPLICATE KEY UPDATE title = VALUES(title), description = VALUES(description), expires_at = VALUES(expires_at), status = "available"',
+           ON DUPLICATE KEY UPDATE title = VALUES(title), description = VALUES(description), discount_type = VALUES(discount_type),
+               discount_value = VALUES(discount_value), min_order = VALUES(min_order), expires_at = VALUES(expires_at), status = "available"',
             [uid('uv-'), $u['id'], $code, $title, $desc, $dtype, $dval, $minOrder, $source, 'available', $expires]);
 
         $newClaimed = promo_claimed_count($code);
@@ -393,37 +394,63 @@ run_api([
 
     'wheel_spin' => function () {
         $u = api_require_login();
-        $cooldownHours = defined('WHEEL_COOLDOWN_HOURS') ? (int) WHEEL_COOLDOWN_HOURS : 168;
+        $config = wheel_config();
+        if (!$config['enabled']) fail('Vòng quay ưu đãi đang tạm dừng.');
+        $cooldownHours = $config['cooldownHours'];
         $cooldown = $cooldownHours * 3600;
-        $last = q_one('SELECT * FROM wheel_spins WHERE user_id = ? ORDER BY spun_at DESC LIMIT 1', [$u['id']]);
-        if ($last) {
-            $nextTs = strtotime($last['spun_at']) + $cooldown;
-            if ($nextTs > time()) {
-                $rem = $nextTs - time();
-                $d = floor($rem / 86400);
-                $h = floor(($rem % 86400) / 3600);
-                $m = floor(($rem % 3600) / 60);
-                $waitText = $d > 0 ? "{$d} ngày {$h} giờ {$m} phút" : "{$h} giờ {$m} phút";
-                json_error(
-                    "Bạn vừa quay lượt trong tuần này. Vui lòng quay lại sau {$waitText}.",
-                    429,
-                    ['nextSpinAt' => $nextTs * 1000, 'remainingSec' => $rem]
-                );
+        $available = array_values(array_filter($config['prizes'], fn($prize) => !empty($prize['active']) && (int) ($prize['weight'] ?? 0) > 0));
+        $totalWeight = array_sum(array_map(fn($prize) => (int) $prize['weight'], $available));
+        if ($totalWeight < 1) fail('Vòng quay hiện chưa có phần thưởng khả dụng.');
+        $roll = random_int(1, $totalWeight);
+        $prize = null;
+        foreach ($available as $candidate) {
+            $roll -= (int) $candidate['weight'];
+            if ($roll <= 0) {
+                $prize = $candidate;
+                break;
             }
         }
-        $code = strtoupper(trim(in_str('code')));
-        if (!$code) fail('Mã phần thưởng không hợp lệ.');
-        $title = in_str('title') ?: ('Mã ưu đãi ' . $code);
-        $desc = mb_substr(in_str('description'), 0, 290);
-        $dtype = in_array(in_str('discountType'), ['percent', 'amount', 'gift'], true) ? in_str('discountType') : 'percent';
-        $dval = in_int('discountValue');
+        if (!$prize) fail('Không thể chọn phần thưởng. Vui lòng thử lại.');
+
+        $code = $prize['code'];
+        $title = $prize['title'];
+        $desc = mb_substr($prize['desc'], 0, 290);
+        $dtype = $prize['type'];
+        $dval = (int) $prize['value'];
+        $minOrder = (int) $prize['minOrder'];
         $spinId = uid('ws-');
         $expires = date('Y-m-d H:i:s', time() + 48 * 3600);
-        q('INSERT INTO wheel_spins (id, user_id, prize_code, prize_title, prize_desc) VALUES (?,?,?,?,?)',
-            [$spinId, $u['id'], $code, $title, $desc]);
-        q('INSERT INTO user_vouchers (id, user_id, code, title, description, discount_type, discount_value, min_order, source, status, expires_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)
-           ON DUPLICATE KEY UPDATE title = VALUES(title), description = VALUES(description), expires_at = VALUES(expires_at), status = "available"',
-            [uid('uv-'), $u['id'], $code, $title, $desc, $dtype, $dval, 0, 'wheel', 'available', $expires]);
+        $pdo = db();
+        $pdo->beginTransaction();
+        try {
+            q_val('SELECT id FROM users WHERE id = ? FOR UPDATE', [$u['id']]);
+            $last = q_one('SELECT * FROM wheel_spins WHERE user_id = ? ORDER BY spun_at DESC LIMIT 1', [$u['id']]);
+            if ($last) {
+                $nextTs = strtotime($last['spun_at']) + $cooldown;
+                if ($nextTs > time()) {
+                    $rem = $nextTs - time();
+                    $d = floor($rem / 86400);
+                    $h = floor(($rem % 86400) / 3600);
+                    $m = floor(($rem % 3600) / 60);
+                    $waitText = $d > 0 ? "{$d} ngày {$h} giờ {$m} phút" : "{$h} giờ {$m} phút";
+                    $pdo->rollBack();
+                    json_error(
+                        "Bạn vừa quay lượt. Vui lòng quay lại sau {$waitText}.",
+                        429,
+                        ['nextSpinAt' => $nextTs * 1000, 'remainingSec' => $rem]
+                    );
+                }
+            }
+            q('INSERT INTO wheel_spins (id, user_id, prize_code, prize_title, prize_desc) VALUES (?,?,?,?,?)',
+                [$spinId, $u['id'], $code, $title, $desc]);
+            q('INSERT INTO user_vouchers (id, user_id, code, title, description, discount_type, discount_value, min_order, source, status, expires_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)
+               ON DUPLICATE KEY UPDATE title = VALUES(title), description = VALUES(description), expires_at = VALUES(expires_at), status = "available"',
+                [uid('uv-'), $u['id'], $code, $title, $desc, $dtype, $dval, $minOrder, 'wheel', 'available', $expires]);
+            $pdo->commit();
+        } catch (Throwable $error) {
+            if ($pdo->inTransaction()) $pdo->rollBack();
+            throw $error;
+        }
         if (in_int('deferNotify', 0) !== 1) {
             push_notification(
                 (int) $u['id'],
@@ -444,6 +471,9 @@ run_api([
             'code' => $code,
             'title' => $title,
             'desc' => $desc,
+            'type' => $dtype,
+            'value' => $dval,
+            'minOrder' => $minOrder,
             'expiresAt' => iso($expires),
         ];
     },

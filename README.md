@@ -94,6 +94,8 @@ thì hiện tiếng Việt chứ không lỗi.
 
 ### Công cụ cho quản trị viên
 
+- `Quản trị → Nội dung & khuyến mãi → Vòng quay ưu đãi`: bật/tắt vòng quay, cấu hình phần thưởng và trọng số trúng, đặt thời gian chờ, xem hoặc xuất lịch sử lượt quay.
+- `Quản trị → Đánh giá & khiếu nại → Đánh giá của khách`: tìm kiếm, lọc theo trạng thái/số sao, duyệt hoặc ẩn đánh giá.
 - `POST api/i18n.php?action=set` với `{ lang, source, target }` → sửa một câu, ghi vào cả file lẫn CSDL.
 - `POST api/i18n.php?action=forget` với `{ lang, source }` → xoá để dịch lại (bỏ `source` thì xoá sạch).
 

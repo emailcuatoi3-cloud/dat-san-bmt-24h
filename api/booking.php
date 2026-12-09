@@ -415,46 +415,7 @@ run_api([
             ];
         }
 
-        // 2. Tìm trong danh mục quà tặng Vòng quay may mắn
-        $wheelPrizes = [
-            'QUAY10' => ['title' => 'Giảm 10% tiền sân', 'discountType' => 'percent', 'discountValue' => 10, 'minOrder' => 100000, 'desc' => 'Áp dụng cho mọi khung giờ từ 100.000đ'],
-            'QUAY20K' => ['title' => 'Voucher 20.000đ', 'discountType' => 'amount', 'discountValue' => 20000, 'minOrder' => 0, 'desc' => 'Trừ trực tiếp 20.000đ vào đơn đặt sân'],
-            'NUOCFREE' => ['title' => 'Tặng 2 chai nước suối', 'discountType' => 'gift', 'discountValue' => 0, 'minOrder' => 0, 'desc' => 'Đưa mã cho nhân viên sân khi check-in'],
-            'QUAY15' => ['title' => 'Giảm 15% giờ vàng', 'discountType' => 'percent', 'discountValue' => 15, 'minOrder' => 0, 'desc' => 'Áp dụng khung sáng – chiều 05:00 - 16:00'],
-            'QUAY50K' => ['title' => 'Voucher VIP 50.000đ', 'discountType' => 'amount', 'discountValue' => 50000, 'minOrder' => 300000, 'desc' => 'Áp dụng cho đơn đặt từ 300.000đ'],
-            'THEM30P' => ['title' => 'Tặng 30 phút chơi thêm', 'discountType' => 'gift', 'discountValue' => 0, 'minOrder' => 0, 'desc' => 'Áp dụng khi sân còn trống khung liền kề'],
-        ];
-        if (isset($wheelPrizes[$code])) {
-            $wp = $wheelPrizes[$code];
-            $promo = [
-                'id' => 'wheel-' . strtolower($code),
-                'ownerId' => null,
-                'ownerName' => 'Vòng quay ưu đãi BMT 24H',
-                'code' => $code,
-                'title' => $wp['title'],
-                'description' => $wp['desc'],
-                'discountType' => $wp['discountType'],
-                'discountValue' => $wp['discountValue'],
-                'maxDiscount' => null,
-                'minOrder' => $wp['minOrder'],
-                'startDate' => $today,
-                'endDate' => date('Y-m-d', strtotime('+30 days')),
-                'weekdays' => [],
-                'startTime' => '',
-                'endTime' => '',
-                'usageLimit' => 1,
-                'status' => 'active',
-                'isWheelPrize' => true,
-            ];
-            return [
-                'found' => true,
-                'promotion' => $promo,
-                'state' => 'active',
-                'message' => 'Mã ưu đãi từ Vòng quay may mắn hợp lệ và sẵn sàng sử dụng!',
-            ];
-        }
-
-        // 3. Tìm trong ví voucher người dùng (nếu có đăng nhập)
+        // 2. Tìm trong ví voucher người dùng trước để giữ nguyên điều kiện lúc trúng quà
         $u = current_user();
         if ($u) {
             $uv = q_one('SELECT * FROM user_vouchers WHERE user_id = ? AND UPPER(code) = ?', [$u['id'], $code]);
@@ -497,6 +458,47 @@ run_api([
                     'message' => $isExpired ? 'Mã ưu đãi trong ví của bạn đã hết hạn.' : 'Mã ưu đãi có trong Ví voucher của bạn và sẵn sàng sử dụng!',
                 ];
             }
+        }
+
+        // 3. Tìm trong danh mục quà tặng vòng quay cho mã chưa lưu vào ví
+        $wheelPrizes = [];
+        foreach (wheel_config()['prizes'] as $wheelPrize) {
+            $wheelPrizes[$wheelPrize['code']] = [
+                'title' => $wheelPrize['title'],
+                'discountType' => $wheelPrize['type'],
+                'discountValue' => (int) $wheelPrize['value'],
+                'minOrder' => (int) $wheelPrize['minOrder'],
+                'desc' => $wheelPrize['desc'],
+            ];
+        }
+        if (isset($wheelPrizes[$code])) {
+            $wp = $wheelPrizes[$code];
+            $promo = [
+                'id' => 'wheel-' . strtolower($code),
+                'ownerId' => null,
+                'ownerName' => 'Vòng quay ưu đãi BMT 24H',
+                'code' => $code,
+                'title' => $wp['title'],
+                'description' => $wp['desc'],
+                'discountType' => $wp['discountType'],
+                'discountValue' => $wp['discountValue'],
+                'maxDiscount' => null,
+                'minOrder' => $wp['minOrder'],
+                'startDate' => $today,
+                'endDate' => date('Y-m-d', strtotime('+30 days')),
+                'weekdays' => [],
+                'startTime' => '',
+                'endTime' => '',
+                'usageLimit' => 1,
+                'status' => 'active',
+                'isWheelPrize' => true,
+            ];
+            return [
+                'found' => true,
+                'promotion' => $promo,
+                'state' => 'active',
+                'message' => 'Mã ưu đãi từ Vòng quay may mắn hợp lệ và sẵn sàng sử dụng!',
+            ];
         }
 
         fail('Mã ưu đãi không tồn tại hoặc đã được sử dụng.');

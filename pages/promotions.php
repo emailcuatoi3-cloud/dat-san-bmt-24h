@@ -14,8 +14,10 @@ $promos = array_map(function ($r) {
 $active = count(array_filter($promos, fn($p) => $p['startDate'] <= $today));
 $upcoming = count($promos) - $active;
 $best = array_reduce($promos, fn($m, $p) => $p['discountType'] === 'percent' ? max($m, $p['discountValue']) : $m, 0);
-$cooldownHours = defined('WHEEL_COOLDOWN_HOURS') ? (int) WHEEL_COOLDOWN_HOURS : 168;
-$wheelState = ['cooldownHours' => $cooldownHours, 'nextSpinAt' => 0, 'remainingSec' => 0, 'lastPrize' => null];
+$wheelConfig = wheel_config();
+$cooldownHours = $wheelConfig['cooldownHours'];
+$cooldownLabel = $cooldownHours % 24 === 0 ? (int) ($cooldownHours / 24) . ' ngày' : $cooldownHours . ' giờ';
+$wheelState = array_merge($wheelConfig, ['nextSpinAt' => 0, 'remainingSec' => 0, 'lastPrize' => null]);
 if ($u = current_user()) {
     ensure_sitemap_schema();
     $lastSpin = q_one('SELECT * FROM wheel_spins WHERE user_id = ? ORDER BY spun_at DESC LIMIT 1', [$u['id']]);
@@ -34,7 +36,7 @@ if ($u = current_user()) {
 }
 
 render_page(['title' => 'Ưu đãi & mã giảm giá - ' . SITE_NAME, 'script' => 'pages/promotions.js', 'data' => ['promotions' => $promos, 'wheel' => $wheelState]],
-function () use ($active, $upcoming, $best, $cooldownHours) {
+function () use ($active, $upcoming, $best, $cooldownHours, $cooldownLabel, $wheelState) {
     page_hero([['Trang chủ', '/'], ['Ưu đãi & mã giảm giá']], 'Ưu đãi & mã giảm giá',
         'Tổng hợp mã giảm giá đang chạy từ các chủ sân trên Đặt Sân BMT 24H. Chọn mã phù hợp, sao chép và dán khi đặt sân để trả ít hơn cho buổi chơi.',
         function () { ?>
@@ -159,10 +161,10 @@ function () use ($active, $upcoming, $best, $cooldownHours) {
         <div>
           <div class="flex flex-wrap items-center gap-2">
             <span class="inline-flex items-center gap-1.5 rounded-full bg-accent-50 px-3 py-1 text-xs font-bold uppercase tracking-wider text-accent-800"><i class="ri-gift-line" aria-hidden="true"></i>Vòng quay ưu đãi</span>
-            <span id="promo-wheel-status" class="inline-flex items-center gap-1.5 rounded-full bg-primary-50 px-3 py-1 text-xs font-bold text-primary-700"><i class="ri-time-line" aria-hidden="true"></i>1 lượt quay / tuần</span>
+            <span id="promo-wheel-status" class="inline-flex items-center gap-1.5 rounded-full bg-primary-50 px-3 py-1 text-xs font-bold text-primary-700"><i class="ri-time-line" aria-hidden="true"></i>1 lượt quay / <?= e($cooldownLabel) ?></span>
           </div>
           <h2 class="mt-2.5 font-heading text-xl font-extrabold text-foreground-950 md:text-2xl">Quay may mắn nhận voucher giảm giá vào ví</h2>
-          <p class="mt-1.5 max-w-4xl text-sm leading-relaxed text-foreground-600">Mỗi <b>tuần (1 lượt / 7 ngày)</b> bạn nhận 1 lượt quay miễn phí để trúng mã giảm 10%, 15%, 20.000đ, 50.000đ hoặc tặng nước uống. Nếu đã đăng nhập, phần thưởng tự động lưu vào <b>Tài khoản → Ví voucher</b>.</p>
+          <p class="mt-1.5 max-w-4xl text-sm leading-relaxed text-foreground-600">Bạn nhận 1 lượt quay miễn phí sau mỗi <b><?= e($cooldownLabel) ?></b>. Phần thưởng được lưu vào <b>Tài khoản → Ví voucher</b> khi đăng nhập.</p>
         </div>
         <a href="<?= url('/tai-khoan?tab=vouchers') ?>" class="inline-flex items-center gap-1.5 rounded-md border border-primary-300 bg-primary-50 px-3.5 py-2 text-xs font-bold text-primary-700 hover:bg-primary-100"><i class="ri-wallet-3-line"></i>Xem ví voucher</a>
       </div>
@@ -186,6 +188,7 @@ function () use ($active, $upcoming, $best, $cooldownHours) {
             <i class="ri-sparkling-2-line text-sm" aria-hidden="true"></i>
             <span>Quay ngay miễn phí</span>
           </button>
+          <p id="promo-wheel-disabled" class="<?= $wheelState['enabled'] ? 'hidden' : '' ?> rounded-md border border-accent-200 bg-accent-50 px-3 py-2 text-xs font-semibold text-accent-800">Vòng quay hiện đang tạm dừng.</p>
           <div id="promo-wheel-countdown" class="hidden promo-cd-card border border-background-200 bg-background-50">
             <p class="text-[11px] font-bold uppercase tracking-wide text-foreground-500"><i class="ri-hourglass-2-line mr-1 text-accent-600" aria-hidden="true"></i>Lượt quay tiếp theo sau</p>
             <div class="promo-cd-grid">

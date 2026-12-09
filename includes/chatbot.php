@@ -41,9 +41,23 @@ function build_venue_context(): string
 
         // Các tính năng chính thức đang có trên website
         $totalSpins = (int) q_val("SELECT COUNT(*) FROM wheel_spins");
+        $wheelConfig = wheel_config();
+        $wheelPrizes = array_values(array_filter(
+            $wheelConfig['prizes'],
+            fn($prize) => !empty($prize['active']) && (int) ($prize['weight'] ?? 0) > 0
+        ));
+        $wheelPrizeText = implode(', ', array_map(
+            fn($prize) => $prize['code'] . ' (' . $prize['title'] . ')',
+            $wheelPrizes
+        ));
+        $wheelCooldownText = $wheelConfig['cooldownHours'] % 24 === 0
+            ? (int) ($wheelConfig['cooldownHours'] / 24) . ' ngày'
+            : $wheelConfig['cooldownHours'] . ' giờ';
         $lines[] = "";
         $lines[] = "CÁC TÍNH NĂNG ĐÃ TÍCH HỢP SẴN TRÊN WEBSITE (TUYỆT ĐỐI KHÔNG NÓI LÀ CHƯA CÓ):";
-        $lines[] = "• Vòng quay ưu đãi (/uu-dai#vong-quay): ĐÃ CÓ SẴN trên website! Khách hàng đã đăng nhập được quay miễn phí 1 lượt mỗi tuần (7 ngày / 1 lượt, hệ thống đã ghi nhận {$totalSpins} lượt quay). Các phần thưởng trên vòng quay gồm: QUAY10 (Giảm 10% đơn từ 100k), QUAY20K (Voucher 20.000đ), NUOCFREE (Tặng 2 chai nước suối), QUAY15 (Giảm 15% giờ vàng 05:00-16:00), QUAY50K (Voucher VIP 50.000đ đơn từ 300k), THEM30P (Tặng 30 phút chơi thêm). Mã trúng thưởng tự động lưu vào Tài khoản → Ví voucher (/tai-khoan?tab=vouchers), hiệu lực 48 giờ.";
+        $lines[] = $wheelConfig['enabled']
+            ? "• Vòng quay ưu đãi (/uu-dai#vong-quay): ĐANG HOẠT ĐỘNG; khách đã đăng nhập có thể quay miễn phí 1 lượt sau mỗi {$wheelCooldownText} (đã ghi nhận {$totalSpins} lượt). Phần thưởng hiện có: {$wheelPrizeText}. Mã trúng tự động lưu vào Tài khoản → Ví voucher và có hiệu lực 48 giờ."
+            : "• Vòng quay ưu đãi (/uu-dai#vong-quay): ĐÃ CÓ trên website nhưng hiện đang tạm dừng; không hướng dẫn khách quay cho đến khi được bật lại.";
         $lines[] = "• Săn mã giảm giá & Khuyến mãi (/uu-dai): Xem, kiểm tra điều kiện và lưu mã về Ví voucher trước khi đặt sân.";
         $lines[] = "• Đặt lịch cố định hàng tuần (/tai-khoan?tab=recurring): Đăng ký giữ sân dài hạn cố định theo thứ trong tuần.";
         $lines[] = "• Ngẫu nhiên & Chia đội (/ngau-nhien): Chia đội hình cân bằng, ghép cặp và chọn sân may mắn.";
@@ -204,13 +218,15 @@ function build_venue_context(): string
         $lines[] = "2. TUYỆT ĐỐI KHÔNG tự bịa ra tên miền hay đường dẫn web dạng https://... (vì hệ thống không dùng tên miền cố định đó). Khi hướng dẫn khách mở trang, chỉ nêu tên mục trên website (ví dụ: mục Ưu đãi → Vòng quay ưu đãi, hoặc Tài khoản → Ví voucher) và nhắc khách bấm vào nút gợi ý bên dưới.";
         $lines[] = "3. Trả lời bằng tiếng Việt tự nhiên, chi tiết và rõ ràng theo từng gạch đầu dòng (`- `), dùng `**in đậm**` cho tiêu đề/tên sân (không dùng `*chữ nghiêng*`), gọn gàng khoảng 150-220 từ.";
         $lines[] = "4. CÔNG BẰNG, KHÔNG ưu tiên hay nêu bật riêng bất kỳ 1 sân nào (tuyệt đối không viết kiểu 'Riêng sân X đã kín...'). Khi khách hỏi chung về giá sân, tìm sân hoặc sân trống tối nay: dựa trực tiếp vào dữ liệu CSDL ở trên, nêu khoảng giá theo môn và liệt kê chi tiết đồng đều nhiều sân (ví dụ 3 sân bóng đá + 3 sân cầu lông, hoặc 4-5 sân của môn khách hỏi, sắp xếp khách quan theo giá từ thấp đến cao) kèm tên sân, khu vực/địa chỉ, giá/giờ và khung giờ còn trống tối nay. Khi khách hỏi đích danh 1 sân hoặc 1 khu vực cụ thể thì nêu đầy đủ toàn bộ chi tiết của sân/khu vực đó.";
-        $lines[] = "5. Khi khách hỏi về Vòng quay ưu đãi hoặc mã giảm giá: khẳng định website đã có sẵn tính năng tại mục Ưu đãi → Vòng quay ưu đãi, nêu rõ thể lệ (mỗi 48h quay 1 lần khi đăng nhập), các phần thưởng (QUAY10, QUAY20K, QUAY50K, NUOCFREE, QUAY15, THEM30P) và giới thiệu ngắn 2-3 mã khuyến mãi đang chạy ở trên.";
+        $lines[] = $wheelConfig['enabled']
+            ? "5. Khi khách hỏi về Vòng quay ưu đãi hoặc mã giảm giá: nêu thể lệ và danh sách phần thưởng đúng theo mục Vòng quay ưu đãi ở trên, rồi giới thiệu ngắn 2-3 mã khuyến mãi đang chạy."
+            : "5. Khi khách hỏi về Vòng quay ưu đãi: thông báo vòng quay đang tạm dừng; không cam kết khách có thể nhận quà.";
         $lines[] = "6. Luôn kết thúc câu trả lời hoàn chỉnh, mời khách đặt sân hoặc liên hệ Hotline {$hotline}.";
 
         return implode("\n", $lines);
     } catch (Throwable $e) {
         error_log('build_venue_context error: ' . $e->getMessage());
-        return "Bạn là Trợ lý AI tư vấn đặt sân thể thao Đặt Sân BMT 24H. Hotline: 0262 399 8888. Hỗ trợ đặt sân bóng đá và cầu lông tại Buôn Ma Thuột. Chính sách cọc 30% qua VietQR, hủy trước 4 giờ hoàn cọc 100%. Website có tính năng Vòng quay ưu đãi tại /uu-dai#vong-quay (quay mỗi 48h nhận voucher). Sân bóng BMT Arena giá 180.000đ/h.";
+        return "Bạn là Trợ lý AI tư vấn đặt sân thể thao Đặt Sân BMT 24H. Hotline: 0262 399 8888. Hỗ trợ đặt sân bóng đá và cầu lông tại Buôn Ma Thuột. Chính sách cọc 30% qua VietQR, hủy trước 4 giờ hoàn cọc 100%. Website có mục Vòng quay ưu đãi tại /uu-dai#vong-quay; hướng dẫn khách xem thể lệ và phần thưởng đang hiển thị trên trang. Sân bóng BMT Arena giá 180.000đ/h.";
     }
 }
 
@@ -560,7 +576,21 @@ function chatbot_fallback_reply(string $message = ''): array
             }
         } catch (Throwable $e) {}
         $codesNote = !empty($promoCodes) ? (' Các mã nổi bật đang chạy: ' . implode(', ', $promoCodes) . '.') : '';
-        $extraText = " Website đã tích hợp Vòng quay ưu đãi tại mục Ưu đãi (/uu-dai#vong-quay): bạn có thể quay 1 lượt mỗi tuần khi đăng nhập để nhận voucher giảm giá (QUAY10, QUAY20K, QUAY50K, NUOCFREE...) lưu thẳng vào Ví voucher.{$codesNote}";
+        $wheelNote = ' Mở mục Ưu đãi → Vòng quay ưu đãi để xem trạng thái, thể lệ và phần thưởng đang áp dụng.';
+        try {
+            $wheelConfig = wheel_config();
+            if ($wheelConfig['enabled']) {
+                $wheelCooldownText = $wheelConfig['cooldownHours'] % 24 === 0
+                    ? (int) ($wheelConfig['cooldownHours'] / 24) . ' ngày'
+                    : $wheelConfig['cooldownHours'] . ' giờ';
+                $wheelNote = " Vòng quay đang mở, khách đăng nhập có 1 lượt sau mỗi {$wheelCooldownText}; quà sẽ lưu vào Ví voucher.";
+            } else {
+                $wheelNote = ' Vòng quay hiện đang tạm dừng; khách có thể xem các mã ưu đãi khác trên trang.';
+            }
+        } catch (Throwable $e) {
+            error_log('chatbot_fallback_reply wheel config error: ' . $e->getMessage());
+        }
+        $extraText = " Website đã tích hợp Vòng quay ưu đãi tại mục Ưu đãi (/uu-dai#vong-quay).{$wheelNote}{$codesNote}";
     } elseif (str_contains($msgLower, 'giá') || str_contains($msgLower, 'bao nhiêu') || str_contains($msgLower, 'tiền') || str_contains($msgLower, 'phí')) {
         $extraText = " Bảng giá tham khảo tại Buôn Ma Thuột: Sân bóng đá mini 5-7 người dao động 150.000đ - 400.000đ/giờ; Sân cầu lông tiêu chuẩn dao động 65.000đ - 130.000đ/giờ tùy khung giờ.";
     } elseif (str_contains($msgLower, 'giờ') || str_contains($msgLower, 'mở cửa') || str_contains($msgLower, 'đóng cửa')) {

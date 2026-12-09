@@ -1653,9 +1653,13 @@ const KIND = {banner: ['Banner', 'ri-image-line'], news: ['Tin tức', 'ri-newsp
   const d = await get('moderation', 'moderation');
   const urlSub = new URLSearchParams(location.search).get('sub') || PAGE.sub || '';
   const defaultView = ['reviews', 'reports', 'contacts'].includes(urlSub) ? urlSub : 'reviews';
-  const f = filter('moderation', {view: defaultView, rs: 'all', ps: 'all', cs: 'all', cq: '' });
+  const f = filter('moderation', {view: defaultView, rs: 'all', rr: 'all', rq: '', ps: 'all', cs: 'all', cq: '' });
   const allContacts = d.contacts || [];
-  const reviews = d.reviews.filter((r) => f.rs === 'all' || r.moderationStatus === f.rs);
+  const reviewQuery = (f.rq || '').trim().toLowerCase();
+  const reviews = d.reviews
+    .filter((r) => f.rs === 'all' || r.moderationStatus === f.rs)
+    .filter((r) => f.rr === 'all' || String(r.rating) === f.rr)
+    .filter((r) => !reviewQuery || `${r.name} ${r.courtName} ${r.comment} ${r.bookingCode || ''} ${(r.tags || []).join(' ')}`.toLowerCase().includes(reviewQuery));
   const reports = d.reports.filter((r) => f.ps === 'all' || r.status === f.ps);
   const cq = (f.cq || '').trim().toLowerCase();
   const contacts = allContacts
@@ -1719,13 +1723,19 @@ const KIND = {banner: ['Banner', 'ri-image-line'], news: ['Tin tức', 'ri-newsp
     };
   };
 
+          const visibleReviews = d.reviews.filter((review) => review.moderationStatus === 'approved');
+          const reviewAverage = visibleReviews.length
+            ? (visibleReviews.reduce((sum, review) => sum + review.rating, 0) / visibleReviews.length).toFixed(1)
+            : '—';
           main().innerHTML = `
-          <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">${statCard('ri-time-line', 'Đánh giá chờ duyệt', pendingRevCount, '', 'accent')}${statCard('ri-flag-line', 'Báo cáo mới', d.reports.filter((r) => r.status === 'open').length, '', 'accent')}${statCard('ri-mail-unread-line', 'Liên hệ mới', newContactCount, `${allContacts.length} tổng cộng`, 'accent')}${statCard('ri-mail-check-line', 'Liên hệ đã phản hồi', resolvedContactCount)}</div>
+          <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">${statCard('ri-time-line', 'Đánh giá chờ duyệt', pendingRevCount, '', 'accent')}${statCard('ri-star-fill', 'Điểm trung bình', reviewAverage, `${visibleReviews.length} đánh giá hiển thị`, 'secondary')}${statCard('ri-flag-line', 'Báo cáo mới', d.reports.filter((r) => r.status === 'open').length, '', 'accent')}${statCard('ri-mail-unread-line', 'Liên hệ mới', newContactCount, `${allContacts.length} tổng cộng`, 'accent')}</div>
           <div class="mt-5 mb-4 flex flex-wrap rounded-md border border-background-300 bg-white p-0.5 sm:inline-flex">${[['reviews', 'Đánh giá của khách', pendingRevCount], ['reports', 'Báo cáo vi phạm', openRepCount], ['contacts', 'Liên hệ của khách', openContactCount]].map(([k, l, cnt]) => `<button type="button" data-view="${k}" class="flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded px-4 py-2 text-sm font-semibold ${f.view === k ? 'bg-primary-500 text-white' : 'text-foreground-700'}">${l}${cnt > 0 ? `<span class="rounded-full px-1.5 py-0.5 text-[11px] font-bold ${f.view === k ? 'bg-white/20 text-white' : 'bg-accent-100 text-accent-800'}">${cnt}</span>` : ''}</button>`).join('')}</div>
           ${f.view === 'reviews' ? `
-    <div class="mb-3 flex flex-wrap gap-2">${[['all', 'Tất cả'], ...Object.entries(MSTATUS).map(([k, [l]]) => [k, l])].map(([k, l]) => `<button type="button" data-rs="${k}" class="${chip(f.rs === k)}">${l}</button>`).join('')}</div>
-    <div class="space-y-3">${reviews.map((r) => `<article class="${CARD} p-4"><div class="flex flex-wrap items-start justify-between gap-2"><div><p class="text-sm font-semibold">${esc(r.name)} <span class="text-accent-500">${'★'.repeat(r.rating)}</span></p><p class="text-xs text-foreground-500">${esc(r.courtName)} · ${esc(r.dateLabel)}${r.verified ? ' · Đã chơi' : ''}</p></div><span class="rounded-full px-2.5 py-1 text-[11px] font-semibold ${MSTATUS[r.moderationStatus][1]}">${MSTATUS[r.moderationStatus][0]}</span></div>
+    <div class="mb-3 flex flex-wrap items-center gap-2">${[['all', 'Tất cả'], ...Object.entries(MSTATUS).map(([k, [l]]) => [k, l])].map(([k, l]) => `<button type="button" data-rs="${k}" class="${chip(f.rs === k)}">${l}</button>`).join('')}<select id="review-rating" class="${INPUT} w-auto"><option value="all">Mọi mức sao</option>${[5, 4, 3, 2, 1].map((n) => `<option value="${n}" ${f.rr === String(n) ? 'selected' : ''}>${n} sao</option>`).join('')}</select><div class="min-w-[220px] flex-1">${search('review-q', f.rq, 'Tìm khách, sân, nội dung, mã đơn...')}</div></div>
+    <div class="space-y-3">${reviews.map((r) => `<article class="${CARD} p-4"><div class="flex flex-wrap items-start justify-between gap-2"><div><p class="text-sm font-semibold">${esc(r.name)} <span class="text-accent-500">${'★'.repeat(r.rating)}</span></p><p class="text-xs text-foreground-500">${esc(r.courtName)} · ${esc(r.dateLabel)}${r.verified ? ' · Đã chơi' : ''}${r.bookingCode ? ` · Đơn ${esc(r.bookingCode)}` : ''}</p></div><span class="rounded-full px-2.5 py-1 text-[11px] font-semibold ${MSTATUS[r.moderationStatus][1]}">${MSTATUS[r.moderationStatus][0]}</span></div>
       <p class="mt-2 text-sm text-foreground-800">${esc(r.comment)}</p>
+      ${r.tags?.length ? `<div class="mt-2 flex flex-wrap gap-1">${r.tags.map((tag) => `<span class="rounded-full bg-background-100 px-2 py-0.5 text-[10px] text-foreground-600">${esc(tag)}</span>`).join('')}</div>` : ''}
+      ${r.ownerReply ? `<div class="mt-2 rounded-md border-l-2 border-primary-300 bg-primary-50/60 px-3 py-2 text-xs text-primary-900"><b>Phản hồi chủ sân${r.ownerRepliedAt ? ` · ${formatDateTime(r.ownerRepliedAt)}` : ''}:</b> ${esc(r.ownerReply)}</div>` : ''}
       ${r.moderationNote ? `<p class="mt-2 rounded bg-background-100 px-2.5 py-1.5 text-xs text-foreground-600"><i class="ri-sticky-note-line"></i> ${esc(r.moderationNote)}${r.moderatedBy ? ` — ${esc(r.moderatedBy)}` : ''}</p>` : ''}
       <div class="mt-3 flex gap-1.5">${r.moderationStatus !== 'approved' ? `<button type="button" data-approve="${r.id}" class="${BTN_SM_PRI}"><i class="ri-eye-line"></i>Cho hiển thị</button>` : ''}${r.moderationStatus !== 'hidden' ? `<button type="button" data-hide="${r.id}" class="${BTN_SM_DANGER}"><i class="ri-eye-off-line"></i>Ẩn đánh giá</button>` : ''}</div></article>`).join('') || emptyState('ri-star-smile-line', 'Không có đánh giá phù hợp')}</div>`
             : f.view === 'reports' ? `
@@ -1778,6 +1788,18 @@ const KIND = {banner: ['Banner', 'ri-image-line'], news: ['Tin tức', 'ri-newsp
     render();
   });
   on(root, 'click', '[data-rs]', (e, el) => { f.rs = el.dataset.rs; render(); });
+  root.querySelector('#review-rating')?.addEventListener('change', (e) => { f.rr = e.target.value; render(); });
+  const reviewSearch = root.querySelector('#review-q');
+  if (reviewSearch) {
+    reviewSearch.oninput = (e) => {
+      f.rq = e.target.value;
+      const pos = e.target.selectionStart;
+      render().then(() => {
+        const inp = main().querySelector('#review-q');
+        if (inp) { inp.focus(); inp.setSelectionRange(pos, pos); }
+      });
+    };
+  }
   on(root, 'click', '[data-ps]', (e, el) => { f.ps = el.dataset.ps; render(); });
   on(root, 'click', '[data-cs]', (e, el) => { f.cs = el.dataset.cs; render(); });
   const ctSearch = root.querySelector('#ct-q');
@@ -1853,6 +1875,136 @@ const KIND = {banner: ['Banner', 'ri-image-line'], news: ['Tin tức', 'ri-newsp
     const p = d.promotions.find((x) => x.id === el.dataset.toggle);
           run(api('admin', 'promotion_status', {id: p.id, status: p.status === 'paused' ? 'active' : 'paused' }), 'Đã cập nhật mã.', 'promotions');
   });
+}
+
+async function renderWheelManagement() {
+  const d = await get('wheel', 'wheel_management');
+  const f = filter('wheelHistory', {q: ''});
+  const query = f.q.trim().toLowerCase();
+  const spins = d.spins.filter((spin) =>
+    !query || `${spin.customerName} ${spin.customerEmail} ${spin.code} ${spin.title}`.toLowerCase().includes(query)
+  );
+  const typeNames = {percent: 'Giảm theo %', amount: 'Giảm số tiền', gift: 'Quà tặng'};
+  const field = (index, key, value, type = 'text', attrs = '') =>
+    `<input data-prize-index="${index}" data-field="${key}" type="${type}" value="${esc(value)}" ${attrs} class="${INPUT}">`;
+  const prizeCards = d.prizes.map((prize, index) => `
+    <article class="${CARD} p-4">
+      <div class="flex flex-wrap items-start justify-between gap-3">
+        <div class="flex items-center gap-2">
+          <span class="rounded-md px-2.5 py-1 font-mono text-xs font-bold text-white" style="background:linear-gradient(135deg,${esc(prize.color)},${esc(prize.colorDark)})">${esc(prize.code)}</span>
+          <span class="text-xs text-foreground-500">Tỷ lệ hiện tại: <b class="text-foreground-800">${prize.chancePercent}%</b></span>
+        </div>
+        <label class="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-foreground-700">
+          <input data-prize-index="${index}" data-field="active" type="checkbox" class="h-4 w-4 accent-emerald-600" ${prize.active ? 'checked' : ''}>
+          Đang tham gia quay
+        </label>
+      </div>
+      <div class="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
+        <label class="text-xs font-semibold text-foreground-700">Tên phần thưởng${field(index, 'title', prize.title, 'text', 'maxlength="160" required')}</label>
+        <label class="text-xs font-semibold text-foreground-700">Mô tả voucher${field(index, 'desc', prize.desc, 'text', 'maxlength="290"')}</label>
+        <label class="text-xs font-semibold text-foreground-700">Nhãn trên vòng quay${field(index, 'short', prize.short, 'text', 'maxlength="18" required')}</label>
+        <label class="text-xs font-semibold text-foreground-700">Dòng phụ${field(index, 'sub', prize.sub, 'text', 'maxlength="18"')}</label>
+        <label class="text-xs font-semibold text-foreground-700">Nhãn quà${field(index, 'badge', prize.badge, 'text', 'maxlength="12" required')}</label>
+        <label class="text-xs font-semibold text-foreground-700">Loại quà<select data-prize-index="${index}" data-field="type" class="${INPUT}">${Object.entries(typeNames).map(([key, label]) => `<option value="${key}" ${prize.type === key ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
+        <label class="text-xs font-semibold text-foreground-700">Giá trị (phần trăm hoặc đồng)${field(index, 'value', prize.value, 'number', 'min="0" max="5000000" step="1" required')}</label>
+        <label class="text-xs font-semibold text-foreground-700">Đơn tối thiểu (đồng)${field(index, 'minOrder', prize.minOrder, 'number', 'min="0" max="50000000" step="1000" required')}</label>
+        <label class="text-xs font-semibold text-foreground-700">Trọng số trúng (0–10.000)${field(index, 'weight', prize.weight, 'number', 'min="0" max="10000" step="1" required')}</label>
+        <div class="grid grid-cols-2 gap-3">
+          <label class="text-xs font-semibold text-foreground-700">Màu chính<input data-prize-index="${index}" data-field="color" type="color" value="${esc(prize.color)}" class="mt-1.5 h-10 w-full cursor-pointer rounded-md border border-background-300 bg-white p-1"></label>
+          <label class="text-xs font-semibold text-foreground-700">Màu đậm<input data-prize-index="${index}" data-field="colorDark" type="color" value="${esc(prize.colorDark)}" class="mt-1.5 h-10 w-full cursor-pointer rounded-md border border-background-300 bg-white p-1"></label>
+        </div>
+      </div>
+    </article>`).join('');
+
+  main().innerHTML = `
+    <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+      ${statCard('ri-dice-line', 'Tổng lượt quay', d.stats.total, '', 'primary')}
+      ${statCard('ri-user-line', 'Khách đã tham gia', d.stats.customers, '', 'secondary')}
+      ${statCard('ri-calendar-line', 'Lượt quay 30 ngày', d.stats.last30Days, '', 'accent')}
+    </div>
+    <form id="wheel-config-form" class="mt-5 space-y-4">
+      <section class="${CARD} p-4">
+        <div class="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+          <label class="inline-flex cursor-pointer items-center gap-2 text-sm font-bold text-foreground-900">
+            <input id="wheel-enabled" type="checkbox" class="h-4 w-4 accent-emerald-600" ${d.config.enabled ? 'checked' : ''}>
+            Bật vòng quay cho khách hàng
+          </label>
+          <label class="w-full text-xs font-semibold text-foreground-700 sm:max-w-xs">Thời gian chờ giữa hai lượt (giờ)
+            <input id="wheel-cooldown" type="number" min="1" max="8760" step="1" required value="${d.config.cooldownHours}" class="${INPUT}">
+          </label>
+        </div>
+        <p class="mt-2 text-xs text-foreground-500">Trọng số quyết định xác suất tương đối giữa các quà đang bật. Mỗi mã quà hiện có thể được đổi nội dung và tỷ lệ; không thể xóa mã để tránh làm mất hiệu lực voucher cũ.</p>
+      </section>
+      <section class="space-y-3">
+        <h2 class="font-heading text-base font-bold text-foreground-950">Cấu hình phần thưởng</h2>
+        ${prizeCards}
+      </section>
+      <div class="flex justify-end"><button type="submit" id="wheel-save" class="${BTN}"><i class="ri-save-line"></i>Lưu cấu hình vòng quay</button></div>
+    </form>
+    <section class="${CARD} mt-6 overflow-hidden">
+      ${sectionTitle(`Lịch sử lượt quay gần đây (${d.spins.length}${d.stats.total > d.spins.length ? ` / ${d.stats.total}` : ''})`, '<button type="button" id="wheel-export" class="text-xs font-semibold text-primary-700 hover:underline"><i class="ri-file-excel-2-line"></i> Xuất CSV</button>')}
+      <div class="p-4">
+        <div class="mb-3 max-w-md">${search('wheel-history-q', f.q, 'Tìm khách hàng, email hoặc mã quà...')}</div>
+        ${spins.length ? table(['Thời gian', 'Khách hàng', 'Phần thưởng', 'Mã'], spins.map((spin) => `<tr>${td(`<span class="whitespace-nowrap text-xs">${formatDateTime(spin.createdAt)}</span>`)}${td(`<p class="font-semibold">${esc(spin.customerName)}</p>${spin.customerEmail ? `<p class="text-xs text-foreground-500">${esc(spin.customerEmail)}</p>` : ''}`)}${td(`<p>${esc(spin.title)}</p>${spin.description ? `<p class="text-xs text-foreground-500">${esc(spin.description)}</p>` : ''}`)}${td(`<span class="font-mono text-xs font-bold text-primary-700">${esc(spin.code)}</span>`)}</tr>`).join(''), 760) : `<div class="py-4">${emptyState('ri-dice-line', 'Không có lượt quay phù hợp')}</div>`}
+      </div>
+    </section>`;
+
+  const root = main();
+  root.querySelector('#wheel-config-form')?.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const getField = (index, key) => form.querySelector(`[data-prize-index="${index}"][data-field="${key}"]`);
+    const prizes = d.prizes.map((prize, index) => ({
+      code: prize.code,
+      short: getField(index, 'short').value.trim(),
+      sub: getField(index, 'sub').value.trim(),
+      badge: getField(index, 'badge').value.trim(),
+      title: getField(index, 'title').value.trim(),
+      type: getField(index, 'type').value,
+      value: Number(getField(index, 'value').value),
+      minOrder: Number(getField(index, 'minOrder').value),
+      desc: getField(index, 'desc').value.trim(),
+      color: getField(index, 'color').value,
+      colorDark: getField(index, 'colorDark').value,
+      weight: Number(getField(index, 'weight').value),
+      active: getField(index, 'active').checked,
+    }));
+    const button = root.querySelector('#wheel-save');
+    setBusy(button, true, 'Đang lưu...');
+    const saved = await run(
+      () => api('admin', 'wheel_save', {
+        enabled: root.querySelector('#wheel-enabled').checked,
+        cooldownHours: Number(root.querySelector('#wheel-cooldown').value),
+        prizes,
+      }),
+      'Đã lưu cấu hình vòng quay.',
+    );
+    setBusy(button, false);
+    if (saved) {
+      delete C.wheel;
+      await render();
+    }
+  });
+
+  root.querySelector('#wheel-export')?.addEventListener('click', () => {
+    downloadCsv(
+      [['Thời gian', 'Khách hàng', 'Email', 'Phần thưởng', 'Mã quà'], ...spins.map((spin) => [
+        formatDateTime(spin.createdAt), spin.customerName, spin.customerEmail, spin.title, spin.code,
+      ])],
+      `lich-su-vong-quay-${TODAY}.csv`,
+    );
+  });
+  const historySearch = root.querySelector('#wheel-history-q');
+  if (historySearch) {
+    historySearch.oninput = (event) => {
+      f.q = event.target.value;
+      const position = event.target.selectionStart;
+      render().then(() => {
+        const input = main().querySelector('#wheel-history-q');
+        if (input) { input.focus(); input.setSelectionRange(position, position); }
+      });
+    };
+  }
 }
 
           // =====================================================================
@@ -2049,8 +2201,10 @@ const getAdminSub = (tab, def) => {
 
           async function renderSitemapContent() {
   const sub = getAdminSub('content', 'contents');
-          if (sub === 'promotions') {
-            await renderPromotions();
+                    if (sub === 'promotions') {
+                      await renderPromotions();
+            } else if (sub === 'wheel') {
+              await renderWheelManagement();
   } else {
             await renderContent();
   }
@@ -2059,6 +2213,7 @@ const getAdminSub = (tab, def) => {
           [
           ['contents', 'Banner, Tin tức, FAQ & Chính sách', 'ri-article-line'],
           ['promotions', 'Mã giảm giá', 'ri-coupon-3-line'],
+          ['wheel', 'Vòng quay ưu đãi', 'ri-dice-line'],
           ],
           sub,
           );

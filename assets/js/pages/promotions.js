@@ -232,22 +232,20 @@ function render() {
 }
 
 // ---------------- VÒNG QUAY ƯU ĐÃI ----------------
-const WHEEL_PRIZES = [
-  { code: 'QUAY10', short: '-10%', sub: 'Tiền sân', badge: '-10%', title: 'Giảm 10% tiền sân', type: 'percent', value: 10, desc: 'Áp dụng cho mọi khung giờ từ 100.000đ', color: '#15803d', colorDark: '#166534' },
-  { code: 'QUAY20K', short: '20K', sub: 'Voucher', badge: '20K', title: 'Voucher 20.000đ', type: 'amount', value: 20000, desc: 'Trừ trực tiếp 20.000đ vào đơn đặt sân', color: '#ea580c', colorDark: '#c2410c' },
-  { code: 'NUOCFREE', short: '2 Nước', sub: 'Miễn phí', badge: 'FREE', title: 'Tặng 2 chai nước suối', type: 'gift', value: 0, desc: 'Đưa mã cho nhân viên sân khi check-in', color: '#0f766e', colorDark: '#115e59' },
-  { code: 'QUAY15', short: '-15%', sub: 'Giờ vàng', badge: '-15%', title: 'Giảm 15% giờ vàng', type: 'percent', value: 15, desc: 'Áp dụng khung sáng – chiều 05:00 - 16:00', color: '#d97706', colorDark: '#b45309' },
-  { code: 'QUAY50K', short: '50K', sub: 'VIP', badge: '50K', title: 'Voucher VIP 50.000đ', type: 'amount', value: 50000, desc: 'Áp dụng cho đơn đặt từ 300.000đ', color: '#2563eb', colorDark: '#1d4ed8' },
-  { code: 'THEM30P', short: '+30 Phút', sub: 'Chơi thêm', badge: '+30P', title: 'Tặng 30 phút chơi thêm', type: 'gift', value: 0, desc: 'Áp dụng khi sân còn trống khung liền kề', color: '#7c3aed', colorDark: '#6d28d9' },
-];
+const WHEEL_CONFIG = PAGE.wheel || {};
+const WHEEL_PRIZES = Array.isArray(WHEEL_CONFIG.prizes) ? WHEEL_CONFIG.prizes : [];
 let wheelDeg = 0;
 let wheelBusy = false;
 let wheelWinnerIdx = -1;
 let wheelNextAt = 0;
 let wheelTimer = null;
-const WHEEL_COOLDOWN_HOURS = Number((PAGE.wheel && PAGE.wheel.cooldownHours) || 168);
+const WHEEL_ENABLED = WHEEL_CONFIG.enabled !== false;
+const WHEEL_COOLDOWN_HOURS = Number(WHEEL_CONFIG.cooldownHours || 168);
 const WHEEL_COOLDOWN_MS = WHEEL_COOLDOWN_HOURS * 3600 * 1000;
 const wheelStoreKey = () => `bmt24h_wheel_v4_${APP.user ? APP.user.id : 'guest'}`;
+const cooldownLabel = WHEEL_COOLDOWN_HOURS % 24 === 0
+  ? `${WHEEL_COOLDOWN_HOURS / 24} ngày`
+  : `${WHEEL_COOLDOWN_HOURS} giờ`;
 
 function pad2(n) {
   return String(Math.max(0, Math.floor(n))).padStart(2, '0');
@@ -337,7 +335,7 @@ function renderPrizeList() {
       <div class="min-w-0 flex-1">
         <div class="flex items-center gap-1.5">
           <p class="font-bold text-foreground-950 truncate">${esc(p.title)}</p>
-          ${won ? '<span class="shrink-0 rounded-full bg-primary-500 px-1.5 py-0.5 text-[9px] font-bold uppercase text-white">Trúng</span>' : ''}
+          ${won ? '<span class="shrink-0 rounded-full bg-primary-500 px-1.5 py-0.5 text-[9px] font-bold uppercase text-white">Trúng</span>' : !p.active ? '<span class="shrink-0 rounded-full bg-background-200 px-1.5 py-0.5 text-[9px] font-bold uppercase text-foreground-500">Tạm dừng</span>' : ''}
         </div>
         <p class="mt-0.5 text-[11px] text-foreground-500 truncate">${esc(p.desc)}</p>
       </div>
@@ -350,6 +348,20 @@ function updateWheelCooldownUI() {
   const spinCta = $('#promo-spin-cta');
   const cdBox = $('#promo-wheel-countdown');
   const statusEl = $('#promo-wheel-status');
+  const disabledNote = $('#promo-wheel-disabled');
+  if (!WHEEL_ENABLED) {
+    if (wheelTimer) {
+      clearInterval(wheelTimer);
+      wheelTimer = null;
+    }
+    if (spinBtn) spinBtn.disabled = true;
+    spinCta?.classList.add('hidden');
+    cdBox?.classList.add('hidden');
+    disabledNote?.classList.remove('hidden');
+    if (statusEl) statusEl.innerHTML = '<i class="ri-pause-circle-line" aria-hidden="true"></i>Vòng quay tạm dừng';
+    return;
+  }
+  disabledNote?.classList.add('hidden');
   const remMs = wheelNextAt - Date.now();
 
   if (wheelBusy) return;
@@ -409,7 +421,7 @@ function updateWheelCooldownUI() {
       spinBtn.innerHTML = '<i class="ri-play-fill text-xl leading-none" aria-hidden="true"></i><span class="text-[11px] font-extrabold uppercase tracking-wider leading-none">Quay</span>';
     }
     if (statusEl) {
-      statusEl.innerHTML = '<i class="ri-time-line" aria-hidden="true"></i>1 lượt quay / tuần · Sẵn sàng';
+      statusEl.innerHTML = `<i class="ri-time-line" aria-hidden="true"></i>1 lượt quay / ${esc(cooldownLabel)} · Sẵn sàng`;
     }
   }
 }
@@ -443,6 +455,11 @@ function initPromoWheel() {
 
   // Khôi phục trạng thái đếm ngược (ưu tiên dữ liệu server khi đã đăng nhập)
   const serverWheel = PAGE.wheel || {};
+  if (!WHEEL_ENABLED) {
+    renderPrizeList();
+    updateWheelCooldownUI();
+    return;
+  }
   const localWheel = readLocalWheel();
   let initialNext = 0;
   if (APP.user) {
@@ -480,7 +497,7 @@ function initPromoWheel() {
 
   const slice = 360 / WHEEL_PRIZES.length;
   const doSpin = async () => {
-    if (wheelBusy || wheelNextAt > Date.now()) return;
+    if (!WHEEL_ENABLED || wheelBusy || wheelNextAt > Date.now()) return;
     wheelBusy = true;
     wheelWinnerIdx = -1;
     renderPrizeList();
@@ -492,8 +509,8 @@ function initPromoWheel() {
       spinCta.innerHTML = '<i class="ri-loader-4-line animate-spin text-sm" aria-hidden="true"></i><span>Đang quay...</span>';
     }
 
-    const idx = Math.floor(Math.random() * WHEEL_PRIZES.length);
-    const prize = WHEEL_PRIZES[idx];
+    let idx;
+    let prize;
     let nextAt = Date.now() + WHEEL_COOLDOWN_MS;
     let spinId = '';
     let savedNote = 'Đăng nhập để tự động lưu phần thưởng vào Ví voucher.';
@@ -501,13 +518,13 @@ function initPromoWheel() {
     if (APP.user) {
       try {
         const res = await api('account', 'wheel_spin', {
-          code: prize.code,
-          title: prize.title,
-          description: prize.desc,
-          discountType: prize.type,
-          discountValue: prize.value,
           deferNotify: 1,
         });
+        idx = WHEEL_PRIZES.findIndex((item) => item.code === res.code);
+        if (idx < 0) throw new Error('Phần thưởng vừa được cập nhật. Vui lòng tải lại trang và thử lại.');
+        prize = WHEEL_PRIZES[idx];
+        prize.title = res.title;
+        prize.desc = res.desc;
         if (res && res.spinId) spinId = String(res.spinId);
         if (res && res.remainingSec) {
           nextAt = Date.now() + Number(res.remainingSec) * 1000;
@@ -529,6 +546,20 @@ function initPromoWheel() {
         }
         return;
       }
+    } else {
+      const available = WHEEL_PRIZES.map((item, index) => ({ item, index }))
+        .filter(({ item }) => item.active && Number(item.weight) > 0);
+      const totalWeight = available.reduce((sum, { item }) => sum + Number(item.weight), 0);
+      if (!totalWeight) {
+        wheelBusy = false;
+        toast('Vòng quay hiện chưa có phần thưởng khả dụng.', 'error');
+        updateWheelCooldownUI();
+        return;
+      }
+      let roll = Math.random() * totalWeight;
+      const picked = available.find(({ item }) => (roll -= Number(item.weight)) < 0) || available[available.length - 1];
+      idx = picked.index;
+      prize = picked.item;
     }
 
     saveLocalWheel(nextAt, { code: prize.code, title: prize.title, desc: prize.desc });

@@ -1141,7 +1141,7 @@ run_api([
         q('UPDATE reviews SET moderation_status = ?, moderation_note = ?, moderated_by = ? WHERE id = ?', [$status, $note, admin_access()['actorName'], $r['id']]);
         // Cập nhật lại điểm trung bình của sân (chỉ tính đánh giá đang hiển thị)
         $agg = q_one("SELECT COUNT(*) n, AVG(rating) avg FROM reviews WHERE court_id = ? AND moderation_status = 'approved'", [$r['court_id']]);
-        if ($agg['n'] > 0) q('UPDATE courts SET rating = ?, review_count = ? WHERE id = ?', [round($agg['avg'], 1), $agg['n'], $r['court_id']]);
+        q('UPDATE courts SET rating = ?, review_count = ? WHERE id = ?', [round((float) $agg['avg'], 1), (int) $agg['n'], $r['court_id']]);
         audit('moderation', $status === 'hidden' ? 'Ẩn đánh giá' : 'Duyệt hiển thị đánh giá', $r['customer_name'] . ' · ' . $r['court_name'], $note, $status === 'hidden' ? 'warning' : 'success');
         if ($status === 'hidden') {
             $ownerId = (int) q_val('SELECT owner_id FROM courts WHERE id = ?', [$r['court_id']]);
@@ -1168,7 +1168,7 @@ run_api([
                 q("UPDATE reviews SET moderation_status = 'hidden', moderation_note = ?, moderated_by = ? WHERE id = ?",
                     ['Ẩn theo khiếu nại ' . $r['id'] . ($note ? (': ' . $note) : ''), admin_access()['actorName'], $rv['id']]);
                 $agg = q_one("SELECT COUNT(*) n, AVG(rating) avg FROM reviews WHERE court_id = ? AND moderation_status = 'approved'", [$rv['court_id']]);
-                if ($agg['n'] > 0) q('UPDATE courts SET rating = ?, review_count = ? WHERE id = ?', [round($agg['avg'], 1), $agg['n'], $rv['court_id']]);
+                q('UPDATE courts SET rating = ?, review_count = ? WHERE id = ?', [round((float) $agg['avg'], 1), (int) $agg['n'], $rv['court_id']]);
                 audit('moderation', 'Ẩn đánh giá theo khiếu nại', $rv['customer_name'] . ' · ' . $rv['court_name'], $note, 'warning');
             }
         }
@@ -1249,6 +1249,145 @@ run_api([
         $status = in_str('status') === 'paused' ? 'paused' : 'active';
         q('UPDATE promotions SET status = ? WHERE id = ?', [$status, $p['id']]);
         audit('promotions', $status === 'paused' ? 'Tạm dừng mã giảm giá' : 'Mở lại mã giảm giá', $p['code'], '', 'warning');
+        return true;
+    },
+
+    'wheel_management' => function () {
+        need('content');
+        $config = wheel_config(true);
+        $activeWeight = array_sum(array_map(
+            fn($prize) => !empty($prize['active']) ? (int) $prize['weight'] : 0,
+            $config['prizes']
+        ));
+        $spins = q_all(
+            'SELECT ws.id, ws.prize_code, ws.prize_title, ws.prize_desc, ws.spun_at, u.full_name, u.email
+             FROM wheel_spins ws LEFT JOIN users u ON u.id = ws.user_id
+             ORDER BY ws.spun_at DESC LIMIT 500'
+        );
+        return [
+            'config' => $config,
+            'stats' => [
+                'total' => (int) q_val('SELECT COUNT(*) FROM wheel_spins'),
+                'customers' => (int) q_val('SELECT COUNT(DISTINCT user_id) FROM wheel_spins'),
+                'last30Days' => (int) q_val('SELECT COUNT(*) FROM wheel_spins WHERE spun_at >= DATE_SUB(NOW(), INTERVAL 30 DAY)'),
+            ],
+            'prizes' => array_map(function ($prize) use ($activeWeight) {
+                $prize['chancePercent'] = !empty($prize['active']) && $activeWeight > 0
+                    ? round((int) $prize['weight'] * 100 / $activeWeight, 2)
+                    : 0;
+                return $prize;
+            }, $config['prizes']),
+            'spins' => array_map(fn($row) => [
+                'id' => $row['id'],
+                'code' => $row['prize_code'],
+                'title' => $row['prize_title'],
+                'description' => $row['prize_desc'],
+                'customerName' => $row['full_name'] ?: ($row['email'] ?: 'Tài khoản đã xóa'),
+                'customerEmail' => $row['email'] ?: '',
+                'createdAt' => iso($row['spun_at']),
+            ], $spins),
+        ];
+    },
+
+    'wheel_save' => function () {
+        need('content');
+        $in = input();
+        $cooldownHours = filter_var($in['cooldownHours'] ?? null, FILTER_VALIDATE_INT);
+        if ($cooldownHours === false || $cooldownHours < 1 || $cooldownHours > 8760) {
+            fail('Thời gian chờ phải từ 1 đến 8.760 giờ.');
+        }
+        $enabled = filter_var($in['enabled'] ?? null, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
+        if ($enabled === null) fail('Trạng thái vòng quay không hợp lệ.');
+        $rawPrizes = $in['prizes'] ?? null;
+        if (!is_array($rawPrizes)) fail('Danh sách phần thưởng không hợp lệ.');
+
+        $defaults = wheel_default_prizes();
+        $byCode = [];
+        foreach ($rawPrizes as $prize) {
+            if (!is_array($prize) || !is_string($prize['code'] ?? null) ||
+                trim($prize['code']) === '' || isset($byCode[$prize['code']])) {
+                fail('Danh sách phần thưởng có mã không hợp lệ hoặc bị trùng.');
+            }
+            $byCode[$prize['code']] = $prize;
+        }
+        if (count($byCode) !== count($defaults)) fail('Không thể thêm hoặc xóa mã quà đang có; hãy tạm dừng quà không dùng.');
+
+        $normalized = [];
+        $hasAvailablePrize = false;
+        foreach ($defaults as $default) {
+            if (!isset($byCode[$default['code']])) fail('Thiếu cấu hình quà ' . $default['code'] . '.');
+            $row = $byCode[$default['code']];
+            foreach (['short', 'sub', 'badge', 'title', 'desc', 'type', 'color', 'colorDark'] as $textKey) {
+                if (!is_string($row[$textKey] ?? null)) fail('Thông tin phần thưởng ' . $default['code'] . ' không hợp lệ.');
+            }
+            $short = trim($row['short']);
+            $sub = trim($row['sub']);
+            $badge = trim($row['badge']);
+            $title = trim($row['title']);
+            $description = trim($row['desc']);
+            $type = $row['type'];
+            $value = filter_var($row['value'] ?? null, FILTER_VALIDATE_INT);
+            $minOrder = filter_var($row['minOrder'] ?? null, FILTER_VALIDATE_INT);
+            $weight = filter_var($row['weight'] ?? null, FILTER_VALIDATE_INT);
+            $active = filter_var($row['active'] ?? null, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
+            $color = strtoupper($row['color']);
+            $colorDark = strtoupper($row['colorDark']);
+
+            if (mb_strlen($short) < 1 || mb_strlen($short) > 18 || mb_strlen($sub) > 18 ||
+                mb_strlen($badge) < 1 || mb_strlen($badge) > 12 || mb_strlen($title) < 3 || mb_strlen($title) > 160 ||
+                mb_strlen($description) > 290) {
+                fail('Nhãn, tên quà hoặc mô tả phần thưởng không hợp lệ.');
+            }
+            if (!in_array($type, ['percent', 'amount', 'gift'], true) || $value === false ||
+                ($type === 'percent' && ($value < 1 || $value > 100)) ||
+                ($type === 'amount' && ($value < 1 || $value > 5000000)) ||
+                ($type === 'gift' && $value !== 0)) {
+                fail('Giá trị hoặc loại phần thưởng ' . $default['code'] . ' không hợp lệ.');
+            }
+            if ($minOrder === false || $minOrder < 0 || $minOrder > 50000000 ||
+                $weight === false || $weight < 0 || $weight > 10000 || $active === null ||
+                !preg_match('/^#[0-9A-F]{6}$/', $color) || !preg_match('/^#[0-9A-F]{6}$/', $colorDark)) {
+                fail('Điều kiện, trọng số, trạng thái hoặc màu phần thưởng ' . $default['code'] . ' không hợp lệ.');
+            }
+            if ($active && $weight > 0) $hasAvailablePrize = true;
+            $normalized[] = [
+                'code' => $default['code'],
+                'short' => $short,
+                'sub' => $sub,
+                'badge' => $badge,
+                'title' => $title,
+                'type' => $type,
+                'value' => $value,
+                'minOrder' => $minOrder,
+                'desc' => $description,
+                'color' => $color,
+                'colorDark' => $colorDark,
+                'weight' => $weight,
+                'active' => $active,
+            ];
+        }
+        if (!$hasAvailablePrize) fail('Cần có ít nhất một phần thưởng đang bật với trọng số lớn hơn 0.');
+
+        $pdo = db();
+        $pdo->beginTransaction();
+        try {
+            system_settings_save([
+                'wheel_enabled' => $enabled ? '1' : '0',
+                'wheel_cooldown_hours' => (string) $cooldownHours,
+                'wheel_prizes' => j($normalized),
+            ]);
+            $pdo->commit();
+        } catch (Throwable $error) {
+            if ($pdo->inTransaction()) $pdo->rollBack();
+            throw $error;
+        }
+        audit(
+            'content',
+            'Cập nhật vòng quay ưu đãi',
+            'Vòng quay ưu đãi',
+            ($enabled ? 'Đang bật' : 'Đã tạm dừng') . ' · ' . $cooldownHours . ' giờ giữa hai lượt',
+            $enabled ? 'success' : 'warning'
+        );
         return true;
     },
 
