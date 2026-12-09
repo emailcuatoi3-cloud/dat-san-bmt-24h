@@ -24,7 +24,7 @@ function auth_layout(string $title, string $subtitle, callable $children, string
           <span data-i18n-en="BUON MA THUOT SPORTS BOOKING" class="mt-0.5 text-xs font-semibold text-primary-400 tracking-wider">ĐẶT SÂN THỂ THAO BUÔN MA THUỘT</span>
         </div>
       </a>
-      <div class="max-w-md">
+      <div class="min-w-0">
         <h2 class="auth-photo-heading font-heading text-3xl font-extrabold leading-tight xl:text-4xl"><?= e($side[0]) ?></h2>
         <p class="auth-photo-text mt-4 text-sm leading-relaxed"><?= e($side[1]) ?></p>
         <ul class="mt-6 space-y-3">
@@ -133,7 +133,7 @@ function owner_request_extra_fields(string $prefix): void
       <p class="text-sm font-semibold text-foreground-900">
         <span class="text-primary-600 group-hover:underline">Bấm để chọn nhiều ảnh</span> hoặc kéo thả vào khung này
       </p>
-      <p class="mt-1 text-xs text-foreground-500 max-w-lg leading-relaxed">
+      <p class="mt-1 text-xs text-foreground-500 leading-relaxed">
         Khuyên dùng tải từ 2 - 5 ảnh: Ảnh toàn cảnh sân, mặt cỏ/mặt thảm, khán đài, đèn chiếu sáng hoặc quầy dịch vụ để duyệt nhanh hơn.
       </p>
     </div>

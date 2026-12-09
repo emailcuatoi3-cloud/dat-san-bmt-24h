@@ -177,7 +177,7 @@ function notify_admins(
          LEFT JOIN admin_roles r ON r.`key` = a.role_key
          WHERE u.role = 'admin' AND u.status = 'active'"
     );
-    $legacyMap = ['invoices' => 'payments', 'promotions' => 'content', 'audit' => 'settings', 'owners' => 'accounts'];
+    $legacyMap = ['invoices' => 'payments', 'audit' => 'settings', 'owners' => 'accounts'];
 
     foreach ($admins as $adm) {
         if ($requiredModule !== null && $requiredModule !== '') {

@@ -314,7 +314,8 @@ const ADMIN_MODULES = [
     ['key' => 'bookings', 'label' => 'Quản lý đơn đặt sân', 'description' => 'Theo dõi, duyệt hoặc từ chối đơn đặt sân.', 'icon' => 'ri-calendar-check-line'],
     ['key' => 'payments', 'label' => 'Thanh toán & đối soát', 'description' => 'Giao dịch toàn hệ thống, đối soát chuyển tiền chủ sân và yêu cầu hoàn tiền.', 'icon' => 'ri-bank-card-line'],
     ['key' => 'moderation', 'label' => 'Đánh giá & khiếu nại', 'description' => 'Kiểm duyệt đánh giá và xử lý khiếu nại vi phạm.', 'icon' => 'ri-shield-check-line', 'danger' => true],
-    ['key' => 'content', 'label' => 'Nội dung & khuyến mãi', 'description' => 'Quản lý banner, tin tức, FAQ và mã giảm giá.', 'icon' => 'ri-article-line'],
+    ['key' => 'content', 'label' => 'Quản lý nội dung', 'description' => 'Quản lý banner, tin tức, FAQ và chính sách.', 'icon' => 'ri-article-line'],
+    ['key' => 'promotions', 'label' => 'Mã giảm giá', 'description' => 'Quản lý mã giảm giá và theo dõi hiệu quả khuyến mãi toàn hệ thống.', 'icon' => 'ri-coupon-3-line'],
     ['key' => 'categories', 'label' => 'Danh mục', 'description' => 'Quản lý loại sân, tiện ích và khu vực.', 'icon' => 'ri-price-tag-3-line'],
     ['key' => 'reports', 'label' => 'Báo cáo', 'description' => 'Thống kê doanh thu toàn hệ thống và xuất Excel.', 'icon' => 'ri-bar-chart-2-line'],
     ['key' => 'ai', 'label' => 'Quản lý AI', 'description' => 'Cấu hình trợ lý chatbot AI và kịch bản trả lời tự động.', 'icon' => 'ri-robot-2-line'],
@@ -333,7 +334,7 @@ function admin_access(): array
     $row = q_one('SELECT r.`key`, r.name, r.permissions FROM admin_role_assignments a JOIN admin_roles r ON r.`key` = a.role_key WHERE a.user_id = ?', [$u['id']]);
     if ($row) {
         $rawPerms = jd($row['permissions']);
-        $legacyMap = ['invoices' => 'payments', 'promotions' => 'content', 'audit' => 'settings', 'owners' => 'accounts'];
+        $legacyMap = ['invoices' => 'payments', 'audit' => 'settings', 'owners' => 'accounts'];
         foreach ($legacyMap as $old => $new) {
             if (in_array($old, $rawPerms, true) && !in_array($new, $rawPerms, true)) $rawPerms[] = $new;
         }

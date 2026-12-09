@@ -27,7 +27,7 @@ render_page([
     <div class="mx-auto w-full max-w-5xl text-center">
       <span class="inline-flex items-center gap-2 rounded-full border border-white/25 bg-white/10 px-4 py-1.5 text-xs font-semibold text-white backdrop-blur-sm"><span class="h-1.5 w-1.5 rounded-full bg-accent-400"></span>Nền tảng đặt sân thể thao tại Buôn Ma Thuột</span>
       <h1 class="mt-5 font-heading text-3xl font-extrabold leading-tight text-white sm:text-4xl lg:text-5xl lg:leading-tight">Đặt sân thể thao nhanh chóng tại Buôn Ma Thuột</h1>
-      <p class="mx-auto mt-4 max-w-2xl text-sm leading-relaxed text-white/80 md:text-base">Tìm kiếm, lựa chọn và đặt sân bóng đá, sân cầu lông chỉ trong vài thao tác.</p>
+      <p class="mx-auto mt-4 text-sm leading-relaxed text-white/80 md:text-base">Tìm kiếm, lựa chọn và đặt sân bóng đá, sân cầu lông chỉ trong vài thao tác.</p>
       <?php if ($banner): ?>
         <a href="<?= e($banner['link_url'] ? url($banner['link_url']) : '#') ?>" class="mx-auto mt-4 inline-flex max-w-full items-center gap-2 rounded-full bg-accent-500 px-4 py-1.5 text-xs font-bold"><i class="ri-coupon-3-line" aria-hidden="true"></i><span class="truncate"><?= e($banner['title']) ?> — <?= e($banner['summary']) ?></span></a>
       <?php endif; ?>
@@ -85,7 +85,7 @@ render_page([
 <!-- ========== DANH MỤC ========== -->
 <section class="w-full px-4 md:px-8 pt-10 pb-12 md:pt-12 md:pb-16">
   <div class="mx-auto w-full max-w-[1280px]">
-    <div class="text-center max-w-2xl mx-auto">
+    <div class="text-center mx-auto">
       <span class="inline-flex items-center gap-2 rounded-full bg-primary-50 px-3 py-1 text-xs font-semibold uppercase tracking-wide text-primary-700"><span class="w-1.5 h-1.5 rounded-full bg-primary-500"></span>Danh mục</span>
       <h2 class="mt-3 text-2xl md:text-3xl font-bold text-foreground-950">Chọn môn thể thao của bạn</h2>
       <p class="mt-3 text-sm md:text-base text-foreground-600">Hai loại hình phổ biến nhất tại Buôn Ma Thuột, tất cả đều có sẵn khung giờ để bạn lựa chọn.</p>
@@ -103,7 +103,7 @@ render_page([
               <span class="w-10 h-10 flex items-center justify-center rounded-md bg-primary-500 text-white"><i class="<?= $cat[5] ?> text-lg" aria-hidden="true"></i></span>
               <div><h3 class="font-heading text-lg md:text-xl font-bold text-white"><?= e($cat[0]) ?></h3><p class="text-xs font-medium text-white/85"><?= e($cat[2]) ?> đang hoạt động</p></div>
             </div>
-            <p class="mt-3 max-w-md text-sm leading-relaxed text-white/90"><?= e($cat[1]) ?></p>
+            <p class="mt-3 text-sm leading-relaxed text-white/90"><?= e($cat[1]) ?></p>
             <span class="mt-4 inline-flex items-center gap-1.5 text-sm font-semibold text-white">Khám phá ngay<i class="ri-arrow-right-line transition-transform group-hover:translate-x-1" aria-hidden="true"></i></span>
           </div>
         </a>
@@ -154,7 +154,7 @@ render_page([
 <!-- ========== QUY TRÌNH ========== -->
 <section class="w-full border-y border-background-200 bg-primary-50 px-4 md:px-8 py-10 md:py-14">
   <div class="mx-auto w-full max-w-[1280px]">
-    <div class="max-w-2xl">
+    <div class="min-w-0">
       <span class="inline-flex items-center gap-2 rounded-full bg-primary-500/15 px-3 py-1 text-xs font-semibold uppercase tracking-wide text-primary-700"><span class="w-1.5 h-1.5 rounded-full bg-primary-500"></span>Quy trình đặt sân</span>
       <h2 class="mt-3 text-2xl md:text-3xl font-bold text-foreground-950">Chỉ 3 bước để có sân chơi</h2>
       <p class="mt-3 text-sm md:text-base leading-relaxed text-foreground-600">Không cần gọi điện hỏi từng sân. Mọi thông tin về giá, khung giờ và tiện ích đều có sẵn trên nền tảng.</p>
@@ -182,12 +182,12 @@ render_page([
 <section class="w-full px-4 md:px-8 py-10 md:py-14">
   <div class="mx-auto w-full max-w-[1280px]">
     <div class="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
-      <div class="max-w-2xl">
+      <div class="min-w-0 flex-1">
         <span class="inline-flex items-center gap-2 rounded-full bg-primary-50 px-3 py-1 text-xs font-semibold uppercase tracking-wide text-primary-700"><span class="w-1.5 h-1.5 rounded-full bg-primary-500"></span>Người chơi nói gì</span>
         <h2 class="mt-3 text-2xl md:text-3xl font-bold text-foreground-950">Hơn 1.200 lượt đặt sân mỗi tháng</h2>
         <p class="mt-3 text-sm md:text-base leading-relaxed text-foreground-600">Đánh giá thực tế từ các đội bóng và nhóm cầu lông đang sử dụng nền tảng tại Buôn Ma Thuột.</p>
       </div>
-      <div class="flex items-center gap-3 rounded-lg border border-background-200 bg-white px-4 py-3">
+      <div class="flex shrink-0 items-center gap-3 rounded-lg border border-background-200 bg-white px-4 py-3">
         <span class="font-heading text-2xl font-extrabold text-foreground-950">4.8</span>
         <div><div class="flex items-center gap-0.5 text-accent-500"><?= str_repeat('<i class="ri-star-fill text-sm" aria-hidden="true"></i>', 5) ?></div><p class="text-xs text-foreground-500">Dựa trên 685 đánh giá</p></div>
       </div>
@@ -284,12 +284,12 @@ render_page([
       <div class="absolute -right-16 -top-16 h-56 w-56 rounded-full bg-primary-500/20"></div>
       <div class="absolute -bottom-20 right-24 h-48 w-48 rounded-full bg-accent-500/15"></div>
       <div class="relative flex flex-col gap-6 md:flex-row md:items-center md:justify-between">
-        <div class="max-w-2xl">
+        <div class="min-w-0 flex-1">
           <span class="inline-flex items-center gap-2 rounded-full border border-primary-300/60 bg-primary-500/15 px-3 py-1 text-xs font-semibold uppercase tracking-wide text-primary-800"><i class="ri-calendar-check-line" aria-hidden="true"></i>Đặt sân hôm nay</span>
           <h2 class="mt-3 font-heading text-2xl font-extrabold leading-tight text-foreground-950 md:text-3xl">Đội của bạn đã sẵn sàng ra sân?</h2>
           <p class="mt-3 text-sm leading-relaxed text-foreground-800 md:text-base">Giữ sân trước 2 phút, chọn khung giờ đẹp nhất trong tuần và nhận xác nhận từ chủ sân ngay sau đó.</p>
         </div>
-        <div class="flex flex-col gap-3 sm:flex-row">
+        <div class="flex shrink-0 flex-col gap-3 sm:flex-row">
           <a href="<?= url('/tim-san') ?>" class="whitespace-nowrap rounded-md bg-foreground-950 px-5 py-3 text-center text-sm font-semibold text-background-50 transition-colors hover:bg-foreground-900">Tìm sân trống</a>
           <a href="<?= url('/dat-san') ?>" class="whitespace-nowrap rounded-md bg-primary-500 px-5 py-3 text-center text-sm font-bold text-white transition-colors hover:bg-primary-600">Đặt sân nhanh</a>
         </div>

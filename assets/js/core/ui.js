@@ -261,7 +261,7 @@ export function emptyState(icon, title, desc = '', actionHtml = '') {
   return `<div class="flex flex-col items-center justify-center rounded-lg border border-dashed border-background-300 bg-background-100 px-6 py-12 text-center">
     <span class="flex h-14 w-14 items-center justify-center rounded-full bg-primary-50 text-primary-600"><i class="${icon} text-2xl" aria-hidden="true"></i></span>
     <p class="mt-4 font-heading text-base font-bold text-foreground-950">${esc(title)}</p>
-    ${desc ? `<p class="mt-1.5 max-w-md text-sm leading-relaxed text-foreground-600">${esc(desc)}</p>` : ''}
+    ${desc ? `<p class="mt-1.5 text-sm leading-relaxed text-foreground-600">${esc(desc)}</p>` : ''}
     ${actionHtml ? `<div class="mt-5">${actionHtml}</div>` : ''}
   </div>`;
 }

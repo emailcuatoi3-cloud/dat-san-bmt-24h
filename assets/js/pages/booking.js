@@ -2164,7 +2164,7 @@ async function openVoucherModal() {
       if (item.startDate && item.endDate) {
         chips.push(`<span class="inline-flex items-center gap-1 rounded bg-background-100 px-2 py-0.5 text-[11px] text-foreground-700"><i class="ri-calendar-2-line text-primary-600"></i>${safeFormatShortDate(item.startDate)} – ${safeFormatShortDate(item.endDate)}</span>`);
       } else if (item.endDate) {
-        chips.push(`<span class="inline-flex items-center gap-1 rounded bg-background-100 px-2 py-0.5 text-[11px] text-foreground-700"><i class="ri-time-line text-primary-600"></i>HSD: ${safeFormatShortDate(item.endDate)}</span>`);
+        chips.push(`<span class="inline-flex items-center gap-1 rounded bg-background-100 px-2 py-0.5 text-[11px] text-foreground-700"><i class="ri-time-line text-primary-600"></i>Hạn sử dụng: ${safeFormatShortDate(item.endDate)}</span>`);
       }
       if (item.minOrder > 0) {
         chips.push(`<span class="inline-flex items-center gap-1 rounded bg-background-100 px-2 py-0.5 text-[11px] text-foreground-700"><i class="ri-shopping-bag-3-line text-primary-600"></i>Đơn từ ${formatVnd(item.minOrder)}</span>`);
@@ -2631,7 +2631,7 @@ function renderStep3() {
           <i class="ri-close-circle-line text-3xl" aria-hidden="true"></i>
         </div>
         <h2 class="mt-4 font-heading text-xl font-extrabold text-foreground-950">${b.approvedAt ? 'Thanh toán thất bại — Đơn đã bị hủy' : 'Đơn đặt sân đã bị hủy'}</h2>
-        <p class="mt-2 max-w-md mx-auto text-sm leading-relaxed text-foreground-600">
+        <p class="mt-2 mx-auto text-sm leading-relaxed text-foreground-600">
           ${esc(b.cancelReason || b.rejectReason || 'Đã hết thời gian 15 phút chuyển cọc hoặc chủ sân đã từ chối yêu cầu.')}
         </p>
         <div class="mt-4 mx-auto max-w-md rounded-lg border border-background-200 bg-background-50 px-4 py-3 text-left text-xs space-y-1.5">
@@ -2664,11 +2664,11 @@ function renderStep3() {
           <i class="ri-time-line text-3xl animate-pulse" aria-hidden="true"></i>
         </div>
         <h2 class="mt-4 font-heading text-xl font-extrabold text-foreground-950">Yêu cầu đặt sân đã gửi — Đang chờ chủ sân duyệt</h2>
-        <p class="mt-2 max-w-md mx-auto text-sm leading-relaxed text-foreground-600">
+        <p class="mt-2 mx-auto text-sm leading-relaxed text-foreground-600">
           Chủ sân đang kiểm tra và duyệt lịch đặt sân. Ngay khi chủ sân duyệt, hệ thống sẽ mở mã VietQR để bạn chuyển cọc trong vòng <b>15 phút</b>.
         </p>
 
-        <div class="mt-5 rounded-lg border border-accent-200 bg-accent-50/70 p-3.5 text-xs text-accent-900 max-w-md mx-auto flex items-center justify-center gap-2">
+        <div class="mt-5 rounded-lg border border-accent-200 bg-accent-50/70 p-3.5 text-xs text-accent-900 flex items-center justify-center gap-2">
           <i class="ri-loader-4-line animate-spin text-base text-accent-700" aria-hidden="true"></i>
           <span>Hệ thống đang kết nối với chủ sân... Màn hình sẽ tự động mở mã chuyển cọc ngay khi được duyệt.</span>
         </div>
@@ -2702,14 +2702,14 @@ function renderStep3() {
   const row = (dt, dd) => `<div class="flex items-start justify-between gap-4 px-4 py-3 text-sm"><dt class="text-foreground-500">${dt}</dt><dd class="text-right font-medium text-foreground-950">${dd}</dd></div>`;
 
   $('#step-body').innerHTML = `
-    <div class="flex flex-wrap items-center justify-between gap-3">
-      <div>
+    <div class="flex flex-col items-start justify-between gap-3 sm:flex-row sm:items-center">
+      <div class="min-w-0 flex-1">
         <h2 class="flex items-center gap-2 font-heading text-lg font-bold text-foreground-950">
           <i class="ri-checkbox-circle-fill text-primary-600 text-xl" aria-hidden="true"></i>Chủ sân đã duyệt — Chuyển khoản cọc
         </h2>
         <p class="mt-1 text-sm text-foreground-600">Vui lòng chuyển cọc trong vòng <b>15 phút</b> để hoàn tất giữ sân. Quá 15 phút chưa cọc, hệ thống sẽ tự động hủy sân.</p>
       </div>
-      <span data-countdown class="flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-bold ${expired ? 'bg-accent-100 text-accent-900 border border-accent-300' : 'bg-accent-50 text-accent-900 border border-accent-300 animate-pulse'}">
+      <span data-countdown class="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-bold ${expired ? 'bg-accent-100 text-accent-900 border border-accent-300' : 'bg-accent-50 text-accent-900 border border-accent-300 animate-pulse'}">
         <i class="ri-time-line" aria-hidden="true"></i>${expired ? 'Đã hết giờ chuyển cọc' : `Thời gian cọc còn lại: ${formatCountdown(secondsLeft)}`}
       </span>
     </div>
@@ -3090,7 +3090,7 @@ function showTicket(b) {
         <h1 class="mt-4 font-heading text-2xl font-extrabold text-foreground-950">
           ${confirmed ? 'Đã giữ sân thành công cho bạn!' : 'Đã nhận cọc — Đang chờ chủ sân duyệt'}
         </h1>
-        <p class="mt-2 max-w-md text-sm leading-relaxed text-foreground-600">
+        <p class="mt-2 text-sm leading-relaxed text-foreground-600">
           ${confirmed
       ? 'Chủ sân đã xác nhận và duyệt đơn đặt sân của bạn. Vé điện tử bên dưới là căn cứ check-in tại sân — bạn chỉ cần trả phần còn lại khi ra sân.'
       : 'Hệ thống đã ghi nhận khoản cọc của bạn và gửi yêu cầu tới chủ sân. Khi chủ sân duyệt đơn, thông báo giữ sân chính thức và vé QR check-in sẽ được kích hoạt tại đây.'}
@@ -3141,7 +3141,7 @@ function showTicket(b) {
       <!-- Bảng giá rõ ràng, tối ưu chi tiết -->
       <div class="mt-4 rounded-lg border border-background-200 bg-background-50 p-4">
         <dl class="space-y-3 text-sm">
-          <div class="flex items-start justify-between gap-4"><dt class="text-foreground-500">Địa chỉ sân</dt><dd class="max-w-[62%] text-right text-foreground-800">${esc(b.address)}</dd></div>
+          <div class="flex items-start justify-between gap-4"><dt class="shrink-0 whitespace-nowrap text-foreground-500">Địa chỉ sân</dt><dd class="min-w-0 flex-1 text-right text-foreground-800">${esc(b.address)}</dd></div>
           <div class="flex items-start justify-between gap-4"><dt class="text-foreground-500">Người đặt</dt><dd class="text-right text-foreground-950">${esc(b.customerName)}<span class="block text-xs text-foreground-500">${esc(b.customerPhone)}</span></dd></div>
           <div class="flex items-start justify-between gap-4"><dt class="text-foreground-500">Tổng tiền sân</dt><dd class="text-right font-bold text-foreground-950">${formatVnd(b.totalPrice)}</dd></div>
           <div class="flex items-start justify-between gap-4">
