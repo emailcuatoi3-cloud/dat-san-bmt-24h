@@ -153,6 +153,73 @@ function booking_by_code(string $code): ?array
     return $row ? map_booking($row) : null;
 }
 
+function parse_promo_codes_input(array $arr = [], string $single = ''): array
+{
+    $raw = $arr;
+    if ($single !== '') {
+        foreach (explode(',', $single) as $part) {
+            $raw[] = $part;
+        }
+    }
+    $out = [];
+    foreach ($raw as $item) {
+        $c = strtoupper(preg_replace('/[^A-Za-z0-9]/', '', (string) $item));
+        if ($c !== '' && !in_array($c, $out, true)) {
+            $out[] = $c;
+        }
+        if (count($out) >= 5) break;
+    }
+    return $out;
+}
+
+/** Kiểm tra và tính tổng giảm giá khi áp dụng 1 hoặc nhiều mã giảm giá (tính nối tiếp, không vượt subtotal). */
+function evaluate_booking_promos(array $codes, array $court, string $date, string $start, int $subtotal, bool $strict = true): array
+{
+    $appliedList = [];
+    $validCodes = [];
+    $totalDiscount = 0;
+    $remaining = max(0, $subtotal);
+
+    foreach ($codes as $code) {
+        $promo = find_active_promo($code);
+        if (!$promo) {
+            if ($strict) fail("Mã {$code} không tồn tại hoặc đã ngừng áp dụng.");
+            continue;
+        }
+        if ($promo['ownerId'] && $court['ownerId'] && (int) $promo['ownerId'] !== (int) $court['ownerId']) {
+            if ($strict) fail("Mã {$code} chỉ áp dụng cho sân của " . ($promo['ownerName'] ?: 'chủ sân khác') . '.');
+            continue;
+        }
+        $err = promo_check($promo, $date, $start, $subtotal);
+        if ($err) {
+            if ($strict) fail("Mã {$code}: {$err}");
+            continue;
+        }
+        if ($remaining <= 0) {
+            if ($strict) fail("Đơn hàng đã được giảm tối đa, không thể cộng thêm mã {$code}.");
+            continue;
+        }
+        $disc = promo_discount($promo, $remaining);
+        if ($disc <= 0) {
+            if ($strict) fail("Mã {$code} chưa giảm thêm được giá trị nào cho đơn này.");
+            continue;
+        }
+        $totalDiscount += $disc;
+        $remaining = max(0, $subtotal - $totalDiscount);
+        $validCodes[] = $promo['code'];
+        $appliedList[] = [
+            'promotion' => $promo,
+            'discount' => $disc,
+        ];
+    }
+
+    return [
+        'appliedList' => $appliedList,
+        'codes' => $validCodes,
+        'discount' => $totalDiscount,
+    ];
+}
+
 run_api([
     // Khung giờ đã bị chiếm + khung giờ chủ sân khóa trong 1 ngày (hoặc cả chu kỳ cố định)
     'availability' => function () {
@@ -240,9 +307,9 @@ run_api([
         return $promos;
     },
 
-    // Kiểm tra mã giảm giá cho đơn đang đặt
+    // Kiểm tra mã giảm giá cho đơn đang đặt (hỗ trợ 1 hoặc nhiều mã cùng lúc)
     'check_promo' => function () {
-        $code = strtoupper(preg_replace('/[^A-Za-z0-9]/', '', in_str('code')));
+        $codes = parse_promo_codes_input(in_arr('codes'), in_str('code'));
         $court = find_court(in_str('courtSlug'));
         $date = in_str('date');
         $start = in_str('startSlot');
@@ -258,17 +325,20 @@ run_api([
         if (!in_array($recurringWeeks, [4, 8, 12], true)) $recurringWeeks = 4;
         $sessions = ($bookingType === 'recurring') ? (count($recurringWeekdays) * $recurringWeeks) : 1;
 
-        if (!$code) fail('Vui lòng nhập mã giảm giá.');
+        if (!$codes) fail('Vui lòng nhập mã giảm giá.');
         if (!$court || !$start) fail('Hãy chọn sân và khung giờ trước khi áp dụng mã.');
-        $promo = find_active_promo($code);
-        if (!$promo) fail('Mã không tồn tại hoặc đã ngừng áp dụng.');
-        if ($promo['ownerId'] && $court['ownerId'] && $promo['ownerId'] !== $court['ownerId']) fail('Mã này chỉ áp dụng cho sân của ' . $promo['ownerName'] . '.');
         $parsedExtras = resolve_booking_extras(in_arr('extras'), $court);
         $courtFee = court_price($court, $start, $duration, $fieldType, $spaceType, $bookingType, $sessions);
         $subtotal = $courtFee + $parsedExtras['total'];
-        $err = promo_check($promo, $date, $start, $subtotal);
-        if ($err) fail($err);
-        return ['promotion' => $promo, 'discount' => promo_discount($promo, $subtotal)];
+
+        $eval = evaluate_booking_promos($codes, $court, $date, $start, $subtotal, true);
+        $first = $eval['appliedList'][0] ?? null;
+        return [
+            'promotion' => $first ? $first['promotion'] : null,
+            'discount' => $eval['discount'],
+            'appliedList' => $eval['appliedList'],
+            'codes' => $eval['codes'],
+        ];
     },
 
     // Tra cứu mã ưu đãi (dùng cho ô nhập mã ưu đãi mới trên trang /uu-dai)
@@ -489,15 +559,10 @@ run_api([
         $extrasTotal = $parsedExtras['total'];
         $courtFee = court_price($court, $start, $duration, $actualFieldType, $spaceType, $bookingType, $sessions);
         $subtotal = $courtFee + $extrasTotal;
-        $discount = 0;
-        $promoCode = null;
-        if ($code = strtoupper(in_str('promoCode'))) {
-            $promo = find_active_promo($code);
-            if ($promo && !promo_check($promo, $date, $start, $subtotal)) {
-                $discount = promo_discount($promo, $subtotal);
-                $promoCode = $promo['code'];
-            }
-        }
+        $reqCodes = parse_promo_codes_input(in_arr('promoCodes'), in_str('promoCode'));
+        $evalPromo = $reqCodes ? evaluate_booking_promos($reqCodes, $court, $date, $start, $subtotal, false) : ['discount' => 0, 'codes' => [], 'appliedList' => []];
+        $discount = $evalPromo['discount'];
+        $promoCode = $evalPromo['codes'] ? implode(',', $evalPromo['codes']) : null;
         $total = max(0, $subtotal - $discount);
         $deposit = $mode === 'full' ? $total : calc_deposit($total);
         $u = current_user();
@@ -544,6 +609,12 @@ run_api([
                 q('UPDATE owner_services SET stock = GREATEST(0, stock - ?) WHERE id = ?', [$qty, $it['id']]);
             } elseif (!empty($it['id'])) {
                 q('UPDATE owner_services SET stock = GREATEST(0, stock - ?) WHERE id = ?', [$qty, $it['id']]);
+            }
+        }
+        // Đánh dấu voucher trong ví cá nhân là đã sử dụng
+        if ($u && !empty($evalPromo['codes'])) {
+            foreach ($evalPromo['codes'] as $usedCode) {
+                q("UPDATE user_vouchers SET status = 'used' WHERE user_id = ? AND UPPER(code) = ? AND status = 'available'", [$u['id'], $usedCode]);
             }
         }
         $created = booking_by_code($bookingCode);

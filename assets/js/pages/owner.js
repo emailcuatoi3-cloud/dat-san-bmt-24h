@@ -190,7 +190,7 @@ async function syncOwnerRealtime() {
             title: `Đơn mới chờ duyệt #${b.code}`,
             body: msg,
             meta: { bookingCode: b.code },
-          }, { anchorEl: ownerBell, onClick: openThisBooking, durationMs: 2000 });
+          }, { anchorEl: ownerBell, onClick: openThisBooking, durationMs: 6500 });
           playNotifTone(587.33);
           triggerBrowserPush(`Đơn mới chờ duyệt #${b.code}`, msg, openThisBooking, b.id);
           addLiveNotif('new', `Đơn mới #${b.code}`, msg, b);
@@ -203,7 +203,7 @@ async function syncOwnerRealtime() {
             title: `${who} #${b.code}`,
             body: msg,
             meta: { bookingCode: b.code },
-          }, { anchorEl: ownerBell, onClick: openThisBooking, durationMs: 2000 });
+          }, { anchorEl: ownerBell, onClick: openThisBooking, durationMs: 6500 });
           playNotifTone(392.0);
           triggerBrowserPush(`${who} #${b.code}`, msg, openThisBooking, b.id);
           addLiveNotif('cancel', `${who} #${b.code}`, msg, b);
@@ -215,7 +215,7 @@ async function syncOwnerRealtime() {
             title: `Đã nhận thanh toán #${b.code}`,
             body: msg,
             meta: { bookingCode: b.code },
-          }, { anchorEl: ownerBell, onClick: openThisBooking, durationMs: 2000 });
+          }, { anchorEl: ownerBell, onClick: openThisBooking, durationMs: 6500 });
           playNotifTone(659.25);
           triggerBrowserPush(`Đã nhận thanh toán #${b.code}`, msg, openThisBooking, b.id);
           addLiveNotif('paid', `Đã nhận cọc #${b.code}`, msg, b);

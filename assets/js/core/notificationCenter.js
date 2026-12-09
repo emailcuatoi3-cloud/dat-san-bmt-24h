@@ -100,9 +100,9 @@ let flyoutTimer = 0;
 let flyoutRemoveTimer = 0;
 
 /**
- * Hiển thị thẻ thông báo đẩy nhỏ trong 2 giây ngay bên dưới biểu tượng chuông thông báo.
+ * Hiển thị thẻ thông báo đẩy nhỏ ngay bên dưới biểu tượng chuông thông báo.
  */
-export function showBellFlyoutPush(item, { anchorEl = null, onClick = null, durationMs = 2000 } = {}) {
+export function showBellFlyoutPush(item, { anchorEl = null, onClick = null, durationMs = 6500 } = {}) {
   if (!item) return;
   const keys = flyoutDedupKeys(item);
   if (keys.some((k) => wasFlyoutShown(k))) return;
@@ -142,7 +142,7 @@ export function showBellFlyoutPush(item, { anchorEl = null, onClick = null, dura
   box.innerHTML = `
     <div style="right:${caretRight}px" class="pointer-events-none absolute -top-1.5 h-3 w-3 rotate-45 border-l border-t border-red-300 bg-background-50"></div>
     <div class="relative overflow-hidden rounded-xl border border-red-300 bg-background-50 text-foreground-900 shadow-2xl">
-      <button type="button" data-flyout-click class="flex w-full cursor-pointer items-start gap-2.5 p-3 text-left transition-colors hover:bg-background-100/70">
+      <button type="button" data-flyout-click class="flex w-full cursor-pointer items-start gap-2.5 p-3 pr-8 text-left transition-colors hover:bg-background-100/70">
         <span class="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border ${meta.badgeCls}">
           <i class="${meta.icon} text-base" aria-hidden="true"></i>
         </span>
@@ -151,9 +151,12 @@ export function showBellFlyoutPush(item, { anchorEl = null, onClick = null, dura
             <span class="h-2 w-2 shrink-0 rounded-full bg-red-500 animate-pulse"></span>
             <span class="text-[10px] font-extrabold uppercase tracking-wider text-red-600">Thông báo mới</span>
           </div>
-          <p class="mt-0.5 truncate text-xs font-bold text-foreground-950">${esc(item.title || '')}</p>
-          ${item.body ? `<p class="mt-0.5 line-clamp-2 text-[11px] leading-snug text-foreground-600">${esc(item.body)}</p>` : ''}
+          <p class="mt-0.5 text-xs font-bold text-foreground-950 leading-snug">${esc(item.title || '')}</p>
+          ${item.body ? `<p class="mt-0.5 text-[11px] leading-snug text-foreground-600">${esc(item.body)}</p>` : ''}
         </div>
+      </button>
+      <button type="button" data-flyout-close aria-label="Đóng thông báo" class="absolute right-1.5 top-1.5 flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-foreground-400 transition-colors hover:bg-background-200 hover:text-foreground-800">
+        <i class="ri-close-line text-sm" aria-hidden="true"></i>
       </button>
       <div class="h-[3px] w-full bg-background-200/70">
         <div class="notif-flyout-bar h-full bg-red-500" style="animation-duration:${durationMs}ms"></div>
@@ -181,7 +184,11 @@ export function showBellFlyoutPush(item, { anchorEl = null, onClick = null, dura
   });
   box.addEventListener('mouseleave', () => {
     box.classList.remove('notif-flyout-paused');
-    flyoutTimer = setTimeout(dismiss, 900);
+    flyoutTimer = setTimeout(dismiss, 2200);
+  });
+  box.querySelector('[data-flyout-close]')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    dismiss();
   });
   box.querySelector('[data-flyout-click]')?.addEventListener('click', async () => {
     dismiss();
@@ -368,7 +375,7 @@ export async function fetchNotifications({ scope = 'all', limit = 40, force = fa
       const alertList = !quiet && newlyArrived.length ? newlyArrived : freshOnFirstLoad;
       if (alertList.length > 0) {
         const top = alertList[0];
-        showBellFlyoutPush(top, { durationMs: 2000 });
+        showBellFlyoutPush(top, { durationMs: 6500 });
         playNotifTone(top.meta?.kind === 'hold_5m' ? 659.25 : 587.33);
         triggerBrowserPush(top.title, top.body, () => {
           if (top.link) window.location.href = url(top.link);

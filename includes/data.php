@@ -215,6 +215,7 @@ function map_booking(array $r): array
         'baseTotal' => (int) $r['base_total'],
         'discount' => (int) $r['discount_amount'],
         'promoCode' => $r['promo_code'],
+        'promoCodes' => array_values(array_filter(array_map('trim', explode(',', (string) ($r['promo_code'] ?? ''))))),
         'totalPrice' => (int) $r['total_price'],
         'depositAmount' => (int) $r['deposit_amount'],
         'extras' => jd($r['extras']),
@@ -1015,16 +1016,19 @@ function map_promotion(array $r): array
 
 function promo_used_count(string $code): int
 {
-    return (int) q_val("SELECT COUNT(*) FROM bookings WHERE promo_code = ? AND status <> 'cancelled'", [$code]);
+    $c = strtoupper(trim($code));
+    if ($c === '') return 0;
+    return (int) q_val("SELECT COUNT(*) FROM bookings WHERE FIND_IN_SET(?, REPLACE(UPPER(COALESCE(promo_code, '')), ' ', '')) > 0 AND status <> 'cancelled'", [$c]);
 }
 
 /** Đếm tổng số lượng mã đã được người dùng nhận (lưu vào ví) hoặc dùng đặt sân */
 function promo_claimed_count(string $code): int
 {
     $code = strtoupper(trim($code));
+    if ($code === '') return 0;
     $saved = (int) q_val("SELECT COUNT(*) FROM user_vouchers WHERE UPPER(code) = ?", [$code]);
     $directBookings = (int) q_val("SELECT COUNT(*) FROM bookings b
-                                   WHERE UPPER(b.promo_code) = ?
+                                   WHERE FIND_IN_SET(?, REPLACE(UPPER(COALESCE(b.promo_code, '')), ' ', '')) > 0
                                      AND b.status <> 'cancelled'
                                      AND (b.customer_id IS NULL OR b.customer_id NOT IN (
                                          SELECT uv.user_id FROM user_vouchers uv WHERE UPPER(uv.code) = ?
