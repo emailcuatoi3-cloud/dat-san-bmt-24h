@@ -141,17 +141,26 @@ function payment_method_label(?string $m): string
 
 function booking_payment_label(array $r): string
 {
-    if ($r['source'] === 'owner') return $r['payment_label'] ?: 'Thanh toán tại sân';
+    $st = (string) ($r['payment_status'] ?? 'unpaid');
+    if ($r['source'] === 'owner') {
+        if (($r['status'] ?? '') === 'cancelled' && in_array($st, ['unpaid', ''], true)) {
+            return 'Chưa thu (đã hủy)';
+        }
+        return $r['payment_label'] ?: 'Thanh toán tại sân';
+    }
     $total = (int) $r['total_price'];
     $dep = (int) $r['deposit_amount'];
-    $st = (string) ($r['payment_status'] ?? 'unpaid');
+    if (($r['status'] ?? '') === 'cancelled' && in_array($st, ['unpaid', ''], true)) {
+        return 'Chưa cọc (đã hủy)';
+    }
     if ($st === 'refund_pending' || (($r['status'] ?? '') === 'cancelled' && in_array($st, ['deposit_paid', 'paid', 'deposit_claimed'], true))) {
         $amt = $st === 'paid' ? $total : ($dep ?: $total);
         return 'Chờ hoàn tiền cọc ' . money($amt);
     }
+    $methodLbl = payment_method_label($r['payment_method'] ?? 'vietqr');
     switch ($st) {
         case 'unpaid': return 'VietQR – chờ cọc ' . money($dep);
-        case 'paid': return 'VietQR – đã thu đủ ' . money($total);
+        case 'paid': return $methodLbl . ' – đã thu đủ ' . money($total);
         case 'deposit_paid': return 'VietQR – đã nhận cọc ' . money($dep);
         case 'refunded': return 'Đã hoàn cọc ' . money($dep ?: $total);
         default: return $dep > 0 ? 'VietQR – đã báo cọc ' . money($dep) : 'Thanh toán tại sân';

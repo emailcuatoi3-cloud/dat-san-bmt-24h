@@ -109,6 +109,11 @@ export async function approveBooking(b) {
 }
 
 export function rejectBooking(b, cancelMode = false) {
+  if (!b) return;
+  if (b.checkedInAt || b.status === 'completed') {
+    toast(b.checkedInAt ? 'Đơn đã check-in nhận sân, không thể hủy đơn.' : 'Đơn đã hoàn thành, không thể hủy đơn.', 'error');
+    return;
+  }
   const reasons = PAGE.rejectReasons || [];
   const hasPaid = ['deposit_paid', 'paid'].includes(b.paymentStatus);
   const paidAmt = paidRefundBase(b);
@@ -242,12 +247,13 @@ function matchBookingCode(bookingCode, rawInput) {
   return { state: typing ? 'typing' : 'mismatch', matched: false, typing, candidate };
 }
 
-export async function checkIn(b, code = '') {
+export async function checkIn(b, code = '', extra = {}) {
   try {
-    const updated = await api('owner', 'checkin', b ? { id: b.id, code } : { code });
+    const payload = { ...(b ? { id: b.id, code } : { code }), ...extra };
+    const updated = await api('owner', 'checkin', payload);
     const i = S.bookings.findIndex((x) => x.id === updated.id);
     if (i >= 0) S.bookings[i] = updated;
-    toast(`Đã check-in ${updated.code} – ${updated.customerName}.`);
+    toast(`Đã check-in ${updated.code} – ${updated.customerName}${extra.collectPayment ? ' · Đã thu đủ' : ''}.`);
     rerender();
     return updated;
   } catch (e) {
@@ -314,6 +320,25 @@ export function openCheckInModal(b) {
         <div id="ck-status" class="rounded-lg border border-background-200 bg-background-50 px-3 py-2.5 text-xs text-foreground-600">
           <i class="ri-shield-check-line text-primary-600"></i> Đối chiếu <b>4 ký tự cuối</b> hoặc <b>mã QR vé điện tử</b> trước khi xác nhận khách nhận sân.
         </div>
+
+        ${remain > 0 ? `
+          <div class="rounded-lg border border-primary-200 bg-primary-50/40 p-3 space-y-2">
+            <label class="flex cursor-pointer items-center justify-between gap-2 text-xs font-semibold text-foreground-900">
+              <span class="flex items-center gap-2">
+                <input id="ck-collect-pay" type="checkbox" class="h-4 w-4 rounded accent-primary-600">
+                <span>Thu luôn phần còn lại khi check-in (${money(remain)})</span>
+              </span>
+              <span class="rounded bg-primary-100 px-1.5 py-0.5 text-[10px] font-bold text-primary-800">Thu tại quầy</span>
+            </label>
+            <div id="ck-pay-method-wrap" class="hidden flex items-center gap-2 pl-6">
+              <label for="ck-pay-method" class="shrink-0 text-[11px] font-medium text-foreground-600">Hình thức:</label>
+              <select id="ck-pay-method" class="${INPUT} py-1.5 text-xs">
+                <option value="cash">Tiền mặt tại sân</option>
+                <option value="vietqr">VietQR quét mã</option>
+                <option value="transfer">Chuyển khoản ngân hàng</option>
+              </select>
+            </div>
+          </div>` : ''}
 
         <div id="ck-qr-wrap" class="hidden rounded-lg border border-primary-200 bg-background-950 p-3 text-center text-white">
           <div id="ck-qr-box" class="min-h-[220px] overflow-hidden rounded-md flex items-center justify-center text-xs text-foreground-300">
@@ -389,10 +414,13 @@ export function openCheckInModal(b) {
       inputEl.select();
       return;
     }
+    const collectEl = m.el.querySelector('#ck-collect-pay');
+    const methodEl = m.el.querySelector('#ck-pay-method');
+    const extra = collectEl?.checked ? { collectPayment: true, method: methodEl?.value || 'cash' } : {};
     submitting = true;
     setBusy(submitBtn, true, 'Đang xác nhận...');
     try {
-      const updated = await checkIn(b, res.candidate);
+      const updated = await checkIn(b, res.candidate, extra);
       if (updated) {
         closeScannerUi();
         m.close();
@@ -403,6 +431,10 @@ export function openCheckInModal(b) {
       submitting = false;
     }
   };
+
+  m.el.querySelector('#ck-collect-pay')?.addEventListener('change', (ev) => {
+    m.el.querySelector('#ck-pay-method-wrap')?.classList.toggle('hidden', !ev.target.checked);
+  });
 
   inputEl.addEventListener('input', () => paintStatus(false));
   formEl.addEventListener('submit', (e) => {
@@ -457,8 +489,8 @@ export function bookingStatusPill(b) {
   if ((b.status === 'pending' || b.status === 'confirmed') && b.source === 'online' && b.approvedAt && b.paymentStatus === 'unpaid' && b.holdExpiresAt) {
     return `<span class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold whitespace-nowrap st-hold"><span class="h-1.5 w-1.5 rounded-full st-dot-hold animate-pulse"></span>Đã duyệt · Chờ cọc 15p</span>`;
   }
-  if (b.status === 'cancelled' && b.cancelledBy === 'customer') {
-    return `<span class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold whitespace-nowrap st-cancelled"><span class="h-1.5 w-1.5 rounded-full bg-current"></span>Khách hủy sân</span>`;
+  if (b.status === 'cancelled') {
+    return `<span class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold whitespace-nowrap st-cancelled"><span class="h-1.5 w-1.5 rounded-full bg-current"></span>${esc(cancelActorText(b))}</span>`;
   }
   return statusBadge(b.status);
 }
@@ -472,12 +504,158 @@ export function needsManualRefund(b) {
 function refundStatusBadgeOwner(b) {
   const amt = Number(b.refundInfo?.amount) || (b.paymentStatus === 'paid' ? Number(b.totalPrice) : Number(b.depositAmount)) || 0;
   if (b.paymentStatus === 'refund_pending' || needsManualRefund(b)) {
-    return `<span class="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-800"><i class="ri-time-line"></i>Chờ hoàn tiền cọc${amt ? ` ${money(amt)}` : ''}</span>`;
+    return `<span class="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-800"><i class="ri-time-line"></i>Chờ hoàn tiền cọc${amt ? ` ${money(amt)}` : ''}</span>`;
   }
   if (b.paymentStatus === 'refunded') {
-    return `<span class="inline-flex items-center gap-1 rounded-full border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-800"><i class="ri-checkbox-circle-fill"></i>Đã hoàn cọc${amt ? ` ${money(amt)}` : ''}</span>`;
+    return `<span class="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-800"><i class="ri-checkbox-circle-fill"></i>Đã hoàn cọc${amt ? ` ${money(amt)}` : ''}</span>`;
   }
   return '';
+}
+
+function paymentStatusPill(b) {
+  if (!b) return '';
+  if (b.status === 'cancelled') {
+    return refundStatusBadgeOwner(b) || '<span class="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-background-200 bg-background-100 px-2.5 py-1 text-xs font-semibold text-foreground-600">Chưa cọc</span>';
+  }
+  const total = Number(b.totalPrice) || 0;
+  const dep = Number(b.depositAmount) || 0;
+  const remain = Math.max(0, total - dep);
+  if (b.paymentStatus === 'paid') {
+    return '<span class="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-800"><i class="ri-checkbox-circle-fill"></i>Đã thu đủ</span>';
+  }
+  if (b.paymentStatus === 'deposit_paid') {
+    return `<span class="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-800"><i class="ri-bank-card-line"></i>Đã cọc${remain > 0 ? ` · Còn ${money(remain)}` : ''}</span>`;
+  }
+  if (b.paymentStatus === 'deposit_claimed') {
+    return '<span class="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-sky-300 bg-sky-50 px-2.5 py-1 text-xs font-semibold text-sky-800"><i class="ri-time-line"></i>Chờ đối chiếu CK</span>';
+  }
+  return '<span class="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-semibold text-rose-700"><i class="ri-money-dollar-circle-line"></i>Chưa thanh toán</span>';
+}
+
+function canUpdateBookingPayment(b) {
+  if (!b || b.status === 'cancelled') return false;
+  if (['refund_pending', 'refunded'].includes(b.paymentStatus)) return false;
+  if ((b.checkedInAt || b.status === 'completed') && b.paymentStatus === 'paid') return false;
+  return true;
+}
+
+export function openPaymentStatusModal(b) {
+  if (!b) return;
+  if (b.status === 'cancelled') {
+    return toast('Đơn đã hủy — vui lòng dùng chức năng Hoàn cọc nếu khách đã chuyển tiền.', 'error');
+  }
+  if (['refund_pending', 'refunded'].includes(b.paymentStatus)) {
+    return toast('Đơn đang ở trạng thái hoàn tiền, không thể cập nhật thu tiền.', 'error');
+  }
+  const lockedDone = Boolean(b.checkedInAt) || b.status === 'completed';
+  if (lockedDone && b.paymentStatus === 'paid') {
+    return toast('Đơn đã nhận sân / hoàn thành và đã thu đủ tiền.', 'info');
+  }
+
+  const total = Number(b.totalPrice) || 0;
+  const dep = Number(b.depositAmount) || 0;
+  const remain = b.paymentStatus === 'deposit_paid' ? Math.max(0, total - dep) : total;
+  const allowUnpaid = !lockedDone;
+  const allowDeposit = dep > 0;
+  const defaultTarget = b.paymentStatus === 'unpaid' && allowDeposit && b.status === 'pending'
+    ? 'deposit_paid'
+    : 'paid';
+
+  const opts = [
+    {
+      value: 'paid',
+      show: true,
+      title: `Đã thu đủ 100% (${money(total)})`,
+      desc: b.paymentStatus === 'deposit_paid' && remain > 0
+        ? `Khách đã cọc ${money(dep)} — xác nhận đã thu nốt ${money(remain)} còn lại.`
+        : 'Xác nhận đã nhận toàn bộ tiền sân và dịch vụ kèm theo.',
+    },
+    {
+      value: 'deposit_paid',
+      show: allowDeposit,
+      title: `Đã nhận tiền cọc (${money(dep)})`,
+      desc: `Còn lại ${money(Math.max(0, total - dep))} sẽ thu khi khách nhận sân.`,
+    },
+    {
+      value: 'unpaid',
+      show: allowUnpaid,
+      title: 'Chưa thanh toán / Thu tại sân',
+      desc: 'Đặt lại trạng thái chưa ghi nhận cọc hoặc thu tiền trước.',
+    },
+  ].filter((o) => o.show);
+
+  const methodVal = ['cash', 'vietqr', 'transfer'].includes(b.paymentMethod) ? b.paymentMethod : 'cash';
+
+  const m = modal(
+    `<span class="flex items-center gap-2"><i class="ri-money-dollar-circle-line text-emerald-600"></i>Cập nhật thanh toán · ${esc(b.code)}</span>`,
+    `<div class="space-y-3 text-xs">
+      <div class="rounded-lg border border-background-200 bg-background-50 p-3 flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <p class="font-bold text-sm text-foreground-950">${esc(b.customerName)}</p>
+          <p class="text-foreground-600">${esc(b.courtName)} · ${dateText(b.date)} (${slotText(b)})</p>
+        </div>
+        <div class="text-right">
+          <p class="text-foreground-500">Tổng tiền đơn</p>
+          <p class="font-heading text-base font-extrabold text-primary-700">${money(total)}</p>
+        </div>
+      </div>
+
+      ${lockedDone ? `<div class="rounded-lg border border-primary-200 bg-primary-50 px-3 py-2 text-primary-900"><i class="ri-shield-check-line mr-1"></i>Đơn ${b.checkedInAt ? 'đã nhận sân' : 'đã hoàn thành'}: không thể chuyển về chưa thanh toán hoặc hủy đơn.</div>` : ''}
+      ${b.status === 'pending' ? '<div class="rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-sky-900"><i class="ri-information-line mr-1"></i>Nếu chọn <b>Đã nhận cọc</b> hoặc <b>Đã thu đủ</b>, đơn đang Chờ duyệt sẽ tự động xác nhận giữ sân.</div>' : ''}
+
+      <form id="pay-status-form" class="space-y-3">
+        <div class="space-y-2">
+          ${opts.map((o) => `
+            <label class="flex cursor-pointer items-start gap-2.5 rounded-lg border border-background-200 bg-white p-3 hover:border-primary-400">
+              <input type="radio" name="paymentStatus" value="${o.value}" ${o.value === defaultTarget ? 'checked' : ''} class="mt-0.5 accent-primary-600">
+              <span>
+                <span class="block font-bold text-foreground-900">${o.title}</span>
+                <span class="mt-0.5 block text-[11px] text-foreground-600">${o.desc}</span>
+              </span>
+            </label>
+          `).join('')}
+        </div>
+
+        <div id="pay-method-box">
+          <label for="pay-method-sel" class="${LABEL}">Hình thức thanh toán</label>
+          <select id="pay-method-sel" name="method" class="${INPUT}">
+            <option value="cash" ${methodVal === 'cash' ? 'selected' : ''}>Tiền mặt tại quầy</option>
+            <option value="vietqr" ${methodVal === 'vietqr' ? 'selected' : ''}>VietQR quét mã</option>
+            <option value="transfer" ${methodVal === 'transfer' ? 'selected' : ''}>Chuyển khoản ngân hàng</option>
+          </select>
+        </div>
+      </form>
+    </div>`,
+    `<button type="button" data-close class="${BTN_OUT}">Đóng</button><button type="button" data-ok class="${BTN}"><i class="ri-check-line"></i>Lưu thanh toán</button>`,
+    'max-w-md',
+  );
+
+  const form = m.el.querySelector('#pay-status-form');
+  const methodBox = m.el.querySelector('#pay-method-box');
+  const syncMethodVis = () => {
+    const chosen = form.querySelector('input[name="paymentStatus"]:checked')?.value;
+    methodBox?.classList.toggle('hidden', chosen === 'unpaid');
+  };
+  form.addEventListener('change', syncMethodVis);
+  syncMethodVis();
+
+  m.el.querySelector('[data-ok]').addEventListener('click', async (e) => {
+    const paymentStatus = form.querySelector('input[name="paymentStatus"]:checked')?.value || 'paid';
+    const method = form.querySelector('select[name="method"]')?.value || 'cash';
+    setBusy(e.currentTarget, true, 'Đang lưu...');
+    try {
+      const updated = await api('owner', 'booking_payment', { id: b.id, paymentStatus, method });
+      const idx = S.bookings.findIndex((x) => x.id === b.id);
+      if (idx >= 0 && updated) S.bookings[idx] = updated;
+      refreshBadges();
+      m.close();
+      toast(`Đã cập nhật thanh toán cho đơn ${b.code}.`);
+      rerender();
+    } catch (err) {
+      setBusy(e.currentTarget, false);
+      toast(err.message, 'error');
+    }
+  });
 }
 
 export function cancelActorText(b) {
@@ -645,19 +823,25 @@ export function openBookingDetail(b) {
   const timeline = buildBookingTimeline(b);
 
   const btns = [];
+  const isLockedCheckedIn = Boolean(b.checkedInAt) || b.status === 'completed';
   if (b.status !== 'cancelled') {
     btns.push(`<button type="button" data-act="edit" class="${BTN_OUT}"><i class="ri-edit-line"></i>Sửa đơn</button>`);
   }
-  if (b.status === 'pending' && !b.approvedAt) {
+  if (canUpdateBookingPayment(b)) {
+    btns.push(`<button type="button" data-act="payment" class="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-emerald-400 bg-emerald-50 px-3.5 py-2 text-xs font-bold text-emerald-800 hover:bg-emerald-100"><i class="ri-money-dollar-circle-line"></i>${b.paymentStatus === 'deposit_paid' ? 'Thu đủ tiền' : 'Thanh toán'}</button>`);
+  }
+  if (b.status === 'pending' && !b.approvedAt && !b.checkedInAt) {
     btns.push(`<button type="button" data-act="reject" class="${BTN_OUT}">Từ chối</button><button type="button" data-act="approve" class="${BTN}">Duyệt đơn</button>`);
-  } else if (b.status === 'pending' && b.approvedAt) {
+  } else if (b.status === 'pending' && b.approvedAt && !isLockedCheckedIn) {
     btns.push(`<button type="button" data-act="cancel" class="${BTN_OUT}">Hủy đơn</button>`);
   }
   if (b.status === 'confirmed') {
-    btns.push(`<button type="button" data-act="cancel" class="${BTN_OUT}">Hủy đơn</button>`);
-    if (!b.checkedInAt) btns.push(`<button type="button" data-act="checkin" class="${BTN}"><i class="ri-qr-scan-2-line"></i>Check-in</button>`);
+    if (!b.checkedInAt) {
+      btns.push(`<button type="button" data-act="cancel" class="${BTN_OUT}">Hủy đơn</button>`);
+      btns.push(`<button type="button" data-act="checkin" class="${BTN}"><i class="ri-qr-scan-2-line"></i>Check-in</button>`);
+    }
   }
-  if (['pending', 'confirmed'].includes(b.status)) {
+  if (['pending', 'confirmed'].includes(b.status) && !b.checkedInAt) {
     btns.push(`<button type="button" data-act="reschedule" class="${BTN_OUT}"><i class="ri-calendar-event-line"></i>Đổi giờ</button>`);
   }
   // Nút xem hóa đơn trực tiếp cho thu ngân / quản lý (chỉ áp dụng cho đơn chưa hủy)
@@ -677,7 +861,7 @@ export function openBookingDetail(b) {
     `<div class="mb-3 flex flex-wrap items-center gap-2">
        ${bookingStatusPill(b)}
        ${sourceBadge(b)}
-       ${actorCancel ? `<span class="inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold st-cancelled"><i class="ri-user-unfollow-line"></i>${esc(actorCancel)}</span>` : ''}
+       ${paymentStatusPill(b)}
        ${b.checkedInAt ? `<span class="inline-flex items-center gap-1 rounded-full bg-primary-50 px-2 py-0.5 text-[11px] font-semibold text-primary-700"><i class="ri-checkbox-circle-line"></i>Đã nhận sân ${formatDateTime(b.checkedInAt)}</span>` : ''}
      </div>
      <div class="divide-y divide-background-200/70">
@@ -719,6 +903,7 @@ export function openBookingDetail(b) {
     if (act === 'cancel') rejectBooking(b, true);
     if (act === 'checkin') openCheckInModal(b);
     if (act === 'edit') openEditBookingModal(b);
+    if (act === 'payment') openPaymentStatusModal(b);
     if (act === 'reschedule') openRescheduleModal(b);
     if (act === 'refund') openRefundModal(b);
     if (act === 'invoice') openInvoiceModal(bookingToInvoice(b));
@@ -730,7 +915,28 @@ export async function openEditBookingModal(b) {
     try { S.services = await api('owner', 'services'); } catch { S.services = []; }
   }
   const initCourt = courtById(b.courtId) || (S.courts || [])[0] || null;
-  const canEditSchedule = ['pending', 'confirmed'].includes(b.status) && Boolean(initCourt);
+  const canEditSchedule = ['pending', 'confirmed'].includes(b.status) && !b.checkedInAt && Boolean(initCourt);
+  const lockedDone = Boolean(b.checkedInAt) || b.status === 'completed';
+  const editPayOpts = b.status === 'cancelled'
+    ? [
+        ...(b.paymentStatus === 'unpaid' ? [['unpaid', 'Chưa thanh toán / Chờ cọc']] : []),
+        ['refund_pending', 'Chờ hoàn tiền cọc'],
+        ['refunded', 'Đã hoàn cọc'],
+      ]
+    : lockedDone && b.paymentStatus === 'paid'
+      ? [['paid', 'Đã thu đủ']]
+      : lockedDone
+        ? [
+            ...(b.paymentStatus === 'deposit_claimed' ? [['deposit_claimed', 'Chờ đối chiếu CK']] : []),
+            ['deposit_paid', 'Đã nhận cọc'],
+            ['paid', 'Đã thu đủ'],
+          ]
+        : [
+            ['unpaid', 'Chưa thanh toán / Chờ cọc'],
+            ...(b.paymentStatus === 'deposit_claimed' ? [['deposit_claimed', 'Chờ đối chiếu CK']] : []),
+            ['deposit_paid', 'Đã nhận cọc'],
+            ['paid', 'Đã thu đủ'],
+          ];
   const parsed = parseBookingAttributes(b.courtName, b.note);
   const initTypes = initCourt?.fieldTypes?.length ? initCourt.fieldTypes : (b.sport === 'football' ? ['Sân 5 người', 'Sân 7 người'] : ['Sân tiêu chuẩn', 'Sân VIP']);
   const curDur = [60, 90, 120].includes(Number(b.durationMinutes)) ? Number(b.durationMinutes) : 60;
@@ -764,12 +970,9 @@ export async function openEditBookingModal(b) {
       <div><label class="${LABEL}">Email nhận thông báo / vé</label><input type="email" name="customerEmail" value="${esc(b.customerEmail || '')}" class="${INPUT}" placeholder="khach@example.com"></div>
       <div><label class="${LABEL}">Trạng thái thanh toán</label>
         <select name="paymentStatus" class="${INPUT}">
-          <option value="unpaid" ${b.paymentStatus === 'unpaid' ? 'selected' : ''}>Chưa thanh toán / Chờ cọc</option>
-          <option value="deposit_paid" ${b.paymentStatus === 'deposit_paid' ? 'selected' : ''}>Đã nhận cọc</option>
-          <option value="paid" ${b.paymentStatus === 'paid' ? 'selected' : ''}>Đã thu đủ</option>
-          <option value="refund_pending" ${b.paymentStatus === 'refund_pending' ? 'selected' : ''}>Chờ hoàn tiền cọc</option>
-          <option value="refunded" ${b.paymentStatus === 'refunded' ? 'selected' : ''}>Đã hoàn cọc</option>
+          ${editPayOpts.map(([v, l]) => `<option value="${v}" ${b.paymentStatus === v ? 'selected' : ''}>${l}</option>`).join('')}
         </select>
+        ${!canEditSchedule && b.status !== 'cancelled' ? `<p class="mt-1 text-[11px] text-foreground-500"><i class="ri-lock-line"></i> ${b.checkedInAt ? 'Đơn đã check-in nhận sân nên không thể đổi sân/giờ.' : 'Đơn đã hoàn thành nên lịch sân được giữ nguyên.'}</p>` : ''}
       </div>
       ${canEditSchedule ? `
         <div class="sm:col-span-2"><label class="${LABEL}">Sân đặt</label>
@@ -1516,6 +1719,10 @@ function bindBookingActions(root = main()) {
     const b = find(el.dataset.edit);
     if (b) openEditBookingModal(b);
   });
+  on(target, 'click', '[data-pay]', (e, el) => {
+    const b = find(el.dataset.pay);
+    if (b) openPaymentStatusModal(b);
+  });
   on(target, 'click', '[data-refund]', (e, el) => {
     const b = find(el.dataset.refund);
     if (b) openRefundModal(b);
@@ -1748,7 +1955,7 @@ export function renderOverview() {
 // ĐƠN ĐẶT SÂN
 // =====================================================================
 
-const bf = { status: 'all', court: '', q: '', date: '', todayOnly: false };
+const bf = { status: 'all', payment: 'all', court: '', q: '', date: '', todayOnly: false };
 
 export function renderBookings() {
   const conflicts = collectConflictIds(S.bookings, S.blocked);
@@ -1757,6 +1964,14 @@ export function renderBookings() {
   const q = bf.q.toLowerCase();
   const list = S.bookings
     .filter((b) => bf.status === 'all' || b.status === bf.status)
+    .filter((b) => {
+      if (bf.payment === 'all') return true;
+      if (bf.payment === 'unpaid') return b.status !== 'cancelled' && ['unpaid', 'deposit_claimed'].includes(b.paymentStatus);
+      if (bf.payment === 'deposit_paid') return b.status !== 'cancelled' && b.paymentStatus === 'deposit_paid';
+      if (bf.payment === 'paid') return b.status !== 'cancelled' && b.paymentStatus === 'paid';
+      if (bf.payment === 'refund') return ['refund_pending', 'refunded'].includes(b.paymentStatus) || needsManualRefund(b);
+      return true;
+    })
     .filter((b) => !bf.court || b.courtId === bf.court)
     .filter((b) => !bf.date || b.date === bf.date)
     .filter((b) => !bf.todayOnly || b.date === TODAY)
@@ -1764,6 +1979,13 @@ export function renderBookings() {
     .sort((a, b) => (b.createdAt || b.date || '').localeCompare(a.createdAt || a.date || '') || (b.date || '').localeCompare(a.date || ''));
   const waiting = S.bookings.filter((b) => b.date === TODAY && b.status === 'confirmed' && !b.checkedInAt);
   const tabs = [['all', 'Tất cả'], ['pending', 'Chờ duyệt'], ['confirmed', 'Đã xác nhận'], ['completed', 'Hoàn thành'], ['cancelled', 'Đã hủy']];
+  const payFilterOpts = [
+    ['all', 'Tất cả thanh toán'],
+    ['unpaid', 'Chưa thanh toán / Chờ đối chiếu'],
+    ['deposit_paid', 'Đã nhận cọc'],
+    ['paid', 'Đã thu đủ'],
+    ['refund', 'Chờ hoàn / Đã hoàn cọc'],
+  ];
 
   main().innerHTML = `
   <section class="${CARD} mb-5 p-4">
@@ -1780,42 +2002,58 @@ export function renderBookings() {
     ${waiting.length ? `<div class="mt-3 flex flex-wrap gap-2">${waiting.map((b) => `<button type="button" data-checkin="${b.id}" class="${BTN_SM}"><i class="ri-login-circle-line"></i>${b.startSlot} · ${esc(b.customerName)} · ${esc(b.courtName)}</button>`).join('')}</div>` : ''}
   </section>
   <div class="mb-3 flex flex-wrap gap-2">${tabs.map(([k, l]) => `<button type="button" data-st="${k}" class="${chip(bf.status === k)}">${l}<span class="opacity-75">${counts[k]}</span></button>`).join('')}</div>
-  <div class="mb-4 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-[1fr_200px_170px_auto]">
+  <div class="mb-4 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-[1fr_185px_185px_160px_auto]">
     <input id="bk-q" value="${esc(bf.q)}" class="${INPUT}" placeholder="Tìm theo mã đơn, tên khách, số điện thoại...">
+    <select id="bk-pay" class="${INPUT}">${payFilterOpts.map(([k, l]) => `<option value="${k}" ${bf.payment === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
     <select id="bk-court" class="${INPUT}">${courtOptions(bf.court)}</select>
     <input id="bk-date" type="date" value="${bf.date}" class="${INPUT}">
     <label class="flex cursor-pointer items-center gap-2 rounded-md border border-background-300 bg-white px-3 py-2.5 text-sm font-medium"><input id="bk-today" type="checkbox" ${bf.todayOnly ? 'checked' : ''} class="accent-primary-500">Chỉ hôm nay</label>
   </div>
   <div class="${CARD} overflow-hidden">
-    ${list.length ? `<div class="overflow-x-auto"><table class="w-full min-w-[860px] text-sm">
-      <thead class="bg-background-100 text-left text-xs font-semibold uppercase tracking-wide text-foreground-500"><tr><th class="px-4 py-3">Đơn</th><th class="px-4 py-3">Khách hàng</th><th class="px-4 py-3">Sân & giờ</th><th class="px-4 py-3 text-right">Tiền</th><th class="px-4 py-3">Trạng thái</th><th class="px-4 py-3 text-right">Thao tác</th></tr></thead>
-      <tbody class="divide-y divide-background-200">${list.map((b) => `<tr class="hover:bg-background-50">
+    ${list.length ? `<div class="overflow-x-auto"><table class="w-full min-w-[1020px] text-sm">
+      <thead class="bg-background-100 text-left text-xs font-semibold uppercase tracking-wide text-foreground-500"><tr><th class="px-4 py-3">Đơn</th><th class="px-4 py-3">Khách hàng</th><th class="px-4 py-3">Sân & giờ</th><th class="px-4 py-3 text-right">Tiền</th><th class="px-4 py-3">Trạng thái thanh toán</th><th class="px-4 py-3">Trạng thái đơn</th><th class="px-4 py-3 text-right">Thao tác</th></tr></thead>
+      <tbody class="divide-y divide-background-200">${list.map((b) => {
+        const methodLbl = { cash: 'Tiền mặt', vietqr: 'VietQR', transfer: 'Chuyển khoản' }[b.paymentMethod] || '';
+        const paySub = b.status === 'cancelled'
+          ? ''
+          : b.paymentStatus === 'paid'
+            ? (methodLbl ? `<p class="mt-1 text-[11px] text-foreground-500 whitespace-nowrap">Qua ${esc(methodLbl)}</p>` : '')
+            : `<p class="mt-1 text-[11px] text-foreground-500 whitespace-nowrap">${esc(b.payment)}</p>`;
+        const orderSub = b.status === 'cancelled'
+          ? ''
+          : b.checkedInAt
+            ? '<p class="mt-1 text-[11px] font-semibold text-primary-700 whitespace-nowrap"><i class="ri-checkbox-circle-line"></i> Đã nhận sân</p>'
+            : b.status === 'confirmed' && b.date <= TODAY
+              ? '<p class="mt-1 text-[11px] text-foreground-500 whitespace-nowrap">Chưa check-in</p>'
+              : '';
+        return `<tr class="hover:bg-background-50">
         <td class="px-4 py-3"><button type="button" data-detail="${b.id}" class="font-mono text-xs font-bold text-primary-700 hover:underline">${esc(b.code)}</button><div class="mt-1">${sourceBadge(b)}</div></td>
         <td class="px-4 py-3"><p class="font-semibold text-foreground-950">${esc(b.customerName)}</p><p class="text-xs text-foreground-500">${esc(b.customerPhone || '—')}</p></td>
         <td class="px-4 py-3"><p class="font-medium text-foreground-900">${esc(b.courtName)}</p><p class="text-xs text-foreground-500">${dateText(b.date)} · ${slotText(b)}</p>${conflicts.has(b.id) ? '<p class="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-accent-700"><i class="ri-error-warning-line"></i>Trùng lịch</p>' : ''}</td>
-        <td class="px-4 py-3 text-right"><p class="font-semibold text-foreground-950">${money(b.totalPrice)}</p>${refundStatusBadgeOwner(b) ? `<div class="mt-1 flex justify-end">${refundStatusBadgeOwner(b)}</div>` : `<p class="text-[11px] text-foreground-500">${esc(b.payment)}</p>`}</td>
-        <td class="px-4 py-3">${bookingStatusPill(b)}${
-          b.status === 'cancelled'
-            ? `<p class="mt-1 text-[11px] font-medium ${b.paymentStatus === 'refund_pending' || needsManualRefund(b) ? 'text-amber-700 font-semibold' : b.paymentStatus === 'refunded' ? 'text-emerald-700 font-semibold' : 'text-rose-700'}">${b.paymentStatus === 'refund_pending' || needsManualRefund(b) ? 'Chờ hoàn tiền cọc' : b.paymentStatus === 'refunded' ? 'Đã hoàn cọc' : esc(cancelActorText(b))}</p>`
-            : b.checkedInAt
-              ? '<p class="mt-1 text-[11px] font-semibold text-primary-700"><i class="ri-checkbox-circle-line"></i> Đã nhận sân</p>'
-              : b.status === 'confirmed' && b.date <= TODAY
-                ? '<p class="mt-1 text-[11px] text-foreground-500">Chưa check-in</p>'
-                : ''
-        }</td>
-        <td class="px-4 py-3"><div class="flex flex-wrap justify-end gap-1.5">${
-          b.status === 'pending'
-            ? !b.approvedAt
-              ? `<button type="button" data-detail="${b.id}" class="${BTN_SM}">Chi tiết</button><button type="button" data-invoice="${b.id}" class="${BTN_SM}" title="Xem &amp; in hóa đơn"><i class="ri-bill-line"></i>Hóa đơn</button><button type="button" data-edit="${b.id}" class="${BTN_SM}">Sửa</button><button type="button" data-reject="${b.id}" class="${BTN_SM}">Từ chối</button><button type="button" data-approve="${b.id}" class="${BTN_SM_PRI}">Duyệt</button>`
-              : `<button type="button" data-detail="${b.id}" class="${BTN_SM}">Chi tiết</button><button type="button" data-invoice="${b.id}" class="${BTN_SM}" title="Xem &amp; in hóa đơn"><i class="ri-bill-line"></i>Hóa đơn</button><button type="button" data-edit="${b.id}" class="${BTN_SM}">Sửa</button><button type="button" data-cancel="${b.id}" class="${BTN_SM}">Hủy</button>`
-            : b.status === 'confirmed'
-              ? `<button type="button" data-detail="${b.id}" class="${BTN_SM}">Chi tiết</button><button type="button" data-invoice="${b.id}" class="${BTN_SM}" title="Xem &amp; in hóa đơn"><i class="ri-bill-line"></i>Hóa đơn</button><button type="button" data-edit="${b.id}" class="${BTN_SM}">Sửa</button>${!b.checkedInAt ? `<button type="button" data-checkin="${b.id}" class="${BTN_SM_PRI}">Check-in</button>` : ''}<button type="button" data-cancel="${b.id}" class="${BTN_SM}">Hủy</button>`
-              : b.status === 'cancelled' && needsManualRefund(b)
-                ? `<button type="button" data-refund="${b.id}" class="inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-md border border-amber-400 bg-amber-50 px-2.5 py-1.5 text-xs font-bold text-amber-900 transition-colors hover:bg-amber-100"><i class="ri-hand-coin-line"></i>Hoàn cọc tay</button><button type="button" data-detail="${b.id}" class="${BTN_SM}">Chi tiết</button>`
-                : b.status === 'cancelled'
-                  ? `<button type="button" data-detail="${b.id}" class="${BTN_SM}">Chi tiết</button>`
-                  : `<button type="button" data-detail="${b.id}" class="${BTN_SM}">Chi tiết</button><button type="button" data-invoice="${b.id}" class="${BTN_SM}" title="Xem &amp; in hóa đơn"><i class="ri-bill-line"></i>Hóa đơn</button>`
-        }</div></td></tr>`).join('')}</tbody></table></div>`
+        <td class="px-4 py-3 text-right whitespace-nowrap"><p class="font-semibold text-foreground-950">${money(b.totalPrice)}</p>${b.depositAmount > 0 ? `<p class="mt-0.5 text-[11px] text-foreground-500">Cọc: ${money(b.depositAmount)}</p>` : ''}${b.discount > 0 ? `<p class="text-[11px] text-emerald-700">Giảm: -${money(b.discount)}</p>` : ''}</td>
+        <td class="px-4 py-3">${paymentStatusPill(b)}${paySub}</td>
+        <td class="px-4 py-3">${bookingStatusPill(b)}${orderSub}</td>
+        <td class="px-4 py-3"><div class="flex flex-wrap justify-end gap-1.5">${(() => {
+          const payBtn = canUpdateBookingPayment(b) && b.paymentStatus !== 'paid'
+            ? `<button type="button" data-pay="${b.id}" class="inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-md border border-emerald-400 bg-emerald-50 px-2.5 py-1.5 text-xs font-bold text-emerald-800 transition-colors hover:bg-emerald-100" title="Cập nhật trạng thái thanh toán"><i class="ri-money-dollar-circle-line"></i>${b.paymentStatus === 'deposit_paid' ? 'Thu đủ' : 'Thu tiền'}</button>`
+            : '';
+          if (b.status === 'pending') {
+            return !b.approvedAt
+              ? `<button type="button" data-detail="${b.id}" class="${BTN_SM}">Chi tiết</button><button type="button" data-invoice="${b.id}" class="${BTN_SM}" title="Xem &amp; in hóa đơn"><i class="ri-bill-line"></i>Hóa đơn</button>${payBtn}<button type="button" data-edit="${b.id}" class="${BTN_SM}">Sửa</button>${!b.checkedInAt ? `<button type="button" data-reject="${b.id}" class="${BTN_SM}">Từ chối</button>` : ''}<button type="button" data-approve="${b.id}" class="${BTN_SM_PRI}">Duyệt</button>`
+              : `<button type="button" data-detail="${b.id}" class="${BTN_SM}">Chi tiết</button><button type="button" data-invoice="${b.id}" class="${BTN_SM}" title="Xem &amp; in hóa đơn"><i class="ri-bill-line"></i>Hóa đơn</button>${payBtn}<button type="button" data-edit="${b.id}" class="${BTN_SM}">Sửa</button>${!b.checkedInAt ? `<button type="button" data-cancel="${b.id}" class="${BTN_SM}">Hủy</button>` : ''}`;
+          }
+          if (b.status === 'confirmed') {
+            return `<button type="button" data-detail="${b.id}" class="${BTN_SM}">Chi tiết</button><button type="button" data-invoice="${b.id}" class="${BTN_SM}" title="Xem &amp; in hóa đơn"><i class="ri-bill-line"></i>Hóa đơn</button>${payBtn}<button type="button" data-edit="${b.id}" class="${BTN_SM}">Sửa</button>${!b.checkedInAt ? `<button type="button" data-checkin="${b.id}" class="${BTN_SM_PRI}">Check-in</button><button type="button" data-cancel="${b.id}" class="${BTN_SM}">Hủy</button>` : ''}`;
+          }
+          if (b.status === 'cancelled' && needsManualRefund(b)) {
+            return `<button type="button" data-refund="${b.id}" class="inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-md border border-amber-400 bg-amber-50 px-2.5 py-1.5 text-xs font-bold text-amber-900 transition-colors hover:bg-amber-100"><i class="ri-hand-coin-line"></i>Hoàn cọc tay</button><button type="button" data-detail="${b.id}" class="${BTN_SM}">Chi tiết</button>`;
+          }
+          if (b.status === 'cancelled') {
+            return `<button type="button" data-detail="${b.id}" class="${BTN_SM}">Chi tiết</button>`;
+          }
+          return `<button type="button" data-detail="${b.id}" class="${BTN_SM}">Chi tiết</button><button type="button" data-invoice="${b.id}" class="${BTN_SM}" title="Xem &amp; in hóa đơn"><i class="ri-bill-line"></i>Hóa đơn</button>${payBtn}`;
+        })()}</div></td></tr>`;
+      }).join('')}</tbody></table></div>`
       : `<div class="p-4">${emptyState('ri-calendar-close-line', 'Không có đơn phù hợp', 'Thử đổi bộ lọc hoặc xem tất cả đơn.')}</div>`}
   </div>`;
 
@@ -1823,6 +2061,7 @@ export function renderBookings() {
   bindBookingActions(root);
   on(root, 'click', '[data-st]', (e, el) => { bf.status = el.dataset.st; rerender(); });
   root.querySelector('#bk-q').addEventListener('input', (e) => { bf.q = e.target.value; clearTimeout(bf.t); bf.t = setTimeout(() => { rerender(); const i = main().querySelector('#bk-q'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }, 250); });
+  root.querySelector('#bk-pay').addEventListener('change', (e) => { bf.payment = e.target.value; rerender(); });
   root.querySelector('#bk-court').addEventListener('change', (e) => { bf.court = e.target.value; rerender(); });
   root.querySelector('#bk-date').addEventListener('change', (e) => { bf.date = e.target.value; rerender(); });
   root.querySelector('#bk-today').addEventListener('change', (e) => { bf.todayOnly = e.target.checked; rerender(); });

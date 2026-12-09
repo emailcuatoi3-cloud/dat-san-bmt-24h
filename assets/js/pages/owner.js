@@ -16,7 +16,8 @@ import {
   renderSitemapStaff,
   renderSitemapSettings,
   renderSitemapAccount,
-} from './owner-sitemap.js?v=20261204_03';
+  renderSitemapLogs,
+} from './owner-sitemap.js?v=20261208_01';
 
 const RENDER = {
   overview: renderSitemapOverview,
@@ -27,6 +28,7 @@ const RENDER = {
   promotions: renderSitemapPromotions,
   customers: renderSitemapCustomers,
   staff: renderSitemapStaff,
+  logs: renderSitemapLogs,
   settings: renderSitemapSettings,
   account: renderSitemapAccount,
 };

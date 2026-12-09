@@ -660,7 +660,7 @@ run_api([
     'cancel_hold' => function () {
         $id = in_str('id');
         $row = q_one('SELECT * FROM bookings WHERE id = ?', [$id]);
-        if (!$row || $row['payment_status'] !== 'unpaid' || !in_array($row['status'], ['pending', 'confirmed'], true)) {
+        if (!$row || $row['payment_status'] !== 'unpaid' || !in_array($row['status'], ['pending', 'confirmed'], true) || !empty($row['checked_in_at'])) {
             return true;
         }
         restore_booking_extras_stock($id);

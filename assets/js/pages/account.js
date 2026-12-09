@@ -131,8 +131,9 @@ function bookingItem(b) {
   const isPaidOrDeposited = b.status !== 'cancelled' && ['paid', 'deposit_paid'].includes(b.paymentStatus);
   const refundBadge = refundStatusBadge(b, true);
   const active = (b.status === 'pending' || b.status === 'confirmed') && !isApprovedWaitingDeposit;
-  const canCancel = (active || isApprovedWaitingDeposit) && isBeforeCancelCutoff(b.date, b.slots);
-  const locked = active && isTodayOrLater(b.date) && !canCancel;
+  const isCheckedIn = Boolean(b.checkedInAt);
+  const canCancel = !isCheckedIn && (active || isApprovedWaitingDeposit) && isBeforeCancelCutoff(b.date, b.slots);
+  const locked = !isCheckedIn && active && isTodayOrLater(b.date) && !canCancel;
   const secondsLeft = isApprovedWaitingDeposit ? remainingHoldSeconds(b.holdExpiresAt) : 0;
   return `<article class="overflow-hidden rounded-lg border border-background-200 bg-white transition-colors hover:border-primary-200"><div class="flex flex-col sm:flex-row">
     <div class="relative h-[160px] w-full shrink-0 overflow-hidden bg-background-100 sm:h-auto sm:min-h-[150px] sm:w-[190px]"><img src="${esc(b.image)}" alt="${esc(b.courtName)}" loading="lazy" class="h-full w-full object-cover object-top">
@@ -166,6 +167,7 @@ function bookingItem(b) {
             <span class="font-mono text-sm font-extrabold text-accent-700" data-countdown="${esc(b.holdExpiresAt || '')}">${formatCountdown(secondsLeft)}</span>
           </div>
         </div>` : active && isTodayOrLater(b.date) ? `<p class="flex items-center gap-1.5 rounded-md bg-accent-50 px-2.5 py-1.5 text-[11px] font-semibold text-accent-800"><i class="ri-alarm-line" aria-hidden="true"></i>${formatRelativeDay(b.date)} • ${b.status === 'pending' ? 'Đang chờ chủ sân xác nhận' : 'Chủ sân đã xác nhận'}</p>` : ''}
+      ${isCheckedIn && b.status !== 'cancelled' ? '<p class="flex items-center gap-1.5 rounded-md bg-emerald-50 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-700"><i class="ri-qr-scan-2-line" aria-hidden="true"></i>Đã check-in nhận sân · Không thể hủy đơn</p>' : ''}
       ${locked ? `<p class="flex items-start gap-1.5 rounded-md bg-background-100 px-2.5 py-1.5 text-[11px] font-medium text-foreground-600"><i class="ri-lock-2-line mt-0.5" aria-hidden="true"></i>${cancelLockedNotice}</p>` : ''}
       ${isPaidOrDeposited ? `<p class="flex items-center gap-1.5 rounded-md bg-emerald-50 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-700"><i class="ri-checkbox-circle-line" aria-hidden="true"></i>${b.paymentStatus === 'paid' ? `Đã thanh toán đủ ${formatVnd(b.totalPrice)}` : `Đã nhận cọc ${formatVnd(b.depositAmount)}`}</p>` : ''}
       ${b.status === 'cancelled' && (b.rejectReason || b.cancelReason || b.cancelledBy || b.paymentStatus === 'refund_pending' || b.paymentStatus === 'refunded') ? `<div class="flex flex-wrap items-center justify-between gap-2 rounded-md ${b.paymentStatus === 'refund_pending' ? 'border border-amber-200 bg-amber-50/80 px-3 py-2 text-[11px] text-amber-900' : b.paymentStatus === 'refunded' ? 'border border-emerald-200 bg-emerald-50/80 px-3 py-2 text-[11px] text-emerald-900' : 'bg-rose-50 px-2.5 py-1.5 text-[11px] text-rose-700'}"><span class="flex items-start gap-1.5"><i class="ri-information-line mt-0.5" aria-hidden="true"></i><span><b>${esc(cancelActorText(b))}:</b> ${esc(b.rejectReason || b.cancelReason || 'Không có lý do chi tiết')}${b.refundInfo?.bankAccount ? ` · TK nhận: <b>${esc(b.refundInfo.bankName || '')} ${esc(b.refundInfo.bankAccount)}</b>` : ''}</span></span>${refundBadge}</div>` : ''}

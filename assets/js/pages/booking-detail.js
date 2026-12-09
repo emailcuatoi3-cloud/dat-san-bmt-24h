@@ -268,8 +268,8 @@ if (b) {
         .join('')}</ol></div>
     <div class="border-t border-background-200 bg-background-50 p-5"><div class="flex items-start gap-2.5"><span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white text-primary-600"><i class="ri-shield-check-line text-lg" aria-hidden="true"></i></span><div class="min-w-0">
       <p class="text-xs font-semibold uppercase tracking-wide text-foreground-500">Chính sách hủy sân</p>
-      <p class="mt-1 text-xs leading-relaxed text-foreground-600">${cancelPolicyShort} ${isActive ? `<span class="font-semibold text-foreground-800">Hạn hủy vé của đơn này: ${formatCancelDeadline(b.date, b.slots[0]) || 'đã qua'}.</span>` : ''}</p>
-      <p class="mt-1.5 text-[11px] leading-relaxed text-foreground-500">Cần đổi giờ hoặc hủy sát giờ, gọi <a href="tel:${HOTLINE.replace(/\D/g, '')}" class="font-semibold text-primary-600 hover:text-primary-700">${HOTLINE}</a> để chủ sân hỗ trợ trực tiếp.${isActive && !isBeforeCancelCutoff(b.date, b.slots) ? ' Hiện đã qua mốc hủy tự động trên hệ thống.' : ''}</p>
+      <p class="mt-1 text-xs leading-relaxed text-foreground-600">${cancelPolicyShort} ${b.checkedInAt ? '<span class="font-semibold text-emerald-700">Đơn đã check-in nhận sân nên không thể hủy.</span>' : isActive ? `<span class="font-semibold text-foreground-800">Hạn hủy vé của đơn này: ${formatCancelDeadline(b.date, b.slots[0]) || 'đã qua'}.</span>` : ''}</p>
+      <p class="mt-1.5 text-[11px] leading-relaxed text-foreground-500">Cần đổi giờ hoặc hủy sát giờ, gọi <a href="tel:${HOTLINE.replace(/\D/g, '')}" class="font-semibold text-primary-600 hover:text-primary-700">${HOTLINE}</a> để chủ sân hỗ trợ trực tiếp.${b.checkedInAt ? '' : (isActive && !isBeforeCancelCutoff(b.date, b.slots) ? ' Hiện đã qua mốc hủy tự động trên hệ thống.' : '')}</p>
     </div></div></div>
   </section>`;
 

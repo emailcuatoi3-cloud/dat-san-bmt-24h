@@ -292,11 +292,39 @@ function ensure_sitemap_schema(): void
         }
     } catch (Throwable $e) {}
 
+    // Bổ sung bảng nhật ký hoạt động chủ sân & nhân viên (owner_activity_logs)
+    $hasOwnerActivityLogs = false;
+    try {
+        $hasOwnerActivityLogs = (bool) $pdo->query("SHOW TABLES LIKE 'owner_activity_logs'")->fetchColumn();
+        if (!$hasOwnerActivityLogs) {
+            $pdo->exec("CREATE TABLE IF NOT EXISTS owner_activity_logs (
+                id VARCHAR(40) PRIMARY KEY,
+                owner_id INT NOT NULL,
+                actor_type ENUM('owner','staff','system','customer') NOT NULL DEFAULT 'owner',
+                actor_id VARCHAR(40) NULL DEFAULT NULL,
+                actor_name VARCHAR(120) NOT NULL,
+                actor_role VARCHAR(80) NOT NULL DEFAULT '',
+                module VARCHAR(40) NOT NULL DEFAULT 'bookings',
+                action VARCHAR(160) NOT NULL,
+                target_id VARCHAR(60) NULL DEFAULT NULL,
+                target_label VARCHAR(200) NOT NULL DEFAULT '',
+                detail VARCHAR(500) NOT NULL DEFAULT '',
+                level ENUM('info','success','warning','danger') NOT NULL DEFAULT 'info',
+                ip_address VARCHAR(45) NULL DEFAULT NULL,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                KEY idx_oal_owner_time (owner_id, created_at),
+                KEY idx_oal_mod (owner_id, module),
+                KEY idx_oal_level (owner_id, level)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
+            $hasOwnerActivityLogs = true;
+        }
+    } catch (Throwable $e) {}
+
     // Kiểm tra nhanh nếu các cột mở rộng mới nhất đã tồn tại thì bỏ qua DDL nặng
     try {
         $hasSport = $pdo->query("SHOW COLUMNS FROM owner_services LIKE 'sport'")->fetchColumn();
         $hasShared = $pdo->query("SHOW COLUMNS FROM owner_services LIKE 'is_shared'")->fetchColumn();
-        if ($hasSport && $hasShared && $hasSvcCourtIds && $hasShowOnBooking && $hasOwnerSvcPrefs && $hasRefundPendingEnum && $hasRefundInfoCol && $hasActionLog && $hasNotifDedup && $hasUserNotifyPrefs && $hasContactStatus) return;
+        if ($hasSport && $hasShared && $hasSvcCourtIds && $hasShowOnBooking && $hasOwnerSvcPrefs && $hasRefundPendingEnum && $hasRefundInfoCol && $hasActionLog && $hasNotifDedup && $hasUserNotifyPrefs && $hasContactStatus && $hasOwnerActivityLogs) return;
     } catch (Throwable $e) {
         return;
     }
@@ -444,6 +472,26 @@ function ensure_sitemap_schema(): void
             updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
             KEY idx_sv_service (service_id),
             KEY idx_sv_owner (owner_id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+
+        "CREATE TABLE IF NOT EXISTS owner_activity_logs (
+            id VARCHAR(40) PRIMARY KEY,
+            owner_id INT NOT NULL,
+            actor_type ENUM('owner','staff','system','customer') NOT NULL DEFAULT 'owner',
+            actor_id VARCHAR(40) NULL DEFAULT NULL,
+            actor_name VARCHAR(120) NOT NULL,
+            actor_role VARCHAR(80) NOT NULL DEFAULT '',
+            module VARCHAR(40) NOT NULL DEFAULT 'bookings',
+            action VARCHAR(160) NOT NULL,
+            target_id VARCHAR(60) NULL DEFAULT NULL,
+            target_label VARCHAR(200) NOT NULL DEFAULT '',
+            detail VARCHAR(500) NOT NULL DEFAULT '',
+            level ENUM('info','success','warning','danger') NOT NULL DEFAULT 'info',
+            ip_address VARCHAR(45) NULL DEFAULT NULL,
+            created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            KEY idx_oal_owner_time (owner_id, created_at),
+            KEY idx_oal_mod (owner_id, module),
+            KEY idx_oal_level (owner_id, level)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
     ];
 

@@ -75,6 +75,7 @@ run_api([
         $row = q_one('SELECT * FROM bookings WHERE id = ?', [in_str('id')]);
         if (!$row || !owns_booking($row, in_arr('codes'))) fail('Không tìm thấy đơn của bạn.');
         if (!in_array($row['status'], ['pending', 'confirmed'], true)) fail('Đơn này không còn hiệu lực để hủy.');
+        if (!empty($row['checked_in_at'])) fail('Bạn đã check-in nhận sân nên không thể hủy đơn này.');
         $start = strtotime($row['booking_date'] . ' ' . $row['start_slot']);
         if ($start - time() < CANCEL_CUTOFF_HOURS * 3600) {
             fail('Đã qua mốc hủy ' . CANCEL_CUTOFF_HOURS . ' giờ — vui lòng gọi ' . HOTLINE . ' để chủ sân hỗ trợ.');
