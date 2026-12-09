@@ -176,6 +176,14 @@ function ensure_sitemap_schema(): void
         $pdo->exec("ALTER TABLE user_vouchers MODIFY COLUMN expires_at DATETIME NULL");
     } catch (Throwable $e) {}
 
+    // Mở rộng bookings.promo_code để lưu nhiều mã giảm giá cùng lúc (VD: "CHAOMUNG,VONGQUAY20K")
+    try {
+        $len = (int) $pdo->query("SELECT CHARACTER_MAXIMUM_LENGTH FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'bookings' AND COLUMN_NAME = 'promo_code'")->fetchColumn();
+        if ($len > 0 && $len < 120) {
+            $pdo->exec("ALTER TABLE bookings MODIFY COLUMN promo_code VARCHAR(120) NULL");
+        }
+    } catch (Throwable $e) {}
+
     // Thuộc tính chung cho Chủ sân & Admin trên owner_services
     try {
         $hasSharedCol = $pdo->query("SHOW COLUMNS FROM owner_services LIKE 'is_shared'")->fetchColumn();

@@ -2156,13 +2156,46 @@ async function openVoucherModal() {
 
     const displayList = isEligible ? eligibleList : isIneligible ? ineligibleList : evaluated;
 
+    const renderVoucherMetaChips = (item) => {
+      const chips = [];
+      if (item.discountType === 'percent' && item.maxDiscount > 0) {
+        chips.push(`<span class="inline-flex items-center gap-1 rounded bg-background-100 px-2 py-0.5 text-[11px] font-medium text-foreground-700"><i class="ri-shield-star-line text-primary-600"></i>Tối đa ${formatVnd(item.maxDiscount)}</span>`);
+      }
+      if (item.startDate && item.endDate) {
+        chips.push(`<span class="inline-flex items-center gap-1 rounded bg-background-100 px-2 py-0.5 text-[11px] text-foreground-700"><i class="ri-calendar-2-line text-primary-600"></i>${safeFormatShortDate(item.startDate)} – ${safeFormatShortDate(item.endDate)}</span>`);
+      } else if (item.endDate) {
+        chips.push(`<span class="inline-flex items-center gap-1 rounded bg-background-100 px-2 py-0.5 text-[11px] text-foreground-700"><i class="ri-time-line text-primary-600"></i>HSD: ${safeFormatShortDate(item.endDate)}</span>`);
+      }
+      if (item.minOrder > 0) {
+        chips.push(`<span class="inline-flex items-center gap-1 rounded bg-background-100 px-2 py-0.5 text-[11px] text-foreground-700"><i class="ri-shopping-bag-3-line text-primary-600"></i>Đơn từ ${formatVnd(item.minOrder)}</span>`);
+      } else {
+        chips.push(`<span class="inline-flex items-center gap-1 rounded bg-background-100 px-2 py-0.5 text-[11px] text-foreground-700"><i class="ri-checkbox-blank-circle-fill text-[6px] text-primary-600"></i>Áp dụng mọi đơn</span>`);
+      }
+      if (item.startTime && item.endTime) {
+        chips.push(`<span class="inline-flex items-center gap-1 rounded bg-background-100 px-2 py-0.5 text-[11px] text-foreground-700"><i class="ri-time-line text-primary-600"></i>Khung ${esc(item.startTime)} – ${esc(item.endTime)}</span>`);
+      }
+      if (Array.isArray(item.weekdays) && item.weekdays.length > 0 && item.weekdays.length < 7) {
+        chips.push(`<span class="inline-flex items-center gap-1 rounded bg-background-100 px-2 py-0.5 text-[11px] text-foreground-700"><i class="ri-calendar-check-line text-primary-600"></i>${item.weekdays.map((d) => WEEKDAY_SHORT[d] || `T${d}`).join(', ')}</span>`);
+      }
+      if (item.usageLimit) {
+        const rem = item.remainingCount !== undefined && item.remainingCount !== null ? item.remainingCount : item.usageLimit;
+        chips.push(`<span class="inline-flex items-center gap-1 rounded bg-background-100 px-2 py-0.5 font-mono text-[10px] text-foreground-600"><i class="ri-numbers-line"></i>Còn ${rem}/${item.usageLimit} lượt</span>`);
+      }
+      return chips.join('');
+    };
+
     const renderVoucherCard = (item) => {
       const appliedEntry = getAppliedPromo(item.code);
       const isSelected = Boolean(appliedEntry);
       const shownDiscount = isSelected ? appliedEntry.discount : item.discountAmount;
       const isPercent = item.discountType === 'percent';
       const badgeVal = isPercent ? `${item.discountValue}%` : (item.discountValue >= 1000 ? `${Math.round(item.discountValue / 1000)}K` : formatVnd(item.discountValue));
-      const endFormatted = item.endDate ? item.endDate.split('-').reverse().join('/') : '';
+      const descText = (item.description || '').trim();
+      const redundantDesc = !isPercent && (
+        descText === '' ||
+        descText.toLowerCase().includes(`${Math.round((item.discountValue || 0) / 1000)}k`) ||
+        descText.includes(formatVnd(item.discountValue))
+      );
 
       if (item.eligible) {
         return `
@@ -2178,19 +2211,19 @@ async function openVoucherModal() {
                   ${item.ownerName ? `<span class="rounded bg-background-100 px-1.5 py-0.5 text-[10px] font-medium text-foreground-600">${esc(item.ownerName)}</span>` : '<span class="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800">Toàn hệ thống</span>'}
                   ${item.isUserVoucher ? '<span class="rounded bg-accent-100 px-1.5 py-0.5 text-[10px] font-bold text-accent-800">Ví cá nhân</span>' : ''}
                 </div>
-                <h4 class="mt-1 font-heading text-sm font-bold leading-snug text-foreground-950 break-words">${esc(item.title)}</h4>
-                <p class="mt-0.5 text-xs leading-relaxed text-foreground-600 break-words">${esc(describeDiscount(item))} &bull; ${esc(describeConditions(item))}</p>
-                <div class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
+                <h4 class="mt-1.5 font-heading text-sm font-bold leading-snug text-foreground-950">${esc(item.title)}</h4>
+                ${!redundantDesc && descText ? `<p class="mt-0.5 text-xs leading-relaxed text-foreground-600">${esc(descText)}</p>` : ''}
+                <div class="mt-1.5 flex flex-wrap items-center gap-1.5">
+                  ${renderVoucherMetaChips(item)}
+                </div>
+                <div class="mt-2 flex flex-wrap items-center gap-2 text-[11px]">
                   ${item.isUserVoucher && item.expiresAt ? `
                     <span class="flex items-center gap-1 font-bold text-accent-700 bg-accent-50 px-2 py-0.5 rounded border border-accent-200">
                       <i class="ri-timer-flash-line animate-pulse"></i>
                       Còn <span data-voucher-countdown="${item.expiresAt}">${formatVoucherCountdown(item.expiresAt)}</span>
                     </span>
-                  ` : (endFormatted ? `
-                    <span class="text-foreground-400 flex items-center gap-1"><i class="ri-time-line"></i>Hạn sử dụng: ${esc(endFormatted)}</span>
-                  ` : '')}
-                  ${shownDiscount > 0 ? `<span class="font-bold text-emerald-700 flex items-center gap-0.5"><i class="ri-checkbox-circle-fill"></i>Tiết kiệm: -${formatVnd(shownDiscount)}</span>` : ''}
-                  ${item.usageLimit ? `<span class="text-foreground-500 font-mono text-[10px] flex items-center gap-0.5"><i class="ri-numbers-line"></i>Còn ${item.remainingCount !== undefined && item.remainingCount !== null ? item.remainingCount : item.usageLimit}/${item.usageLimit}</span>` : ''}
+                  ` : ''}
+                  ${shownDiscount > 0 ? `<span class="font-bold text-emerald-700 flex items-center gap-0.5"><i class="ri-checkbox-circle-fill"></i>${isSelected ? 'Đang giảm' : 'Ước tính giảm'}: -${formatVnd(shownDiscount)}</span>` : ''}
                 </div>
               </div>
             </div>
@@ -2215,19 +2248,15 @@ async function openVoucherModal() {
                   <span class="rounded bg-background-200 px-2 py-0.5 font-mono text-xs font-semibold text-foreground-600">${esc(item.code)}</span>
                   ${item.ownerName ? `<span class="text-[10px] text-foreground-500">${esc(item.ownerName)}</span>` : ''}
                 </div>
-                <h4 class="mt-1 font-heading text-sm font-semibold leading-snug text-foreground-800 break-words">${esc(item.title)}</h4>
-                <p class="mt-0.5 text-xs leading-relaxed text-foreground-500 break-words">${esc(describeDiscount(item))} &bull; ${esc(describeConditions(item))}</p>
-                ${(item.isUserVoucher && item.expiresAt) || endFormatted || item.usageLimit ? `
-                  <div class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
-                    ${item.isUserVoucher && item.expiresAt ? `
-                      <span class="flex items-center gap-1 font-bold text-accent-700">
-                        <i class="ri-timer-line"></i>
-                        Còn <span data-voucher-countdown="${item.expiresAt}">${formatVoucherCountdown(item.expiresAt)}</span>
-                      </span>
-                    ` : (endFormatted ? `
-                      <span class="text-foreground-400 flex items-center gap-1"><i class="ri-time-line"></i>Hạn sử dụng: ${esc(endFormatted)}</span>
-                    ` : '')}
-                    ${item.usageLimit ? `<span class="text-foreground-500 font-mono text-[10px] flex items-center gap-0.5"><i class="ri-numbers-line"></i>Còn ${item.remainingCount !== undefined && item.remainingCount !== null ? item.remainingCount : item.usageLimit}/${item.usageLimit}</span>` : ''}
+                <h4 class="mt-1.5 font-heading text-sm font-semibold leading-snug text-foreground-800">${esc(item.title)}</h4>
+                ${!redundantDesc && descText ? `<p class="mt-0.5 text-xs leading-relaxed text-foreground-500">${esc(descText)}</p>` : ''}
+                <div class="mt-1.5 flex flex-wrap items-center gap-1.5">
+                  ${renderVoucherMetaChips(item)}
+                </div>
+                ${item.isUserVoucher && item.expiresAt ? `
+                  <div class="mt-1.5 flex items-center gap-1 text-[11px] font-bold text-accent-700">
+                    <i class="ri-timer-line"></i>
+                    Còn <span data-voucher-countdown="${item.expiresAt}">${formatVoucherCountdown(item.expiresAt)}</span>
                   </div>
                 ` : ''}
                 <div class="mt-2 flex items-start gap-1.5 rounded-md border border-amber-200/80 bg-amber-50/90 px-2.5 py-1.5 text-xs font-medium text-amber-800">
@@ -2352,7 +2381,7 @@ async function openVoucherModal() {
 
       <div class="flex items-center justify-between border-t border-background-200 bg-background-50 px-5 py-3">
         <a href="${url('/uu-dai')}" target="_blank" class="inline-flex items-center gap-1 text-xs font-semibold text-primary-700 hover:underline">
-          <i class="ri-gift-line"></i> Vòng quay & ưu đãi khác <i class="ri-external-link-line text-[10px]"></i>
+          <i class="ri-gift-line"></i> Vòng quay &amp; ưu đãi khác <i class="ri-external-link-line text-[10px]"></i>
         </a>
         ${S.appliedPromos.length ? `
           <button type="button" data-close class="cursor-pointer rounded-lg bg-primary-500 px-4 py-1.5 text-xs font-bold text-white shadow-xs transition-colors hover:bg-primary-600">
@@ -2483,6 +2512,7 @@ async function applyPromo(rawCode = S.promoCode, silent = false) {
     btn.disabled = true;
     btn.innerHTML = '<i class="ri-loader-4-line animate-spin" aria-hidden="true"></i>Đang kiểm tra...';
   }
+  let ok = false;
   try {
     const data = await api('booking', 'check_promo', {
       code,
@@ -3358,7 +3388,7 @@ app.addEventListener('click', async (event) => {
       renderCourtList();
       renderCourtAttributes();
       renderSlots();
-      return renderSummary();
+      return revalidatePromo();
     }
     return;
   }
@@ -3533,7 +3563,7 @@ app.addEventListener('click', async (event) => {
     renderError();
     renderCourtAttributes();
     renderSlots();
-    return renderSummary();
+    return revalidatePromo();
   }
   if (el('[data-open-voucher-modal]')) return openVoucherModal();
   if (el('[data-apply-promo]')) return applyPromo(S.promoCode);

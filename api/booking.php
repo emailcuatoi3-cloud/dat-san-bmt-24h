@@ -645,6 +645,12 @@ run_api([
                 q('UPDATE owner_services SET stock = GREATEST(0, stock - ?) WHERE id = ?', [$qty, $it['id']]);
             }
         }
+        // Đánh dấu voucher trong ví cá nhân là đã sử dụng
+        if ($u && !empty($evalPromo['codes'])) {
+            foreach ($evalPromo['codes'] as $usedCode) {
+                q("UPDATE user_vouchers SET status = 'used' WHERE user_id = ? AND UPPER(code) = ? AND status = 'available'", [$u['id'], $usedCode]);
+            }
+        }
         $created = booking_by_code($bookingCode);
         if ($created) {
             @send_booking_request_email($created);
