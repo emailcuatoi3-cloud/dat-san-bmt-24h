@@ -9,7 +9,7 @@ if (!$court) {
 <div class="flex flex-col items-center justify-center px-4 py-24 text-center">
   <span class="flex h-16 w-16 items-center justify-center rounded-full bg-background-100 text-foreground-400"><i class="ri-error-warning-line text-3xl" aria-hidden="true"></i></span>
   <h1 class="mt-5 font-heading text-2xl font-bold text-foreground-950">Không tìm thấy sân này</h1>
-  <p class="mt-2 max-w-md text-sm text-foreground-600">Sân có thể đã được gỡ khỏi hệ thống hoặc đường dẫn không chính xác. Bạn hãy quay lại trang tìm kiếm để chọn sân khác.</p>
+  <p class="mt-2 text-sm text-foreground-600">Sân có thể đã được gỡ khỏi hệ thống hoặc đường dẫn không chính xác. Bạn hãy quay lại trang tìm kiếm để chọn sân khác.</p>
   <a href="<?= url('/tim-san') ?>" class="mt-6 whitespace-nowrap rounded-md bg-primary-500 px-5 py-3 text-sm font-bold text-white transition-colors hover:bg-primary-600">Tìm sân khác</a>
 </div> 
 <?php });
@@ -98,9 +98,9 @@ render_page([
       </div>
 
       <div class="mt-5 rounded-lg border border-background-200 bg-white p-5">
-        <div class="flex flex-wrap items-start justify-between gap-3">
-          <div><h2 class="font-heading text-base font-bold text-foreground-950">Giờ hoạt động</h2><p class="mt-1 text-sm text-foreground-600">Sân mở cửa hằng ngày, bạn có thể đặt sân trực tuyến bất cứ lúc nào.</p></div>
-          <span class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full bg-primary-50 px-2.5 py-1 text-xs font-bold text-primary-700"><i class="ri-time-line" aria-hidden="true"></i><?= e($court['openTime'] . ' - ' . $court['closeTime']) ?></span>
+        <div class="flex flex-col items-start justify-between gap-3 sm:flex-row">
+          <div class="min-w-0 flex-1"><h2 class="font-heading text-base font-bold text-foreground-950">Giờ hoạt động</h2><p class="mt-1 text-sm text-foreground-600">Sân mở cửa hằng ngày, bạn có thể đặt sân trực tuyến bất cứ lúc nào.</p></div>
+          <span class="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-primary-50 px-2.5 py-1 text-xs font-bold text-primary-700"><i class="ri-time-line" aria-hidden="true"></i><?= e($court['openTime'] . ' - ' . $court['closeTime']) ?></span>
         </div>
         <div class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
           <div class="rounded-md border border-background-200 bg-background-50 px-3.5 py-3"><p class="text-xs font-semibold uppercase tracking-wider text-foreground-500">Thứ 2 - Thứ 6</p><p class="mt-1 text-sm font-semibold text-foreground-950"><?= e($hours($weekday)) ?></p></div>

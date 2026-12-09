@@ -879,7 +879,7 @@ export async function renderPromotions() {
             <div class="flex items-center justify-between text-xs font-semibold">
               <span class="flex items-center gap-1.5 ${isExhausted ? 'text-accent-700' : 'text-primary-800'}">
                 <i class="ri-numbers-line ${isExhausted ? 'text-accent-600' : 'text-primary-600'}"></i>
-                Đang đếm ngược số lượng:
+                Số lượng còn lại:
                 <b class="font-mono text-sm ${isExhausted ? 'text-accent-700' : 'text-primary-700'}">Còn ${remaining}/${p.usageLimit}</b>
                 ${isExhausted ? '<span class="rounded bg-accent-100 px-1.5 py-0.2 text-[10px] font-bold text-accent-800">Đã hết số lượng</span>' : ''}
               </span>

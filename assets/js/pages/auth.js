@@ -76,6 +76,32 @@ function resolveAuthRedirect() {
 }
 
 // Nút Google / Facebook OAuth 2.0
+let oauthResetTimer = 0;
+
+function resetAuthBusyButtons() {
+  if (oauthResetTimer) {
+    clearTimeout(oauthResetTimer);
+    oauthResetTimer = 0;
+  }
+  $$('[data-social] [data-provider], form button[type="submit"]').forEach((btn) => {
+    if (btn.disabled && btn.dataset.label) {
+      setBusy(btn, false);
+    }
+  });
+}
+
+// Khôi phục nút ngay khi người dùng bấm Quay lại (bfcache) hoặc chuyển tab quay về sau khi hủy OAuth
+window.addEventListener('pageshow', resetAuthBusyButtons);
+window.addEventListener('pagehide', () => {
+  if (oauthResetTimer) {
+    clearTimeout(oauthResetTimer);
+    oauthResetTimer = 0;
+  }
+});
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) resetAuthBusyButtons();
+});
+
 $$('[data-social]').forEach((wrap) => {
   const action = wrap.dataset.social || 'login';
   $$('[data-provider]', wrap).forEach((btn) =>
@@ -100,6 +126,9 @@ $$('[data-social]').forEach((wrap) => {
       const params = new URLSearchParams({ source: action });
       if (targetRedirect) params.set('redirect', targetRedirect);
       setBusy(btn, true, `Đang chuyển tới ${btn.dataset.provider}...`);
+      // Dự phòng nếu người dùng bấm Esc / Dừng tải giữa chừng hoặc rớt mạng khi chuyển hướng
+      if (oauthResetTimer) clearTimeout(oauthResetTimer);
+      oauthResetTimer = setTimeout(resetAuthBusyButtons, 8000);
       window.location.href = `${oauthUrl}?${params.toString()}`;
     }),
   );

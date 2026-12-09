@@ -91,7 +91,7 @@ function groups() {
 
 // ---------------- Thành phần ----------------
 const btn = (attrs, icon, label, cls) => `<button type="button" ${attrs} class="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md px-3 py-2 text-xs font-semibold transition-colors ${cls}"><i class="${icon}" aria-hidden="true"></i>${label}</button>`;
-const emptyState = (icon, title, desc) => `<div class="flex flex-col items-center justify-center rounded-lg border border-dashed border-background-300 bg-white px-6 py-12 text-center"><span class="flex h-14 w-14 items-center justify-center rounded-full bg-background-100 text-foreground-400"><i class="${icon} text-2xl" aria-hidden="true"></i></span><p class="mt-4 font-heading text-base font-bold text-foreground-950">${title}</p><p class="mt-1.5 max-w-md text-sm leading-relaxed text-foreground-600">${desc}</p><a href="${url('/tim-san')}" class="mt-5 inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-primary-500 px-4 py-2.5 text-sm font-bold text-white transition-colors hover:bg-primary-600">Tìm sân ngay</a></div>`;
+const emptyState = (icon, title, desc) => `<div class="flex flex-col items-center justify-center rounded-lg border border-dashed border-background-300 bg-white px-6 py-12 text-center"><span class="flex h-14 w-14 items-center justify-center rounded-full bg-background-100 text-foreground-400"><i class="${icon} text-2xl" aria-hidden="true"></i></span><p class="mt-4 font-heading text-base font-bold text-foreground-950">${title}</p><p class="mt-1.5 text-sm leading-relaxed text-foreground-600">${desc}</p><a href="${url('/tim-san')}" class="mt-5 inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-primary-500 px-4 py-2.5 text-sm font-bold text-white transition-colors hover:bg-primary-600">Tìm sân ngay</a></div>`;
 
 function bookingMinutes(b) {
   return Number(b.durationMinutes || ((b.slots && b.slots.length) || 1) * 60);
@@ -207,7 +207,7 @@ function renderOverview(g) {
     <section class="overflow-hidden rounded-lg border border-background-200 bg-white"><div class="grid grid-cols-1 lg:grid-cols-[1fr_320px]">
       <div class="p-5 md:p-6"><span class="inline-flex items-center gap-1.5 rounded-full bg-primary-50 px-3 py-1 text-[11px] font-semibold uppercase tracking-wide text-primary-700"><i class="ri-shake-hands-line" aria-hidden="true"></i>Chào mừng trở lại</span>
         <h2 class="mt-3 font-heading text-xl font-extrabold leading-snug text-foreground-950 md:text-2xl">Xin chào, ${esc(first)}!</h2>
-        <p class="mt-2 max-w-md text-sm leading-relaxed text-foreground-600">${g.upcoming.length ? `Bạn có ${g.upcoming.length} lượt đặt sân sắp diễn ra. Hãy có mặt trước giờ chơi 10 phút và mang theo mã đơn để chủ sân đối chiếu.` : 'Bạn chưa có lịch chơi nào sắp tới. Chọn ngay một sân bóng đá hoặc sân cầu lông gần bạn tại Buôn Ma Thuột.'}</p>
+        <p class="mt-2 text-sm leading-relaxed text-foreground-600">${g.upcoming.length ? `Bạn có ${g.upcoming.length} lượt đặt sân sắp diễn ra. Hãy có mặt trước giờ chơi 10 phút và mang theo mã đơn để chủ sân đối chiếu.` : 'Bạn chưa có lịch chơi nào sắp tới. Chọn ngay một sân bóng đá hoặc sân cầu lông gần bạn tại Buôn Ma Thuột.'}</p>
         <div class="mt-4 flex flex-wrap gap-2"><a href="${url('/tai-khoan?tab=upcoming')}" data-goto="upcoming" class="cursor-pointer whitespace-nowrap rounded-md bg-primary-500 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-primary-600">Xem đơn sắp tới</a><a href="${url('/tim-san')}" class="whitespace-nowrap rounded-md border border-background-300 px-4 py-2.5 text-sm font-semibold text-foreground-800 transition-colors hover:border-primary-400 hover:text-primary-700">Đặt sân mới</a></div>
       </div>
       <div class="relative h-[150px] w-full overflow-hidden bg-background-100 lg:h-full"><img src="${esc(PAGE.accountImage)}" alt="Đội bóng phong trào tại Buôn Ma Thuột" class="h-full w-full object-cover object-top"></div>
@@ -235,7 +235,7 @@ function renderOverview(g) {
 
 function renderUpcoming(g) {
   return `<div class="flex flex-col gap-4">
-    <div class="flex flex-wrap items-end justify-between gap-3 rounded-lg border border-background-200 bg-white p-5"><div><h2 class="font-heading text-lg font-bold text-foreground-950">Đơn sắp tới</h2><p class="mt-1 text-sm text-foreground-600">${g.upcoming.length ? `Bạn có ${g.upcoming.length} lượt chơi đã lên lịch. Đơn chỉ hủy được khi còn cách giờ chơi từ ${CANCEL_CUTOFF_HOURS} giờ.` : 'Các đơn đã xác nhận và đang chờ xác nhận sẽ hiển thị tại đây.'}</p></div><a href="${url('/tim-san')}" class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-primary-500 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-primary-600"><i class="ri-add-line" aria-hidden="true"></i>Đặt sân mới</a></div>
+    <div class="flex flex-col gap-3 rounded-lg border border-background-200 bg-white p-5 sm:flex-row sm:items-end sm:justify-between"><div class="min-w-0 flex-1"><h2 class="font-heading text-lg font-bold text-foreground-950">Đơn sắp tới</h2><p class="mt-1 text-sm text-foreground-600">${g.upcoming.length ? `Bạn có ${g.upcoming.length} lượt chơi đã lên lịch. Đơn chỉ hủy được khi còn cách giờ chơi từ ${CANCEL_CUTOFF_HOURS} giờ.` : 'Các đơn đã xác nhận và đang chờ xác nhận sẽ hiển thị tại đây.'}</p></div><a href="${url('/tim-san')}" class="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md bg-primary-500 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-primary-600"><i class="ri-add-line" aria-hidden="true"></i>Đặt sân mới</a></div>
     ${loadState(!g.upcoming.length)}
     ${g.upcoming.length ? `<div class="flex flex-col gap-3">${g.upcoming.map(bookingItem).join('')}</div>` : st.loading ? '' : emptyState('ri-calendar-line', 'Chưa có đơn sắp tới', 'Bạn chưa có lịch chơi nào. Tìm sân bóng đá hoặc sân cầu lông tại Buôn Ma Thuột và giữ chỗ ngay hôm nay.')}
     ${lookupHtml}
@@ -330,8 +330,8 @@ function renderInvoices() {
   const sum = (k) => all.reduce((s, i) => s + i[k], 0);
   const card = (icon, tone, label, value) => `<div class="rounded-lg border border-background-200 bg-white p-4"><div class="flex items-center justify-between"><p class="text-xs font-medium text-foreground-500">${label}</p><span class="flex h-8 w-8 items-center justify-center rounded-md ${tone}"><i class="${icon}" aria-hidden="true"></i></span></div><p class="mt-2 font-heading text-xl font-extrabold text-foreground-950">${value}</p></div>`;
   return `<div class="flex flex-col gap-4">
-    <div class="flex flex-wrap items-end justify-between gap-3 rounded-lg border border-background-200 bg-white p-5"><div><h2 class="font-heading text-lg font-bold text-foreground-950">Hóa đơn của tôi</h2><p class="mt-1 text-sm text-foreground-600">Mỗi lượt chơi đã hoàn thành có một hóa đơn: tiền sân, tiền cọc và khoản còn phải trả.</p></div>
-      <button type="button" data-export ${all.length ? '' : 'disabled'} class="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-background-300 px-3.5 py-2 text-xs font-semibold text-foreground-800 hover:border-primary-400 hover:text-primary-700 disabled:opacity-50"><i class="ri-file-excel-2-line" aria-hidden="true"></i>Xuất CSV</button></div>
+    <div class="flex flex-col gap-3 rounded-lg border border-background-200 bg-white p-5 sm:flex-row sm:items-end sm:justify-between"><div class="min-w-0 flex-1"><h2 class="font-heading text-lg font-bold text-foreground-950">Hóa đơn của tôi</h2><p class="mt-1 text-sm text-foreground-600">Mỗi lượt chơi đã hoàn thành có một hóa đơn: tiền sân, tiền cọc và khoản còn phải trả.</p></div>
+      <button type="button" data-export ${all.length ? '' : 'disabled'} class="inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-background-300 px-3.5 py-2 text-xs font-semibold text-foreground-800 hover:border-primary-400 hover:text-primary-700 disabled:opacity-50"><i class="ri-file-excel-2-line" aria-hidden="true"></i>Xuất CSV</button></div>
     <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">${card('ri-receipt-line', 'bg-primary-50 text-primary-700', 'Tổng tiền sân', formatVnd(sum('total')))}${card('ri-checkbox-circle-line', 'bg-secondary-50 text-secondary-800', 'Đã thanh toán', formatVnd(sum('paid')))}${card('ri-error-warning-line', 'bg-accent-50 text-accent-800', 'Còn phải trả', formatVnd(sum('debt')))}</div>
     <div class="inline-flex w-fit items-center gap-1 rounded-full bg-background-100 p-1">${[['all', 'Tất cả'], ['debt', 'Còn phải trả'], ['paid', 'Đã thanh toán']].map(([v, l]) => `<button type="button" data-ifilter="${v}" class="cursor-pointer whitespace-nowrap rounded-full px-3.5 py-1.5 text-xs font-semibold ${st.invoiceFilter === v ? 'bg-white text-foreground-950' : 'text-foreground-600 hover:text-foreground-950'}">${l}</button>`).join('')}</div>
     ${
@@ -351,8 +351,8 @@ function renderFavorites() {
   const favs = getFavorites();
   const list = (PAGE.courts || []).filter((c) => favs.includes(c.slug));
   return `<div class="flex flex-col gap-4">
-    <div class="flex flex-wrap items-end justify-between gap-3 rounded-lg border border-background-200 bg-white p-5"><div><h2 class="font-heading text-lg font-bold text-foreground-950">Sân yêu thích</h2><p class="mt-1 text-sm text-foreground-600">${list.length ? `Bạn đang lưu ${list.length} sân. Bấm vào trái tim trên thẻ sân để bỏ lưu.` : 'Bấm vào biểu tượng trái tim trên thẻ sân để lưu lại những sân bạn hay chơi.'}</p></div><a href="${url('/tim-san')}" class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-primary-500 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-primary-600"><i class="ri-search-line" aria-hidden="true"></i>Tìm thêm sân</a></div>
-    ${!user ? `<div class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-accent-200 bg-accent-50 p-4"><p class="flex items-start gap-2 text-xs leading-relaxed text-accent-900"><i class="ri-information-line mt-0.5 text-base" aria-hidden="true"></i><span>Danh sách yêu thích được lưu theo tài khoản. Bạn đăng nhập để xem và đồng bộ trên mọi thiết bị.</span></p><a href="${url('/dang-nhap?redirect=' + encodeURIComponent('/tai-khoan?tab=favorites'))}" class="whitespace-nowrap rounded-md bg-primary-500 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-primary-600">Đăng nhập</a></div>` : ''}
+    <div class="flex flex-col gap-3 rounded-lg border border-background-200 bg-white p-5 sm:flex-row sm:items-end sm:justify-between"><div class="min-w-0 flex-1"><h2 class="font-heading text-lg font-bold text-foreground-950">Sân yêu thích</h2><p class="mt-1 text-sm text-foreground-600">${list.length ? `Bạn đang lưu ${list.length} sân. Bấm vào trái tim trên thẻ sân để bỏ lưu.` : 'Bấm vào biểu tượng trái tim trên thẻ sân để lưu lại những sân bạn hay chơi.'}</p></div><a href="${url('/tim-san')}" class="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md bg-primary-500 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-primary-600"><i class="ri-search-line" aria-hidden="true"></i>Tìm thêm sân</a></div>
+    ${!user ? `<div class="flex flex-col gap-3 rounded-lg border border-accent-200 bg-accent-50 p-4 sm:flex-row sm:items-center sm:justify-between"><p class="flex min-w-0 flex-1 items-start gap-2 text-xs leading-relaxed text-accent-900"><i class="ri-information-line mt-0.5 text-base" aria-hidden="true"></i><span>Danh sách yêu thích được lưu theo tài khoản. Bạn đăng nhập để xem và đồng bộ trên mọi thiết bị.</span></p><a href="${url('/dang-nhap?redirect=' + encodeURIComponent('/tai-khoan?tab=favorites'))}" class="shrink-0 whitespace-nowrap rounded-md bg-primary-500 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-primary-600">Đăng nhập</a></div>` : ''}
     ${list.length ? `<div class="grid grid-cols-1 gap-4 sm:grid-cols-2" data-fav-grid>${list.map(courtCard).join('')}</div>` : emptyState('ri-heart-3-line', 'Chưa có sân yêu thích', 'Hãy dạo qua danh sách sân và lưu lại những sân có mặt cỏ đẹp, đèn sáng hoặc gần nhà để lần sau đặt nhanh hơn.')}
   </div>`;
 }
@@ -363,7 +363,7 @@ function renderProfile() {
   const input = 'w-full rounded-md border border-background-300 bg-white px-3 py-2.5 text-sm text-foreground-950 focus:border-primary-400 focus:outline-none';
   const field = (name, label, value, type = 'text', req = true, span = '') => `<div class="min-w-0 ${span}" data-field="${name}"><label class="mb-1.5 block text-sm font-medium text-foreground-800">${label}${req ? ' <span class="text-accent-600">*</span>' : ''}</label><input name="${name}" type="${type}" value="${esc(value || '')}" class="${input}"><p data-error class="mt-1 hidden text-xs text-accent-700"></p></div>`;
   return `<form data-profile novalidate class="rounded-lg border border-background-200 bg-white p-5 md:p-6">
-    <div class="flex flex-wrap items-start justify-between gap-3"><div><h2 class="font-heading text-lg font-bold text-foreground-950">Hồ sơ cá nhân</h2><p class="mt-1 text-sm text-foreground-600">Thông tin này được dùng để chủ sân liên hệ xác nhận khi bạn đặt sân.</p></div><span class="inline-flex items-center gap-1.5 rounded-full bg-primary-50 px-3 py-1 text-xs font-semibold text-primary-700"><i class="ri-verified-badge-line" aria-hidden="true"></i>Tài khoản đang hoạt động</span></div>
+    <div class="flex flex-col items-start justify-between gap-3 sm:flex-row"><div class="min-w-0 flex-1"><h2 class="font-heading text-lg font-bold text-foreground-950">Hồ sơ cá nhân</h2><p class="mt-1 text-sm text-foreground-600">Thông tin này được dùng để chủ sân liên hệ xác nhận khi bạn đặt sân.</p></div><span class="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-primary-50 px-3 py-1 text-xs font-semibold text-primary-700"><i class="ri-verified-badge-line" aria-hidden="true"></i>Tài khoản đang hoạt động</span></div>
     <div class="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-2">
       ${field('name', 'Họ và tên', user.fullName)}${field('phone', 'Số điện thoại', user.phone, 'tel')}
       ${field('email', 'Email', user.email, 'email')}${user.role === 'owner' ? field('businessName', 'Tên sân / cơ sở', user.businessName, 'text', false) : '<div></div>'}
@@ -396,9 +396,9 @@ function renderRecurring() {
   const stBadge = { active: ['Đang giữ lịch', 'bg-primary-50 text-primary-700'], paused: ['Tạm dừng', 'bg-accent-50 text-accent-800'], cancelled: ['Đã hủy', 'bg-background-200 text-foreground-600'] };
   const input = 'w-full rounded-md border border-background-300 bg-white px-3 py-2 text-sm text-foreground-950 focus:border-primary-400 focus:outline-none';
   return `<div class="flex flex-col gap-4">
-    <div class="flex flex-wrap items-end justify-between gap-3 rounded-lg border border-background-200 bg-white p-5">
-      <div><h2 class="font-heading text-lg font-bold text-foreground-950">Lịch cố định của tôi</h2><p class="mt-1 text-sm text-foreground-600">Đặt cố định theo các thứ trong tuần để giữ đúng khung giờ đẹp cho đội bóng / nhóm cầu lông.</p></div>
-      <button type="button" data-rec-new class="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-primary-500 px-4 py-2.5 text-xs font-bold text-white hover:bg-primary-600"><i class="ri-add-line"></i>Đăng ký lịch cố định</button>
+    <div class="flex flex-col gap-3 rounded-lg border border-background-200 bg-white p-5 sm:flex-row sm:items-end sm:justify-between">
+      <div class="min-w-0 flex-1"><h2 class="font-heading text-lg font-bold text-foreground-950">Lịch cố định của tôi</h2><p class="mt-1 text-sm text-foreground-600">Đặt cố định theo các thứ trong tuần để giữ đúng khung giờ đẹp cho đội bóng / nhóm cầu lông.</p></div>
+      <button type="button" data-rec-new class="inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md bg-primary-500 px-4 py-2.5 text-xs font-bold text-white hover:bg-primary-600"><i class="ri-add-line"></i>Đăng ký lịch cố định</button>
     </div>
     ${st.recurring.length ? `<div class="flex flex-col gap-3">${st.recurring.map((r) => {
       const [lbl, cls] = stBadge[r.status] || stBadge.active;
@@ -451,11 +451,11 @@ function renderVouchers() {
       : st.vouchers;
 
   return `<div class="flex flex-col gap-4">
-    <div class="flex flex-wrap items-end justify-between gap-3 rounded-lg border border-background-200 bg-white p-5">
-      <div><h2 class="font-heading text-lg font-bold text-foreground-950">Ví voucher</h2><p class="mt-1 text-sm text-foreground-600">Các mã ưu đãi đã lưu hoặc quay trúng. Sao chép và áp dụng ngay khi đặt sân.</p></div>
-      <div class="flex gap-2">
-        <a href="${url('/uu-dai#vong-quay')}" class="inline-flex items-center gap-1.5 rounded-md bg-accent-500 px-3.5 py-2 text-xs font-bold text-background-950 hover:bg-accent-600"><i class="ri-gift-line"></i>Quay thêm voucher</a>
-        <a href="${url('/uu-dai')}" class="inline-flex items-center gap-1.5 rounded-md border border-background-300 px-3.5 py-2 text-xs font-semibold text-foreground-800 hover:border-primary-400">Săn ưu đãi</a>
+    <div class="flex flex-col gap-3 rounded-lg border border-background-200 bg-white p-5 sm:flex-row sm:items-end sm:justify-between">
+      <div class="min-w-0 flex-1"><h2 class="font-heading text-lg font-bold text-foreground-950">Ví voucher</h2><p class="mt-1 text-sm text-foreground-600">Các mã ưu đãi đã lưu hoặc quay trúng. Sao chép và áp dụng ngay khi đặt sân.</p></div>
+      <div class="flex shrink-0 flex-wrap gap-2">
+        <a href="${url('/uu-dai#vong-quay')}" class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-accent-500 px-3.5 py-2 text-xs font-bold text-background-950 hover:bg-accent-600"><i class="ri-gift-line"></i>Quay thêm voucher</a>
+        <a href="${url('/uu-dai')}" class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-background-300 px-3.5 py-2 text-xs font-semibold text-foreground-800 hover:border-primary-400">Săn ưu đãi</a>
       </div>
     </div>
     <div class="flex flex-wrap gap-2">
@@ -477,11 +477,11 @@ function renderVouchers() {
       <p class="mt-1 text-xs text-foreground-600">${esc(v.description || '')}</p>
       ${!isUsed && v.expiresAt ? `
         <div class="mt-2.5 flex items-center justify-between rounded-md border border-accent-200 bg-accent-50/80 px-2.5 py-1.5 text-xs text-accent-900">
-          <span class="flex items-center gap-1.5 font-bold"><i class="ri-timer-flash-line animate-pulse text-accent-600"></i>Đang đếm ngược:</span>
+          <span class="flex items-center gap-1.5 font-bold"><i class="ri-timer-flash-line animate-pulse text-accent-600"></i>Hiệu lực còn lại:</span>
           <span data-voucher-countdown="${v.expiresAt}" class="font-mono text-xs font-extrabold text-accent-700">${formatVoucherCountdown(v.expiresAt)}</span>
         </div>
       ` : !isUsed ? `<p class="mt-2 text-[11px] text-foreground-500">Không giới hạn hạn dùng</p>` : ''}
-      <p class="mt-1.5 text-[11px] text-foreground-500">${v.expiresAt ? `HSD: ${formatShortDate(v.expiresAt)}` : ''}${v.minOrder ? ` · Đơn từ ${formatVnd(v.minOrder)}` : ''}</p>
+      <p class="mt-1.5 text-[11px] text-foreground-500">${v.expiresAt ? `Hạn sử dụng: ${formatShortDate(String(v.expiresAt).slice(0, 10))}` : ''}${v.minOrder ? `${v.expiresAt ? ' · ' : ''}Đơn từ ${formatVnd(v.minOrder)}` : ''}</p>
       <div class="mt-auto flex gap-2 pt-3">
         ${isUsed
           ? `<span class="w-full text-center rounded-md bg-background-200 px-3 py-2 text-xs font-semibold text-foreground-400 cursor-not-allowed">Đã được sử dụng</span>`
@@ -568,12 +568,12 @@ function renderNotifications() {
 
   return `<div class="flex flex-col gap-4">
     <div class="rounded-lg border border-background-200 bg-white p-5 space-y-4">
-      <div class="flex flex-wrap items-end justify-between gap-3">
-        <div>
+      <div class="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <div class="min-w-0 flex-1">
           <h2 class="font-heading text-lg font-bold text-foreground-950">Trung tâm thông báo</h2>
           <p class="mt-1 text-sm text-foreground-600">Theo dõi duyệt đơn, đếm ngược cọc ${HOLD_MINUTES} phút, nhắc lịch trước giờ chơi, đánh giá sân và tin hệ thống.</p>
         </div>
-        <div class="flex flex-wrap items-center gap-2">
+        <div class="flex shrink-0 flex-wrap items-center gap-2">
           <button type="button" data-nt-prefs-toggle class="cursor-pointer rounded-md border ${st.notifPrefsOpen ? 'border-primary-400 bg-primary-50 text-primary-700' : 'border-background-300 text-foreground-700 hover:border-primary-400'} px-3 py-2 text-xs font-semibold"><i class="ri-settings-3-line mr-1"></i>Tùy chọn</button>
           ${readCount ? `<button type="button" data-nt-clear-read class="cursor-pointer rounded-md border border-background-300 px-3 py-2 text-xs font-semibold text-foreground-700 hover:border-accent-400 hover:text-accent-700"><i class="ri-delete-bin-6-line mr-1"></i>Xóa tin đã đọc (${readCount})</button>` : ''}
           ${unreadInScope ? `<button type="button" data-nt-read="all" class="cursor-pointer rounded-md bg-primary-500 px-3.5 py-2 text-xs font-semibold text-white hover:bg-primary-600"><i class="ri-check-double-line mr-1"></i>Đọc tất cả (${unreadInScope})</button>` : ''}

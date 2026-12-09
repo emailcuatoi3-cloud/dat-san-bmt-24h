@@ -56,7 +56,7 @@ render_page(['title' => 'Giới thiệu - ' . SITE_NAME], function () {
 </div>
 <div class="w-full px-4 md:px-8 py-12 md:py-16">
   <div class="mx-auto w-full max-w-[1280px]">
-    <div class="max-w-2xl">
+    <div class="min-w-0">
       <h2 class="text-2xl md:text-3xl font-bold text-foreground-950">Giá trị chúng tôi theo đuổi</h2>
       <p class="mt-3 text-sm md:text-base leading-relaxed text-foreground-600">Ba nguyên tắc này định hình mọi tính năng trên nền tảng, từ cách hiển thị giá đến cách chủ sân xác nhận đơn đặt.</p>
     </div>

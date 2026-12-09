@@ -1876,7 +1876,7 @@ const KIND = {banner: ['Banner', 'ri-image-line'], news: ['Tin tức', 'ri-newsp
 
           // =====================================================================
           // CẤU TRÚC SITEMAP ADMIN (Sub-tab cho Tài khoản, Sân, Thanh toán & đối soát,
-          // Nội dung & khuyến mãi, Báo cáo doanh thu, Quản lý AI, Cấu hình hệ thống)
+          // Cấu hình hệ thống)
           // =====================================================================
           const adminSub = { };
 const getAdminSub = (tab, def) => {
@@ -2042,23 +2042,6 @@ const getAdminSub = (tab, def) => {
           ['transactions', 'Giao dịch toàn hệ thống', 'ri-receipt-line'],
           ['payouts', 'Đối soát & chuyển tiền chủ sân', 'ri-exchange-dollar-line'],
           ['refunds', 'Yêu cầu hoàn tiền', 'ri-refund-2-line'],
-          ],
-          sub,
-          );
-}
-
-          async function renderSitemapContent() {
-  const sub = getAdminSub('content', 'contents');
-          if (sub === 'promotions') {
-            await renderPromotions();
-  } else {
-            await renderContent();
-  }
-          mountAdminSubBar(
-          'content',
-          [
-          ['contents', 'Banner, Tin tức, FAQ & Chính sách', 'ri-article-line'],
-          ['promotions', 'Mã giảm giá', 'ri-coupon-3-line'],
           ],
           sub,
           );
@@ -2324,15 +2307,15 @@ async function renderSitemapReports() {
       const passSrcLabel = cfg.smtp_pass_source === 'db' ? 'Đã lưu trong CSDL' : (cfg.smtp_pass_source === 'env' ? 'Đang lấy từ file .env' : 'Chưa cấu hình');
       main().innerHTML = `<div class="max-w-2xl space-y-5">
         <div class="${CARD} p-5">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="flex items-center gap-2.5">
-              <span class="flex h-10 w-10 items-center justify-center rounded-lg ${cfg.mail_configured && mailEnabled ? 'bg-primary-50 text-primary-600' : 'bg-accent-50 text-accent-600'}"><i class="ri-mail-settings-line text-xl"></i></span>
-              <div>
+          <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <div class="flex min-w-0 flex-1 items-center gap-2.5">
+              <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg ${cfg.mail_configured && mailEnabled ? 'bg-primary-50 text-primary-600' : 'bg-accent-50 text-accent-600'}"><i class="ri-mail-settings-line text-xl"></i></span>
+              <div class="min-w-0 flex-1">
                 <h3 class="font-heading text-base font-bold text-foreground-950">Cấu hình máy chủ Email (SMTP)</h3>
                 <p class="text-xs text-foreground-500">Áp dụng cho email xác nhận đặt sân, vé QR, mã OTP, đơn liên hệ và duyệt chủ sân.</p>
               </div>
             </div>
-            <span class="rounded-full px-2.5 py-1 text-xs font-semibold ${cfg.mail_configured && mailEnabled ? 'bg-primary-50 text-primary-700' : 'bg-accent-50 text-accent-800'}">
+            <span class="shrink-0 whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-semibold ${cfg.mail_configured && mailEnabled ? 'bg-primary-50 text-primary-700' : 'bg-accent-50 text-accent-800'}">
               ${cfg.mail_configured ? (mailEnabled ? 'Sẵn sàng gửi mail' : 'Đang tạm tắt') : 'Thiếu thông tin SMTP'}
             </span>
           </div>
@@ -2506,7 +2489,7 @@ async function renderSitemapReports() {
           payments: renderSitemapPayments,
           invoices: renderInvoices,
           categories: renderCategories,
-          content: renderSitemapContent,
+          content: renderContent,
           moderation: renderModeration,
           promotions: renderPromotions,
           reports: renderSitemapReports,

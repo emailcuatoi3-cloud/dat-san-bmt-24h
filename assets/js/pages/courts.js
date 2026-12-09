@@ -159,7 +159,7 @@ function render() {
     : `<div class="mt-5 flex flex-col items-center justify-center rounded-lg border border-dashed border-background-300 bg-white px-6 py-16 text-center">
         <span class="flex h-14 w-14 items-center justify-center rounded-full bg-background-100 text-foreground-400"><i class="ri-search-eye-line text-2xl" aria-hidden="true"></i></span>
         <h3 class="mt-4 font-heading text-base font-bold text-foreground-950">Không tìm thấy sân phù hợp</h3>
-        <p class="mt-2 max-w-sm text-sm text-foreground-500">Thử mở rộng khoảng giá, chọn khu vực khác hoặc xóa từ khóa tìm kiếm để xem thêm sân tại Buôn Ma Thuột.</p>
+        <p class="mt-2 text-sm text-foreground-500">Thử mở rộng khoảng giá, chọn khu vực khác hoặc xóa từ khóa tìm kiếm để xem thêm sân tại Buôn Ma Thuột.</p>
         <button type="button" data-reset class="mt-5 whitespace-nowrap rounded-md bg-primary-500 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-primary-600">Xóa bộ lọc</button>
       </div>`;
 
