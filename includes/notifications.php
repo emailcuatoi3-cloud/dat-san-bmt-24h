@@ -235,7 +235,7 @@ function sync_user_notifications(array $user, bool $force = false): void
 
     $sessKey = 'nt_sync_at_' . $uid;
     $lastTs = (int) ($_SESSION[$sessKey] ?? 0);
-    if (!$force && (time() - $lastTs) < 15) return;
+    if (!$force && (time() - $lastTs) < 60) return;
 
     $ranInRequest[$uid] = true;
     $_SESSION[$sessKey] = time();

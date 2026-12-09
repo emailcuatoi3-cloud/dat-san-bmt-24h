@@ -2,14 +2,14 @@
  * Kênh chủ sân — nhóm KINH DOANH: báo cáo, khách hàng, dịch vụ bán kèm, khuyến mãi, tiền cọc.
  */
 import { api, esc, toast, confirmBox, setBusy, formData, on, statusBadge, emptyState, loadingBlock, errorBlock, formatDateTime, downloadCsv } from '../core/ui.js?v=20261123_04';
-import { mountStatsDashboard } from '../core/statsDashboard.js?v=20261130_04';
+import { mountStatsDashboard } from '../core/statsDashboard.js?v=20261208_06';
 import { describeDiscount, describeConditions, promotionState, WEEKDAY_SHORT } from '../lib/promotions.js';
 import { hoursForDate, toMinutes } from '../lib/openingHours.js';
 import {
   S, APP, TODAY, main, actions, BTN, BTN_OUT, BTN_SM, BTN_SM_PRI, BTN_SM_DANGER, INPUT, LABEL, CARD,
   chip, statCard, sectionTitle, modal, slotText, dateText, money, isActive, addDays, phoneKey, sourceBadge,
 } from './owner-shared.js?v=20261204_01';
-import { openBookingDetail, openRefundModal } from './owner-ops.js?v=20261205_03';
+import { openBookingDetail, openRefundModal } from './owner-ops.js?v=20261208_08';
 
 const table = (head, rows, min = 640) =>
   `<div class="overflow-x-auto"><table class="w-full text-sm" style="min-width:${min}px"><thead class="bg-background-100 text-left text-xs font-semibold uppercase tracking-wide text-foreground-500"><tr>${head.map((h) => `<th class="px-4 py-3 ${h.startsWith('>') ? 'text-right' : ''}">${h.replace(/^>/, '')}</th>`).join('')}</tr></thead><tbody class="divide-y divide-background-200">${rows}</tbody></table></div>`;
@@ -840,7 +840,8 @@ export async function renderPromotions() {
   }
   const { promotions, redemptions } = pm.data;
   const valid = redemptions.filter((r) => r.status !== 'cancelled');
-  const stat = (code) => { const l = valid.filter((r) => r.code === code); return { uses: l.length, discount: l.reduce((s, r) => s + r.discount, 0), revenue: l.reduce((s, r) => s + r.paidTotal, 0) }; };
+  const hasCode = (raw, code) => String(raw || '').split(',').map((s) => s.trim().toUpperCase()).includes(String(code || '').toUpperCase());
+  const stat = (code) => { const l = valid.filter((r) => hasCode(r.code, code)); return { uses: l.length, discount: l.reduce((s, r) => s + r.discount, 0), revenue: l.reduce((s, r) => s + r.paidTotal, 0) }; };
   const list = promotions.filter((p) => {
     if (pm.filter === 'all') return true;
     if (pm.filter === 'used') return stat(p.code).uses > 0;

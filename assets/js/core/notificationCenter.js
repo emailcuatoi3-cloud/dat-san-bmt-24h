@@ -311,15 +311,41 @@ export async function handlePushPermissionClick(btn) {
   }
 }
 
+function ensureNotifBadgeStyles() {
+  if (document.getElementById('bmt-notif-badge-styles')) return;
+  const st = document.createElement('style');
+  st.id = 'bmt-notif-badge-styles';
+  st.textContent = `
+    .notif-badge-yellow {
+      background-color: #f59e0b !important;
+      color: #1c1917 !important;
+      box-shadow: 0 2px 6px rgba(245, 158, 11, 0.45);
+    }
+  `;
+  document.head.appendChild(st);
+}
+
 export function syncHeaderBadges() {
+  ensureNotifBadgeStyles();
   const counts = ntStore.scopeCounts || { all: ntStore.unreadCount || 0 };
+  const activeHoldCount = (ntStore.items || []).filter(
+    (n) => n.meta?.kind === 'hold_5m' && n.meta?.holdExpiresAt && remainingHoldSeconds(n.meta.holdExpiresAt) > 0
+  ).length;
+
   $$('[data-notif-count]').forEach((badge) => {
     const scope = badge.dataset.notifScope || 'all';
-    const count = Number(counts[scope] ?? ntStore.unreadCount ?? 0);
+    const unread = Number(counts[scope] ?? ntStore.unreadCount ?? 0);
+    const pendingOnly = unread <= 0 && (scope === 'all' || scope === 'customer') && activeHoldCount > 0;
+    const count = unread > 0 ? unread : (pendingOnly ? activeHoldCount : 0);
     badge.textContent = count > 9 ? '9+' : `${count}`;
     const isMenuInline = badge.closest('[role="menuitem"]');
     badge.classList.toggle('hidden', count <= 0);
     badge.classList.toggle(isMenuInline ? 'inline-flex' : 'flex', count > 0);
+    badge.classList.toggle('notif-badge-yellow', pendingOnly);
+    badge.classList.toggle('notif-badge-red', !pendingOnly);
+    badge.classList.toggle('bg-red-500', !pendingOnly);
+    badge.classList.toggle('text-white', !pendingOnly);
+    badge.title = pendingOnly ? `Đã đọc hết thông báo · Còn ${activeHoldCount} việc chưa xử lý` : '';
   });
 }
 
@@ -435,7 +461,7 @@ export async function saveNotifyPrefs(patch) {
   return ntStore.prefs;
 }
 
-export function startNotificationPolling(scope = 'all', intervalMs = 3000) {
+export function startNotificationPolling(scope = 'all', intervalMs = 60000) {
   pollScope = scope;
   if (pollTimer) clearInterval(pollTimer);
   if (!APP.user) return;
@@ -734,7 +760,7 @@ export function mountSiteNotificationBell() {
   });
 
   fetchNotifications({ scope: 'all', limit: 35, force: true, quiet: true });
-  startNotificationPolling('all', 3000);
+  startNotificationPolling('all', 60000);
 }
 
 // =====================================================================
@@ -786,14 +812,28 @@ export function mountDashboardNotificationBell({
     const dbItems = (ntStore.items || []).filter((n) => defaultScope === 'all' || n.roleScope === defaultScope);
     const live = typeof getLiveSection === 'function' ? (getLiveSection(dbItems) || { count: 0, html: '', subText: '', dedupDbCodes: [] }) : { count: 0, html: '', subText: '', dedupDbCodes: [] };
 
+    ensureNotifBadgeStyles();
     const dedupSet = new Set(live.dedupDbCodes || []);
+    const dbUnreadAll = dbItems.filter((n) => !n.isRead).length;
     const dbUnread = dbItems.filter((n) => !n.isRead && !(n.meta?.bookingCode && dedupSet.has(n.meta.bookingCode))).length;
-    const totalCount = Number(live.count || 0) + dbUnread;
+    const pendingCount = Number(live.count || 0) || Number(live.actionCount || 0);
+    const hasUnreadNotifs = dbUnreadAll > 0;
+    const totalCount = hasUnreadNotifs
+      ? (Number(live.count || 0) + dbUnread)
+      : pendingCount;
+    const isPendingOnly = !hasUnreadNotifs && pendingCount > 0;
 
     if (badgeEl) {
       badgeEl.textContent = totalCount > 99 ? '99+' : String(totalCount);
       badgeEl.classList.toggle('hidden', totalCount <= 0);
       badgeEl.classList.toggle('flex', totalCount > 0);
+      badgeEl.classList.toggle('notif-badge-yellow', isPendingOnly);
+      badgeEl.classList.toggle('notif-badge-red', !isPendingOnly);
+      badgeEl.classList.toggle('bg-red-500', !isPendingOnly);
+      badgeEl.classList.toggle('text-white', !isPendingOnly);
+      badgeEl.title = isPendingOnly
+        ? `Đã đọc hết thông báo · Còn ${pendingCount} việc chưa xử lý`
+        : (totalCount > 0 ? `${totalCount} thông báo chưa đọc` : '');
     }
 
     if (!listEl) return;
@@ -904,7 +944,7 @@ export function mountDashboardNotificationBell({
   window.addEventListener('bmt24h-notifications', render);
 
   fetchNotifications({ scope: defaultScope, limit: 40, force: true, quiet: true }).then(render);
-  startNotificationPolling(defaultScope, 3000);
+  startNotificationPolling(defaultScope, 60000);
 
   return {
     refresh: render,

@@ -44,7 +44,7 @@ const S = {
   error: '',
   promoCode: normalizePromoCode(preset.promo || ''),
   promoError: '',
-  applied: null, // { promotion, discount }
+  appliedPromos: [], // [{ promotion, discount }, ...]
   depositMode: 'deposit',
   rebookSourceCode: '',
   booking: null,
@@ -170,7 +170,7 @@ async function startRebook(sourceBooking, { offsetDays = 0, keepSlot = true, pre
           ? `Đã giữ khung giờ ${S.startSlot} cho ngày ${formatShortDate(S.date)} — kiểm tra và đặt lại ngay!`
           : 'Khung giờ vẫn còn trống! Kiểm tra thông tin và bấm Gửi yêu cầu đặt sân.'
       );
-      if (S.promoCode && !S.applied) applyPromo(true);
+      if (S.promoCode && !hasAppliedPromo(S.promoCode)) applyPromo(S.promoCode, true);
     } else {
       S.error = '';
       renderAll();
@@ -211,7 +211,7 @@ function saveDraft() {
         extras: S.extras,
         agree: S.agree,
         promoCode: S.promoCode,
-        applied: S.applied,
+        appliedPromos: S.appliedPromos,
         depositMode: S.depositMode,
         booking: S.booking,
         savedAt: Date.now(),
@@ -258,7 +258,11 @@ function restoreDraft() {
     if (Array.isArray(draft.extras)) S.extras = draft.extras;
     if (draft.agree !== undefined) S.agree = draft.agree;
     if (draft.promoCode) S.promoCode = draft.promoCode;
-    if (draft.applied) S.applied = draft.applied;
+    if (Array.isArray(draft.appliedPromos)) {
+      S.appliedPromos = draft.appliedPromos.filter((x) => x && x.promotion && x.promotion.code);
+    } else if (draft.applied && draft.applied.promotion && draft.applied.promotion.code) {
+      S.appliedPromos = [draft.applied];
+    }
     if (draft.depositMode) S.depositMode = draft.depositMode;
 
     // Ưu tiên thông tin của tài khoản nếu vừa mới đăng nhập thành công
@@ -486,7 +490,23 @@ const courtPrice = () => {
   return perSession * recurringSessionCount();
 };
 const subtotal = () => courtPrice() + extrasTotal();
-const discount = () => (S.applied ? S.applied.discount : 0);
+const appliedCodes = () => S.appliedPromos.map((x) => x.promotion.code);
+const getAppliedPromo = (code) => {
+  const norm = normalizePromoCode(code);
+  return S.appliedPromos.find((x) => normalizePromoCode(x.promotion.code) === norm) || null;
+};
+const hasAppliedPromo = (code) => Boolean(getAppliedPromo(code));
+const discount = () => Math.min(subtotal(), S.appliedPromos.reduce((sum, x) => sum + (Number(x.discount) || 0), 0));
+function recalcAppliedDiscounts() {
+  const sub = subtotal();
+  let remaining = Math.max(0, sub);
+  S.appliedPromos = S.appliedPromos.map((entry) => {
+    const raw = computeDiscount(entry.promotion, sub);
+    const actual = Math.min(raw, remaining);
+    remaining = Math.max(0, remaining - actual);
+    return { ...entry, discount: actual };
+  });
+}
 const total = () => Math.max(0, subtotal() - discount());
 const unavailable = () => {
   const c = court();
@@ -970,7 +990,7 @@ function renderSummary() {
   }).join('')}
         </div>
       ` : ''}
-      ${discount() > 0 ? `<div class="flex items-center justify-between gap-3"><dt class="flex items-center gap-1 text-foreground-500"><i class="ri-coupon-3-line text-primary-600" aria-hidden="true"></i>Mã ${esc(S.applied.promotion.code)}</dt><dd class="font-semibold text-accent-700">-${formatVnd(discount())}</dd></div>` : ''}
+      ${S.appliedPromos.filter((x) => x.discount > 0).map((x) => `<div class="flex items-center justify-between gap-3"><dt class="flex items-center gap-1 text-foreground-500"><i class="ri-coupon-3-line text-primary-600" aria-hidden="true"></i>Mã ${esc(x.promotion.code)}</dt><dd class="font-semibold text-accent-700">-${formatVnd(x.discount)}</dd></div>`).join('')}
     </dl>
     <div class="mt-4 rounded-lg border border-background-200 bg-background-50 p-4">
       ${S.startSlot && !bk && hasPriceAdjustments ? `
@@ -1003,12 +1023,12 @@ function renderSummary() {
               <span class="font-medium text-foreground-900">+${formatVnd(exTotal)}</span>
             </div>
           ` : ''}
-          ${disTotal > 0 ? `
+          ${S.appliedPromos.filter((x) => x.discount > 0).map((x) => `
             <div class="flex items-center justify-between text-accent-700">
-              <span>Mã giảm giá (${esc(S.applied.promotion.code)}):</span>
-              <span class="font-semibold">-${formatVnd(disTotal)}</span>
+              <span>Mã giảm giá (${esc(x.promotion.code)}):</span>
+              <span class="font-semibold">-${formatVnd(x.discount)}</span>
             </div>
-          ` : ''}
+          `).join('')}
         </div>
       ` : ''}
       <div class="flex items-center justify-between text-sm">
@@ -1986,12 +2006,50 @@ function renderStep2() {
 function renderPromo() {
   const box = $('#promo-box');
   if (!box) return;
-  box.innerHTML = `<div class="flex flex-wrap items-center justify-between gap-1.5"><p class="text-sm font-medium text-foreground-800">Mã giảm giá</p><button type="button" data-open-voucher-modal class="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap text-xs font-semibold text-primary-700 transition-colors hover:text-primary-800 hover:underline"><i class="ri-coupon-3-line text-sm" aria-hidden="true"></i>Xem tất cả mã đang chạy</button></div>
-    <p class="mt-0.5 text-xs text-foreground-500">Nhập mã ưu đãi của chủ sân nếu bạn có hoặc chọn từ danh sách voucher.</p>
-    ${S.applied
-      ? `<div class="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-md border border-primary-300 bg-primary-50 px-3.5 py-3"><div class="min-w-0"><p class="flex items-center gap-1.5 text-sm font-bold text-primary-900"><i class="ri-coupon-3-fill" aria-hidden="true"></i>${esc(S.applied.promotion.code)}<span class="rounded bg-primary-200 px-1.5 py-0.2 text-[10px] font-bold text-primary-800">Đang áp dụng</span></p><p class="mt-0.5 text-[11px] text-primary-800">${esc(describeDiscount(S.applied.promotion))}</p></div><div class="flex items-center gap-2.5"><span class="whitespace-nowrap text-sm font-extrabold text-accent-700">-${formatVnd(S.applied.discount)}</span><button type="button" data-open-voucher-modal class="cursor-pointer whitespace-nowrap text-[11px] font-semibold text-primary-700 underline transition-colors hover:text-primary-900">Đổi mã</button><button type="button" data-remove-promo class="cursor-pointer whitespace-nowrap text-[11px] font-semibold text-foreground-600 underline transition-colors hover:text-accent-700">Bỏ mã</button></div></div>`
-      : `<div class="mt-2.5 flex flex-col gap-2 sm:flex-row"><div class="relative flex-1"><input type="text" id="promo-input" value="${esc(S.promoCode)}" maxlength="16" placeholder="Nhập mã, ví dụ BMT20" aria-label="Mã giảm giá" class="w-full min-w-0 rounded-md border border-background-300 bg-white px-3 py-2.5 font-mono text-sm font-semibold uppercase tracking-wider text-foreground-950 placeholder:font-sans placeholder:font-normal placeholder:normal-case placeholder:tracking-normal placeholder:text-foreground-400 focus:border-primary-400 focus:outline-none"></div><div class="flex items-center gap-2 shrink-0"><button type="button" data-apply-promo class="inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-md bg-primary-500 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-primary-600 disabled:cursor-not-allowed disabled:bg-background-300 disabled:text-foreground-500"><i class="ri-price-tag-3-line" aria-hidden="true"></i>Áp dụng</button><button type="button" data-open-voucher-modal class="inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-primary-300 bg-primary-50 px-3.5 py-2.5 text-sm font-semibold text-primary-700 transition-colors hover:bg-primary-100 hover:border-primary-400"><i class="ri-coupon-3-line" aria-hidden="true"></i>Chọn voucher</button></div></div>`
-    }
+  const count = S.appliedPromos.length;
+  const totalDisc = discount();
+  box.innerHTML = `<div class="flex flex-wrap items-center justify-between gap-1.5">
+      <div class="flex flex-wrap items-center gap-2">
+        <p class="text-sm font-medium text-foreground-800">Mã giảm giá</p>
+        ${count > 0 ? `<span class="rounded-full bg-primary-100 px-2 py-0.5 text-[11px] font-bold text-primary-800">Đã áp ${count} mã${totalDisc > 0 ? ` &bull; -${formatVnd(totalDisc)}` : ''}</span>` : ''}
+      </div>
+      <button type="button" data-open-voucher-modal class="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap text-xs font-semibold text-primary-700 transition-colors hover:text-primary-800 hover:underline"><i class="ri-coupon-3-line text-sm" aria-hidden="true"></i>Xem tất cả mã đang chạy</button>
+    </div>
+    <p class="mt-0.5 text-xs text-foreground-500">Nhập mã ưu đãi hoặc chọn từ danh sách voucher — có thể áp dụng nhiều mã cùng lúc.</p>
+    ${count > 0 ? `
+      <div class="mt-2.5 space-y-2">
+        ${S.appliedPromos.map((entry) => `
+          <div class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-primary-300 bg-primary-50 px-3.5 py-2.5">
+            <div class="min-w-0 flex-1">
+              <p class="flex flex-wrap items-center gap-1.5 text-sm font-bold text-primary-900">
+                <i class="ri-coupon-3-fill" aria-hidden="true"></i>${esc(entry.promotion.code)}
+                <span class="rounded bg-primary-200 px-1.5 py-0.5 text-[10px] font-bold text-primary-800">Đang áp dụng</span>
+              </p>
+              <p class="mt-0.5 text-[11px] text-primary-800 break-words">${esc(describeDiscount(entry.promotion))}</p>
+            </div>
+            <div class="flex items-center gap-2.5 shrink-0">
+              <span class="whitespace-nowrap text-sm font-extrabold text-accent-700">-${formatVnd(entry.discount)}</span>
+              <button type="button" data-remove-promo="${esc(entry.promotion.code)}" class="cursor-pointer whitespace-nowrap text-[11px] font-semibold text-foreground-600 underline transition-colors hover:text-accent-700">Bỏ mã</button>
+            </div>
+          </div>
+        `).join('')}
+        ${count > 1 ? `
+          <div class="flex flex-wrap items-center justify-between gap-2 px-1 text-xs">
+            <span class="font-medium text-primary-800">Tổng tiết kiệm từ ${count} mã: <b class="text-accent-700">-${formatVnd(totalDisc)}</b></span>
+            <button type="button" data-clear-promos class="cursor-pointer text-[11px] font-semibold text-foreground-500 underline transition-colors hover:text-accent-700">Bỏ tất cả mã</button>
+          </div>
+        ` : ''}
+      </div>
+    ` : ''}
+    <div class="mt-2.5 flex flex-col gap-2 sm:flex-row">
+      <div class="relative flex-1">
+        <input type="text" id="promo-input" value="${esc(S.promoCode)}" maxlength="16" placeholder="${count > 0 ? 'Nhập thêm mã khác (vd: BMT20)' : 'Nhập mã, ví dụ BMT20'}" aria-label="Mã giảm giá" class="w-full min-w-0 rounded-md border border-background-300 bg-white px-3 py-2.5 font-mono text-sm font-semibold uppercase tracking-wider text-foreground-950 placeholder:font-sans placeholder:font-normal placeholder:normal-case placeholder:tracking-normal placeholder:text-foreground-400 focus:border-primary-400 focus:outline-none">
+      </div>
+      <div class="flex items-center gap-2 shrink-0">
+        <button type="button" data-apply-promo class="inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-md bg-primary-500 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-primary-600 disabled:cursor-not-allowed disabled:bg-background-300 disabled:text-foreground-500"><i class="ri-price-tag-3-line" aria-hidden="true"></i>Áp dụng</button>
+        <button type="button" data-open-voucher-modal class="inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-primary-300 bg-primary-50 px-3.5 py-2.5 text-sm font-semibold text-primary-700 transition-colors hover:bg-primary-100 hover:border-primary-400"><i class="ri-coupon-3-line" aria-hidden="true"></i>${count > 0 ? 'Chọn thêm mã' : 'Chọn voucher'}</button>
+      </div>
+    </div>
     ${S.promoError ? `<p class="mt-1.5 flex items-start gap-1 text-xs text-accent-700"><i class="ri-error-warning-line mt-0.5" aria-hidden="true"></i>${esc(S.promoError)}</p>` : ''}`;
   const payModeWrap = $('#step2-paymode');
   if (payModeWrap) payModeWrap.innerHTML = renderPaymentModeCards(total(), S.depositMode === 'full');
@@ -2099,7 +2157,9 @@ async function openVoucherModal() {
     const displayList = isEligible ? eligibleList : isIneligible ? ineligibleList : evaluated;
 
     const renderVoucherCard = (item) => {
-      const isSelected = S.applied && S.applied.promotion.code === item.code;
+      const appliedEntry = getAppliedPromo(item.code);
+      const isSelected = Boolean(appliedEntry);
+      const shownDiscount = isSelected ? appliedEntry.discount : item.discountAmount;
       const isPercent = item.discountType === 'percent';
       const badgeVal = isPercent ? `${item.discountValue}%` : (item.discountValue >= 1000 ? `${Math.round(item.discountValue / 1000)}K` : formatVnd(item.discountValue));
       const endFormatted = item.endDate ? item.endDate.split('-').reverse().join('/') : '';
@@ -2118,25 +2178,25 @@ async function openVoucherModal() {
                   ${item.ownerName ? `<span class="rounded bg-background-100 px-1.5 py-0.5 text-[10px] font-medium text-foreground-600">${esc(item.ownerName)}</span>` : '<span class="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800">Toàn hệ thống</span>'}
                   ${item.isUserVoucher ? '<span class="rounded bg-accent-100 px-1.5 py-0.5 text-[10px] font-bold text-accent-800">Ví cá nhân</span>' : ''}
                 </div>
-                <h4 class="mt-1 font-heading text-sm font-bold text-foreground-950 truncate">${esc(item.title)}</h4>
-                <p class="text-xs text-foreground-600 line-clamp-1">${esc(describeDiscount(item))} &bull; ${esc(describeConditions(item))}</p>
-                <div class="mt-1 flex flex-wrap items-center gap-3 text-[11px]">
+                <h4 class="mt-1 font-heading text-sm font-bold leading-snug text-foreground-950 break-words">${esc(item.title)}</h4>
+                <p class="mt-0.5 text-xs leading-relaxed text-foreground-600 break-words">${esc(describeDiscount(item))} &bull; ${esc(describeConditions(item))}</p>
+                <div class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
                   ${item.isUserVoucher && item.expiresAt ? `
                     <span class="flex items-center gap-1 font-bold text-accent-700 bg-accent-50 px-2 py-0.5 rounded border border-accent-200">
                       <i class="ri-timer-flash-line animate-pulse"></i>
                       Còn <span data-voucher-countdown="${item.expiresAt}">${formatVoucherCountdown(item.expiresAt)}</span>
                     </span>
-                  ` : `
-                    <span class="text-foreground-400 flex items-center gap-1"><i class="ri-time-line"></i>HSD: ${esc(endFormatted)}</span>
-                  `}
-                  ${item.discountAmount > 0 ? `<span class="font-bold text-emerald-700 flex items-center gap-0.5"><i class="ri-checkbox-circle-fill"></i>Tiết kiệm: -${formatVnd(item.discountAmount)}</span>` : ''}
+                  ` : (endFormatted ? `
+                    <span class="text-foreground-400 flex items-center gap-1"><i class="ri-time-line"></i>Hạn sử dụng: ${esc(endFormatted)}</span>
+                  ` : '')}
+                  ${shownDiscount > 0 ? `<span class="font-bold text-emerald-700 flex items-center gap-0.5"><i class="ri-checkbox-circle-fill"></i>Tiết kiệm: -${formatVnd(shownDiscount)}</span>` : ''}
                   ${item.usageLimit ? `<span class="text-foreground-500 font-mono text-[10px] flex items-center gap-0.5"><i class="ri-numbers-line"></i>Còn ${item.remainingCount !== undefined && item.remainingCount !== null ? item.remainingCount : item.usageLimit}/${item.usageLimit}</span>` : ''}
                 </div>
               </div>
             </div>
             <div class="shrink-0 flex sm:flex-col justify-end items-center gap-2">
               ${isSelected
-            ? `<button type="button" data-modal-select="${esc(item.code)}" class="w-full sm:w-auto inline-flex items-center justify-center gap-1 rounded-lg border border-primary-500 bg-primary-500 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition-colors cursor-pointer"><i class="ri-check-line"></i>Đang dùng</button>`
+            ? `<button type="button" data-modal-select="${esc(item.code)}" class="w-full sm:w-auto inline-flex items-center justify-center gap-1 rounded-lg border border-primary-500 bg-primary-500 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition-colors cursor-pointer hover:bg-primary-600" title="Bấm để bỏ chọn mã này"><i class="ri-check-line"></i>Đang dùng</button>`
             : `<button type="button" data-modal-select="${esc(item.code)}" class="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 rounded-lg bg-primary-500 px-4 py-2 text-xs font-bold text-white shadow-xs hover:bg-primary-600 transition-all cursor-pointer"><i class="ri-coupon-3-line"></i>Áp dụng</button>`
           }
             </div>
@@ -2155,12 +2215,19 @@ async function openVoucherModal() {
                   <span class="rounded bg-background-200 px-2 py-0.5 font-mono text-xs font-semibold text-foreground-600">${esc(item.code)}</span>
                   ${item.ownerName ? `<span class="text-[10px] text-foreground-500">${esc(item.ownerName)}</span>` : ''}
                 </div>
-                <h4 class="mt-1 font-heading text-sm font-semibold text-foreground-800 truncate">${esc(item.title)}</h4>
-                <p class="text-xs text-foreground-500 line-clamp-1">${esc(describeDiscount(item))} &bull; ${esc(describeConditions(item))}</p>
-                ${item.isUserVoucher && item.expiresAt ? `
-                  <div class="mt-1.5 flex items-center gap-1 text-[11px] font-bold text-accent-700">
-                    <i class="ri-timer-line"></i>
-                    Còn <span data-voucher-countdown="${item.expiresAt}">${formatVoucherCountdown(item.expiresAt)}</span>
+                <h4 class="mt-1 font-heading text-sm font-semibold leading-snug text-foreground-800 break-words">${esc(item.title)}</h4>
+                <p class="mt-0.5 text-xs leading-relaxed text-foreground-500 break-words">${esc(describeDiscount(item))} &bull; ${esc(describeConditions(item))}</p>
+                ${(item.isUserVoucher && item.expiresAt) || endFormatted || item.usageLimit ? `
+                  <div class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
+                    ${item.isUserVoucher && item.expiresAt ? `
+                      <span class="flex items-center gap-1 font-bold text-accent-700">
+                        <i class="ri-timer-line"></i>
+                        Còn <span data-voucher-countdown="${item.expiresAt}">${formatVoucherCountdown(item.expiresAt)}</span>
+                      </span>
+                    ` : (endFormatted ? `
+                      <span class="text-foreground-400 flex items-center gap-1"><i class="ri-time-line"></i>Hạn sử dụng: ${esc(endFormatted)}</span>
+                    ` : '')}
+                    ${item.usageLimit ? `<span class="text-foreground-500 font-mono text-[10px] flex items-center gap-0.5"><i class="ri-numbers-line"></i>Còn ${item.remainingCount !== undefined && item.remainingCount !== null ? item.remainingCount : item.usageLimit}/${item.usageLimit}</span>` : ''}
                   </div>
                 ` : ''}
                 <div class="mt-2 flex items-start gap-1.5 rounded-md border border-amber-200/80 bg-amber-50/90 px-2.5 py-1.5 text-xs font-medium text-amber-800">
@@ -2170,8 +2237,8 @@ async function openVoucherModal() {
               </div>
             </div>
             <div class="shrink-0 flex justify-end">
-              <button type="button" disabled class="w-full sm:w-auto inline-flex items-center justify-center rounded-lg border border-background-300 bg-background-200 px-3.5 py-2 text-xs font-medium text-foreground-400 cursor-not-allowed">
-                Chưa đủ ĐK
+              <button type="button" disabled class="w-full sm:w-auto whitespace-nowrap inline-flex items-center justify-center rounded-lg border border-background-300 bg-background-200 px-3.5 py-2 text-xs font-medium text-foreground-400 cursor-not-allowed">
+                Chưa đủ điều kiện
               </button>
             </div>
           </div>
@@ -2224,16 +2291,16 @@ async function openVoucherModal() {
 
     return `
       <div class="flex items-center justify-between border-b border-background-200 bg-background-50 px-5 py-4">
-        <div class="flex items-center gap-2.5">
+        <div class="flex items-center gap-2.5 min-w-0">
           <div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary-100 text-primary-700 text-xl">
             <i class="ri-coupon-3-fill"></i>
           </div>
-          <div>
-            <h3 class="font-heading text-base font-bold text-foreground-950">Mã giảm giá & Voucher</h3>
-            <p class="text-xs text-foreground-500">Đơn hiện tại: <b class="text-foreground-900">${formatVnd(orderTotal)}</b> &bull; ${c ? esc(c.name) : 'Chưa chọn sân'}</p>
+          <div class="min-w-0">
+            <h3 class="font-heading text-base font-bold text-foreground-950">Mã giảm giá &amp; Voucher</h3>
+            <p class="text-xs text-foreground-500">Đơn hiện tại: <b class="text-foreground-900">${formatVnd(orderTotal)}</b> &bull; ${c ? esc(c.name) : 'Chưa chọn sân'}${S.appliedPromos.length ? ` &bull; <b class="text-emerald-700">Đã chọn ${S.appliedPromos.length} mã (-${formatVnd(discount())})</b>` : ''}</p>
           </div>
         </div>
-        <button type="button" data-close class="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-foreground-400 transition-colors hover:bg-background-200 hover:text-foreground-700" aria-label="Đóng popup">
+        <button type="button" data-close class="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-foreground-400 transition-colors hover:bg-background-200 hover:text-foreground-700" aria-label="Đóng popup">
           <i class="ri-close-line text-xl"></i>
         </button>
       </div>
@@ -2244,13 +2311,25 @@ async function openVoucherModal() {
             <span class="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3 text-foreground-400">
               <i class="ri-price-tag-3-line text-sm"></i>
             </span>
-            <input type="text" name="code" placeholder="Nhập mã ưu đãi khác (vd: BMT20)..." maxlength="16" value="${esc(S.promoCode)}" class="w-full rounded-lg border border-background-300 bg-background-50 pl-9 pr-3 py-2 text-sm font-mono font-semibold uppercase text-foreground-950 placeholder:font-sans placeholder:font-normal placeholder:normal-case placeholder:text-foreground-400 focus:border-primary-500 focus:bg-white focus:outline-none">
+            <input type="text" name="code" placeholder="Nhập mã ưu đãi để áp thêm (vd: BMT20)..." maxlength="16" value="" class="w-full rounded-lg border border-background-300 bg-background-50 pl-9 pr-3 py-2 text-sm font-mono font-semibold uppercase text-foreground-950 placeholder:font-sans placeholder:font-normal placeholder:normal-case placeholder:text-foreground-400 focus:border-primary-500 focus:bg-white focus:outline-none">
           </div>
           <button type="submit" class="inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-primary-500 px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-primary-600">
             Áp dụng
           </button>
         </form>
         <p id="modal-promo-msg" class="mt-2 hidden text-xs flex items-center gap-1"></p>
+        ${S.appliedPromos.length ? `
+          <div class="mt-2.5 flex flex-wrap items-center gap-1.5">
+            <span class="text-[11px] font-medium text-foreground-500">Đang chọn:</span>
+            ${S.appliedPromos.map((entry) => `
+              <span class="inline-flex items-center gap-1 rounded-full border border-primary-300 bg-primary-50 px-2.5 py-0.5 font-mono text-[11px] font-bold text-primary-900">
+                ${esc(entry.promotion.code)}
+                <span class="font-sans font-semibold text-emerald-700">-${formatVnd(entry.discount)}</span>
+                <button type="button" data-modal-select="${esc(entry.promotion.code)}" class="ml-0.5 cursor-pointer text-foreground-500 hover:text-accent-700" aria-label="Bỏ mã ${esc(entry.promotion.code)}"><i class="ri-close-line"></i></button>
+              </span>
+            `).join('')}
+          </div>
+        ` : ''}
       </div>
 
       <div class="border-b border-background-200 bg-background-100/60 px-4 py-2">
@@ -2275,15 +2354,21 @@ async function openVoucherModal() {
         <a href="${url('/uu-dai')}" target="_blank" class="inline-flex items-center gap-1 text-xs font-semibold text-primary-700 hover:underline">
           <i class="ri-gift-line"></i> Vòng quay & ưu đãi khác <i class="ri-external-link-line text-[10px]"></i>
         </a>
-        <button type="button" data-close class="cursor-pointer rounded-lg border border-background-300 bg-white px-4 py-1.5 text-xs font-semibold text-foreground-700 hover:bg-background-100">
-          Đóng
-        </button>
+        ${S.appliedPromos.length ? `
+          <button type="button" data-close class="cursor-pointer rounded-lg bg-primary-500 px-4 py-1.5 text-xs font-bold text-white shadow-xs transition-colors hover:bg-primary-600">
+            Xong (${S.appliedPromos.length} mã &bull; -${formatVnd(discount())})
+          </button>
+        ` : `
+          <button type="button" data-close class="cursor-pointer rounded-lg border border-background-300 bg-white px-4 py-1.5 text-xs font-semibold text-foreground-700 hover:bg-background-100">
+            Đóng
+          </button>
+        `}
       </div>
     `;
   }
 
   const modalInstance = openModal({
-    size: 'max-w-xl',
+    size: 'max-w-2xl',
     html: renderModalContent('all'),
   });
 
@@ -2300,30 +2385,45 @@ async function openVoucherModal() {
     });
   }, 1000);
 
+  const rerenderModal = (tab = voucherModalTab, msg = null) => {
+    const listBody = modalEl.querySelector('#voucher-list-body');
+    const prevScroll = listBody ? listBody.scrollTop : 0;
+    modalEl.innerHTML = renderModalContent(tab);
+    const nextListBody = modalEl.querySelector('#voucher-list-body');
+    if (nextListBody) nextListBody.scrollTop = prevScroll;
+    if (msg && msg.text) {
+      const msgEl = modalEl.querySelector('#modal-promo-msg');
+      if (msgEl) {
+        msgEl.className = `mt-2 text-xs flex items-center gap-1 ${msg.ok ? 'text-emerald-700 font-medium' : 'text-accent-700'}`;
+        msgEl.innerHTML = `<i class="${msg.ok ? 'ri-checkbox-circle-fill' : 'ri-error-warning-line'}"></i> ${esc(msg.text)}`;
+        msgEl.classList.remove('hidden');
+      }
+    }
+  };
+
   modalEl.addEventListener('click', async (e) => {
     const tabBtn = e.target.closest('[data-vtab]');
     if (tabBtn) {
-      modalEl.innerHTML = renderModalContent(tabBtn.dataset.vtab);
+      rerenderModal(tabBtn.dataset.vtab);
       return;
     }
 
     const selectBtn = e.target.closest('[data-modal-select]');
     if (selectBtn) {
       const code = selectBtn.dataset.modalSelect;
-      if (S.applied && S.applied.promotion.code === code) {
-        S.applied = null;
-        S.promoCode = '';
-        S.promoError = '';
-        renderPromo();
-        renderSummary();
-        modalEl.innerHTML = renderModalContent(voucherModalTab);
+      if (hasAppliedPromo(code)) {
+        removePromo(code);
+        rerenderModal(voucherModalTab, { ok: true, text: `Đã bỏ chọn mã ${code}.` });
         return;
       }
-      S.promoCode = code;
       selectBtn.disabled = true;
       selectBtn.innerHTML = '<i class="ri-loader-4-line animate-spin"></i>';
-      await applyPromo();
-      modalInstance.close();
+      const res = await applyPromo(code);
+      if (res.ok) {
+        rerenderModal(voucherModalTab, { ok: true, text: `Đã áp dụng thêm mã ${res.data.promotion.code} (-${formatVnd(res.data.discount)}). Bạn có thể chọn thêm mã khác hoặc bấm Xong.` });
+      } else {
+        rerenderModal(voucherModalTab, { ok: false, text: res.error || 'Không thể áp dụng mã này.' });
+      }
       return;
     }
   });
@@ -2334,35 +2434,49 @@ async function openVoucherModal() {
     e.preventDefault();
     const val = form.code.value.trim();
     if (!val) return;
-    S.promoCode = val;
     const submitBtn = form.querySelector('button[type=submit]');
     if (submitBtn) {
       submitBtn.disabled = true;
       submitBtn.innerHTML = '<i class="ri-loader-4-line animate-spin"></i>';
     }
-    await applyPromo();
-    if (S.applied) {
-      modalInstance.close();
+    const res = await applyPromo(val);
+    if (res.ok) {
+      rerenderModal(voucherModalTab, { ok: true, text: `Đã áp dụng mã ${res.data.promotion.code} (-${formatVnd(res.data.discount)}).` });
     } else {
-      const msgEl = modalEl.querySelector('#modal-promo-msg');
-      if (msgEl) {
-        msgEl.className = 'mt-2 text-xs flex items-center gap-1 text-accent-700';
-        msgEl.innerHTML = `<i class="ri-error-warning-line"></i> ${esc(S.promoError || 'Mã không hợp lệ.')}`;
-        msgEl.classList.remove('hidden');
-      }
-      if (submitBtn) {
-        submitBtn.disabled = false;
-        submitBtn.innerHTML = 'Áp dụng';
-      }
+      rerenderModal(voucherModalTab, { ok: false, text: res.error || 'Mã không hợp lệ.' });
     }
   });
 }
 
-async function applyPromo(silent = false) {
-  const code = normalizePromoCode(S.promoCode);
+function removePromo(code) {
+  const norm = normalizePromoCode(code);
+  S.appliedPromos = S.appliedPromos.filter((x) => normalizePromoCode(x.promotion.code) !== norm);
+  recalcAppliedDiscounts();
+  S.promoError = '';
+  saveDraft();
+  renderPromo();
+  renderSummary();
+}
+
+function clearAllPromos() {
+  S.appliedPromos = [];
+  S.promoError = '';
+  saveDraft();
+  renderPromo();
+  renderSummary();
+}
+
+async function applyPromo(rawCode = S.promoCode, silent = false) {
+  const code = normalizePromoCode(rawCode);
   if (!code) {
     S.promoError = 'Vui lòng nhập mã giảm giá.';
-    return renderPromo();
+    renderPromo();
+    return { ok: false, error: S.promoError };
+  }
+  if (hasAppliedPromo(code)) {
+    S.promoError = `Mã ${code} đã được áp dụng cho đơn này.`;
+    renderPromo();
+    return { ok: false, error: S.promoError };
   }
   const btn = $('[data-apply-promo]');
   if (btn) {
@@ -2372,6 +2486,7 @@ async function applyPromo(silent = false) {
   try {
     const data = await api('booking', 'check_promo', {
       code,
+      existingCodes: appliedCodes(),
       courtSlug: S.courtSlug,
       date: S.date,
       startSlot: S.startSlot,
@@ -2384,21 +2499,54 @@ async function applyPromo(silent = false) {
       recurringSessions: recurringSessionCount(),
       extras: S.extras,
     });
-    S.applied = data;
-    S.promoCode = data.promotion.code;
+    S.appliedPromos = Array.isArray(data.applied)
+      ? data.applied
+      : [...S.appliedPromos, { promotion: data.promotion, discount: data.discount }];
+    S.promoCode = '';
     S.promoError = '';
+    saveDraft();
+    renderPromo();
+    renderSummary();
+    return { ok: true, data };
   } catch (error) {
-    S.applied = null;
     S.promoError = silent ? '' : error.message;
+    renderPromo();
+    renderSummary();
+    return { ok: false, error: error.message };
   }
-  renderPromo();
-  renderSummary();
 }
 
-/** Khi đổi dịch vụ thêm, kiểm tra lại mã đã áp dụng (đơn tối thiểu / số tiền giảm) */
+/** Khi đổi sân / khung giờ / dịch vụ thêm, kiểm tra lại toàn bộ các mã đã áp dụng */
 async function revalidatePromo() {
-  if (!S.applied) return renderSummary();
-  await applyPromo();
+  if (!S.appliedPromos.length) return renderSummary();
+  try {
+    const data = await api('booking', 'check_promos', {
+      codes: appliedCodes(),
+      courtSlug: S.courtSlug,
+      date: S.date,
+      startSlot: S.startSlot,
+      duration: S.duration,
+      fieldType: S.fieldType,
+      spaceType: S.spaceType,
+      bookingType: S.bookingType,
+      recurringWeekdays: S.recurringWeekdays,
+      recurringWeeks: S.recurringWeeks,
+      recurringSessions: recurringSessionCount(),
+      extras: S.extras,
+    });
+    S.appliedPromos = Array.isArray(data.applied) ? data.applied : [];
+    const droppedEntries = data.dropped && typeof data.dropped === 'object' ? Object.entries(data.dropped) : [];
+    if (droppedEntries.length) {
+      S.promoError = droppedEntries.map(([c, reason]) => `Đã gỡ mã ${c}: ${reason}`).join(' ');
+    } else {
+      S.promoError = '';
+    }
+  } catch (error) {
+    recalcAppliedDiscounts();
+  }
+  saveDraft();
+  renderPromo();
+  renderSummary();
 }
 
 // ======================= BƯỚC 3 =======================
@@ -3067,7 +3215,8 @@ async function goNext() {
     renderAll();
     saveDraft();
     window.scrollTo({ top: 0, behavior: 'smooth' });
-    if (S.promoCode && !S.applied) applyPromo(true);
+    if (S.appliedPromos.length) revalidatePromo();
+    else if (S.promoCode && !hasAppliedPromo(S.promoCode)) applyPromo(S.promoCode, true);
     return;
   }
   // Bước 2: kiểm tra thông tin rồi tạo đơn giữ sân
@@ -3127,7 +3276,8 @@ async function goNext() {
       email: f.email.trim(),
       note: f.note.trim(),
       extras: S.extras,
-      promoCode: S.applied ? S.applied.promotion.code : '',
+      promoCodes: appliedCodes(),
+      promoCode: appliedCodes().join(', '),
       depositMode: S.depositMode,
     });
     rememberBookingCode(S.booking.code);
@@ -3386,13 +3536,12 @@ app.addEventListener('click', async (event) => {
     return renderSummary();
   }
   if (el('[data-open-voucher-modal]')) return openVoucherModal();
-  if (el('[data-apply-promo]')) return applyPromo();
+  if (el('[data-apply-promo]')) return applyPromo(S.promoCode);
   if (el('[data-remove-promo]')) {
-    S.applied = null;
-    S.promoCode = '';
-    S.promoError = '';
-    renderPromo();
-    return renderSummary();
+    return removePromo(el('[data-remove-promo]').dataset.removePromo);
+  }
+  if (el('[data-clear-promos]')) {
+    return clearAllPromos();
   }
   if (el('[data-mode]')) {
     S.depositMode = el('[data-mode]').dataset.mode;

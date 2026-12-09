@@ -391,26 +391,40 @@ run_api([
                 $rfBank = in_str('refundBank');
                 $rfAcc = preg_replace('/\s+/', '', in_str('refundAccount'));
                 $rfHolder = mb_strtoupper(in_str('refundName'));
+                $rfQrImage = save_refund_qr_image(in_str('refundQrImage'));
                 $rfNote = mb_substr(in_str('refundNote'), 0, 250);
                 if (!$rfNote) {
-                    $rfNote = trim(($refundAction === 'now' ? 'Hoàn cọc ngay khi hủy đơn' : 'Chờ hoàn cọc do chủ sân hủy') . ($rfBank || $rfAcc ? " · {$rfBank} {$rfAcc}" : ''));
+                    $rfNote = trim(($refundAction === 'now' ? 'Hoàn cọc ngay khi hủy đơn' : 'Chờ hoàn cọc do chủ sân hủy') . ($rfBank || $rfAcc ? " · {$rfBank} {$rfAcc}" : ($rfQrImage ? ' · qua ảnh QR' : '')));
                 }
                 if ($refundAction === 'now') {
                     q("DELETE FROM refunds WHERE booking_code = ? AND owner_id = ? AND id LIKE 'ref-%'", [$b['code'], $OWNER['id']]);
                     $existingRf = q_one('SELECT id FROM refunds WHERE booking_code = ? AND owner_id = ?', [$b['code'], $OWNER['id']]);
                     if ($existingRf) {
-                        q("UPDATE refunds SET amount = ?, method = ?, status = 'completed', bank_bin = COALESCE(NULLIF(?, ''), bank_bin), bank_name = COALESCE(NULLIF(?, ''), bank_name), bank_account = COALESCE(NULLIF(?, ''), bank_account), bank_holder = COALESCE(NULLIF(?, ''), bank_holder), note = ?, completed_at = NOW() WHERE id = ?",
-                            [$refundAmt, $rfMethod, $rfBin, $rfBank, $rfAcc, $rfHolder, $rfNote, $existingRf['id']]);
+                        q("UPDATE refunds SET amount = ?, method = ?, status = 'completed', bank_bin = COALESCE(NULLIF(?, ''), bank_bin), bank_name = COALESCE(NULLIF(?, ''), bank_name), bank_account = COALESCE(NULLIF(?, ''), bank_account), bank_holder = COALESCE(NULLIF(?, ''), bank_holder), qr_image = COALESCE(NULLIF(?, ''), qr_image), note = ?, completed_at = NOW() WHERE id = ?",
+                            [$refundAmt, $rfMethod, $rfBin, $rfBank, $rfAcc, $rfHolder, $rfQrImage, $rfNote, $existingRf['id']]);
                     } else {
-                        q("INSERT INTO refunds (id, owner_id, booking_code, customer_name, court_name, amount, method, status, bank_bin, bank_name, bank_account, bank_holder, note, completed_at, created_at) VALUES (?,?,?,?,?,?,?,'completed',?,?,?,?,?,NOW(),NOW())",
-                            [uid('rf-'), $OWNER['id'], $b['code'], $rfHolder ?: $b['customer_name'], $b['court_name'], $refundAmt, $rfMethod, $rfBin ?: null, $rfBank ?: null, $rfAcc ?: null, $rfHolder ?: null, $rfNote]);
+                        q("INSERT INTO refunds (id, owner_id, booking_code, customer_name, court_name, amount, method, status, bank_bin, bank_name, bank_account, bank_holder, qr_image, note, completed_at, created_at) VALUES (?,?,?,?,?,?,?,'completed',?,?,?,?,?,?,NOW(),NOW())",
+                            [uid('rf-'), $OWNER['id'], $b['code'], $rfHolder ?: $b['customer_name'], $b['court_name'], $refundAmt, $rfMethod, $rfBin ?: null, $rfBank ?: null, $rfAcc ?: null, $rfHolder ?: null, $rfQrImage ?: null, $rfNote]);
+                    }
+                    if ($rfQrImage || $rfBin || $rfBank || $rfAcc || $rfHolder) {
+                        $prevRi = jd($b['refund_info'] ?? '');
+                        $mergedRi = is_array($prevRi) ? $prevRi : [];
+                        $mergedRi['bankBin'] = $rfBin ?: ($mergedRi['bankBin'] ?? '');
+                        $mergedRi['bankName'] = $rfBank ?: ($mergedRi['bankName'] ?? '');
+                        $mergedRi['bankAccount'] = $rfAcc ?: ($mergedRi['bankAccount'] ?? '');
+                        $mergedRi['bankHolder'] = $rfHolder ?: ($mergedRi['bankHolder'] ?? '');
+                        $mergedRi['qrImage'] = $rfQrImage ?: ($mergedRi['qrImage'] ?? '');
+                        $mergedRi['amount'] = $refundAmt;
+                        $mergedRi['status'] = 'completed';
+                        $mergedRi['note'] = $rfNote;
+                        q('UPDATE bookings SET refund_info = ? WHERE id = ?', [j($mergedRi), $b['id']]);
                     }
                     $payStatusAfter = 'refunded';
                     $newLog = append_booking_log($newLog, $actorName, 'Hoàn cọc thủ công cho khách', money($refundAmt) . ' · ' . $rfMethod);
                 } else {
                     $payStatusAfter = 'refund_pending';
-                    if ($rfBin || $rfBank || $rfAcc || $rfHolder) {
-                        $rfJson = j(['bankBin' => $rfBin, 'bankName' => $rfBank, 'bankAccount' => $rfAcc, 'bankHolder' => $rfHolder, 'amount' => $refundAmt, 'status' => 'pending', 'note' => $rfNote]);
+                    if ($rfBin || $rfBank || $rfAcc || $rfHolder || $rfQrImage) {
+                        $rfJson = j(['bankBin' => $rfBin, 'bankName' => $rfBank, 'bankAccount' => $rfAcc, 'bankHolder' => $rfHolder, 'qrImage' => $rfQrImage, 'amount' => $refundAmt, 'status' => 'pending', 'note' => $rfNote]);
                         q('UPDATE bookings SET refund_info = ? WHERE id = ?', [$rfJson, $b['id']]);
                     }
                     $newLog = append_booking_log($newLog, $actorName, 'Chuyển chờ hoàn tiền cọc', money($refundAmt));
@@ -732,7 +746,65 @@ run_api([
         return map_booking(q_one(BOOKING_SELECT . ' WHERE b.id = ?', [$b['id']]));
     },
 
-    // Tạo đơn tại quầy (khách gọi điện / đến trực tiếp — hỗ trợ 60/90/120p, thuộc tính sân, dịch vụ thêm, email vé)
+    // Kho voucher khả dụng khi tạo đơn tại quầy (toàn bộ mã đang chạy + ví voucher cá nhân của khách nếu có SĐT/email)
+    'counter_promos' => function () {
+        staff_need('bookings');
+        $rows = q_all(
+            "SELECT * FROM promotions WHERE status = 'active' AND end_date >= CURDATE() ORDER BY owner_id DESC, discount_value DESC, updated_at DESC"
+        );
+        $promos = array_map(function ($r) {
+            $p = map_promotion($r);
+            $claimed = promo_claimed_count($p['code']);
+            $p['claimedCount'] = $claimed;
+            $p['remainingCount'] = $p['usageLimit'] ? max(0, $p['usageLimit'] - $claimed) : null;
+            return $p;
+        }, $rows);
+
+        $phone = preg_replace('/[^\d+]/', '', in_str('customerPhone'));
+        $email = trim(in_str('customerEmail'));
+        $custUser = null;
+        if ($email !== '' && filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            $custUser = q_one('SELECT id FROM users WHERE LOWER(email) = LOWER(?) LIMIT 1', [$email]);
+        }
+        if (!$custUser && strlen($phone) >= 9) {
+            $custUser = q_one("SELECT id FROM users WHERE REPLACE(REPLACE(REPLACE(COALESCE(phone, ''), ' ', ''), '-', ''), '.', '') = ? LIMIT 1", [$phone]);
+        }
+        if ($custUser) {
+            $uvs = q_all("SELECT * FROM user_vouchers WHERE user_id = ? AND status = 'available' AND (expires_at IS NULL OR expires_at >= NOW())", [$custUser['id']]);
+            $existingCodes = array_map(fn($p) => strtoupper($p['code']), $promos);
+            foreach ($uvs as $uv) {
+                $c = strtoupper($uv['code']);
+                if (!in_array($c, $existingCodes, true)) {
+                    $promos[] = [
+                        'id' => $uv['id'],
+                        'ownerId' => null,
+                        'ownerName' => 'Ví khách hàng',
+                        'code' => $c,
+                        'title' => $uv['title'],
+                        'description' => $uv['description'],
+                        'discountType' => $uv['discount_type'],
+                        'discountValue' => (int) $uv['discount_value'],
+                        'maxDiscount' => null,
+                        'minOrder' => (int) $uv['min_order'],
+                        'startDate' => substr($uv['created_at'], 0, 10),
+                        'endDate' => $uv['expires_at'] ? substr($uv['expires_at'], 0, 10) : '2099-12-31',
+                        'expiresAt' => $uv['expires_at'] ? iso($uv['expires_at']) : null,
+                        'weekdays' => [],
+                        'startTime' => '',
+                        'endTime' => '',
+                        'usageLimit' => 1,
+                        'remainingCount' => 1,
+                        'status' => 'active',
+                        'isUserVoucher' => true,
+                    ];
+                    $existingCodes[] = $c;
+                }
+            }
+        }
+        return $promos;
+    },
+
+    // Tạo đơn tại quầy (khách gọi điện / đến trực tiếp — hỗ trợ 60/90/120p, thuộc tính sân, dịch vụ thêm, mã giảm giá, email vé)
     'counter_create' => function () {
         staff_need('bookings');
         $court = map_court(my_court(in_str('courtId')));
@@ -771,7 +843,73 @@ run_api([
         $extrasTotal = $parsedExtras['total'];
         $courtFee = court_price_calc($court, $startSlot, $duration, $fieldType, $spaceType, $bookingType, 1);
         $baseTotal = $courtFee + $extrasTotal;
-        $total = $baseTotal;
+
+        $discount = 0;
+        $promoCode = null;
+        $rawPromoCodes = in_arr('promoCodes');
+        if (empty($rawPromoCodes)) {
+            $rawPromoCodes = parse_promo_codes(in_str('promoCode'));
+        } else {
+            $rawPromoCodes = parse_promo_codes($rawPromoCodes);
+        }
+        if (!empty($rawPromoCodes)) {
+            $remainingDiscBase = max(0, $baseTotal);
+            $appliedCodes = [];
+            $custUser = null;
+            if ($email !== '' && filter_var($email, FILTER_VALIDATE_EMAIL)) {
+                $custUser = q_one('SELECT id FROM users WHERE LOWER(email) = LOWER(?) LIMIT 1', [$email]);
+            }
+            $phoneDigits = preg_replace('/[^\d+]/', '', $phone);
+            if (!$custUser && strlen($phoneDigits) >= 9) {
+                $custUser = q_one("SELECT id FROM users WHERE REPLACE(REPLACE(REPLACE(COALESCE(phone, ''), ' ', ''), '-', ''), '.', '') = ? LIMIT 1", [$phoneDigits]);
+            }
+            foreach ($rawPromoCodes as $pCode) {
+                $pRow = q_one("SELECT * FROM promotions WHERE UPPER(code) = ? AND status = 'active'", [$pCode]);
+                $promo = $pRow ? map_promotion($pRow) : null;
+                if (!$promo && $custUser) {
+                    $uv = q_one("SELECT * FROM user_vouchers WHERE user_id = ? AND UPPER(code) = ? AND status = 'available' AND (expires_at IS NULL OR expires_at >= NOW())", [$custUser['id'], $pCode]);
+                    if ($uv) {
+                        $promo = [
+                            'id' => $uv['id'],
+                            'ownerId' => null,
+                            'ownerName' => 'Ví khách hàng',
+                            'code' => strtoupper($uv['code']),
+                            'title' => $uv['title'],
+                            'description' => $uv['description'],
+                            'discountType' => $uv['discount_type'],
+                            'discountValue' => (int) $uv['discount_value'],
+                            'maxDiscount' => null,
+                            'minOrder' => (int) $uv['min_order'],
+                            'startDate' => substr($uv['created_at'], 0, 10),
+                            'endDate' => $uv['expires_at'] ? substr($uv['expires_at'], 0, 10) : '2099-12-31',
+                            'weekdays' => [],
+                            'startTime' => '',
+                            'endTime' => '',
+                            'usageLimit' => 1,
+                            'status' => 'active',
+                            'isUserVoucher' => true,
+                        ];
+                    }
+                }
+                if (!$promo) fail("Mã giảm giá {$pCode} không tồn tại hoặc đã ngừng áp dụng.");
+                if ($promo['ownerId'] && $court['ownerId'] && (int) $promo['ownerId'] !== (int) $court['ownerId']) {
+                    fail("Mã {$pCode} chỉ áp dụng cho sân của " . ($promo['ownerName'] ?: 'cơ sở khác') . '.');
+                }
+                $pErr = promo_check($promo, $date, $startSlot, $baseTotal);
+                if ($pErr) fail("Mã {$pCode}: {$pErr}");
+                if ($remainingDiscBase <= 0) {
+                    fail('Đơn hàng đã đạt mức giảm tối đa, không thể áp thêm mã.');
+                }
+                $actual = min(promo_discount($promo, $baseTotal), $remainingDiscBase);
+                if ($actual > 0) {
+                    $discount += $actual;
+                    $remainingDiscBase -= $actual;
+                    $appliedCodes[] = $promo['code'];
+                }
+            }
+            $promoCode = !empty($appliedCodes) ? implode(', ', $appliedCodes) : null;
+        }
+        $total = max(0, $baseTotal - $discount);
 
         $paid = in_str('payment');
         $method = in_array(in_str('method'), ['cash', 'vietqr', 'transfer'], true) ? in_str('method') : 'cash';
@@ -791,13 +929,14 @@ run_api([
         $note = mb_substr(in_str('note'), 0, 500);
         $tag = "[Tạo tại quầy bởi {$actorName} vào " . date('H:i d/m/Y') . "]";
         $fullNote = $note ? ($note . "\n" . $tag) : $tag;
-        $initLog = append_booking_log('[]', $actorName, 'Tạo đơn tại quầy', "{$duration} phút · {$fieldType} · {$spaceLabel} · {$label}");
+        $promoLogPart = $promoCode ? " · Mã {$promoCode} (-" . number_format($discount, 0, ',', '.') . 'đ)' : '';
+        $initLog = append_booking_log('[]', $actorName, 'Tạo đơn tại quầy', "{$duration} phút · {$fieldType} · {$spaceLabel} · {$label}{$promoLogPart}");
 
         q('INSERT INTO bookings (id, code, source, court_id, court_name, sport, area, image, customer_name, customer_phone, customer_email, booking_date, start_slot, duration_minutes, slots,
-             unit_price, base_total, total_price, deposit_amount, extras, payment_method, payment_status, payment_label, status, approved_at, note, action_log)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NOW(),?,?)', [
+             unit_price, base_total, discount_amount, promo_code, total_price, deposit_amount, extras, payment_method, payment_status, payment_label, status, approved_at, note, action_log)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NOW(),?,?)', [
             $id, $code, 'owner', $court['id'], $courtNameWithAttrs, $court['sport'], $court['area'], $court['image'], $name, $phone, $email ?: null, $date, $startSlot, $duration, j($slots),
-            $court['pricePerHour'], $baseTotal, $total, $deposit, j($parsedExtras['items']), $method, $status, $label, 'confirmed', $fullNote, $initLog,
+            $court['pricePerHour'], $baseTotal, $discount, $promoCode, $total, $deposit, j($parsedExtras['items']), $method, $status, $label, 'confirmed', $fullNote, $initLog,
         ]);
 
         // Trừ tồn kho dịch vụ thêm đã chọn
@@ -905,16 +1044,51 @@ run_api([
             if ($b['checked_in_at']) fail('Vé này đã được check-in lúc ' . date('H:i d/m/Y', strtotime($b['checked_in_at'])) . '.');
         }
 
+        $ckState = booking_checkin_state($b);
+        if ($ckState['state'] === 'too_early') {
+            $win = $ckState['window'];
+            fail("Chưa đến giờ check-in. Đơn {$b['code']} chỉ cho phép check-in từ {$win['openClock']} đến {$win['closeClock']} ngày {$win['dateLabel']} (trước giờ chơi 30 phút, muộn tối đa 30 phút).");
+        }
+        if ($ckState['state'] === 'expired') {
+            $win = $ckState['window'];
+            $fullRow = q_one(BOOKING_SELECT . ' WHERE b.id = ?', [$b['id']]) ?: $b;
+            cancel_single_missed_checkin($fullRow, $win);
+            fail("Đã quá thời hạn check-in 30 phút (hạn cuối {$win['closeClock']} ngày {$win['dateLabel']}). Đơn {$b['code']} đã được tự động chuyển sang Đã hủy và mở lại khung giờ trống.");
+        }
+
         $actorName = owner_actor_label();
         $checkinNote = $b['note'] ?: '';
         if (is_staff()) {
             $checkinNote = trim($checkinNote . "\n[Check-in bởi {$actorName} lúc " . date('H:i d/m') . ']');
         }
-        $verifyDetail = strlen($code) === 4
+        $timingText = '';
+        if ($ckState['state'] === 'open' && !empty($ckState['window'])) {
+            $diffMins = (int) round((time() - $ckState['window']['startTs']) / 60);
+            if ($diffMins < 0) $timingText = ' · sớm ' . abs($diffMins) . ' phút';
+            elseif ($diffMins > 0) $timingText = ' · muộn ' . $diffMins . ' phút';
+            else $timingText = ' · đúng giờ';
+        }
+        $verifyDetail = (strlen($code) === 4
             ? "Xác thực 4 số cuối ({$code}) tại quầy"
-            : "Xác thực mã vé / QR ({$code}) tại quầy";
+            : "Xác thực mã vé / QR ({$code}) tại quầy") . $timingText;
         $newLog = append_booking_log($b['action_log'] ?? '[]', $actorName, 'Check-in nhận sân', $verifyDetail);
         q('UPDATE bookings SET checked_in_at = NOW(), note = ?, action_log = ? WHERE id = ?', [$checkinNote, $newLog, $b['id']]);
+        $updatedRow = q_one(BOOKING_SELECT . ' WHERE b.id = ?', [$b['id']]);
+        if ($updatedRow && function_exists('push_notification')) {
+            $cid = function_exists('resolve_booking_customer_id') ? resolve_booking_customer_id($updatedRow) : (int) ($updatedRow['customer_id'] ?? 0);
+            if ($cid > 0) {
+                push_notification(
+                    $cid,
+                    'Check-in thành công đơn #' . $updatedRow['code'],
+                    'Bạn đã nhận sân ' . ($updatedRow['court_name'] ?: 'thể thao') . ' lúc ' . date('H:i d/m/Y') . '. Chúc bạn có trận đấu vui vẻ!',
+                    'booking',
+                    '/don-dat-san/' . $updatedRow['code'],
+                    'checked_in:' . $updatedRow['code'],
+                    'customer',
+                    ['kind' => 'checked_in', 'bookingId' => $updatedRow['id'], 'bookingCode' => $updatedRow['code']]
+                );
+            }
+        }
         owner_log_activity(
             'bookings',
             'Check-in nhận sân',
@@ -925,10 +1099,9 @@ run_api([
         );
         if (!empty(input()['collectPayment']) && $b['payment_status'] !== 'paid') {
             $payMethod = in_array(in_str('method'), ['cash', 'vietqr', 'transfer'], true) ? in_str('method') : 'cash';
-            $fresh = q_one(BOOKING_SELECT . ' WHERE b.id = ?', [$b['id']]);
-            return owner_apply_booking_payment($fresh ?: $b, 'paid', $payMethod, 'Thu đủ tiền khi check-in');
+            return owner_apply_booking_payment($updatedRow ?: $b, 'paid', $payMethod, 'Thu đủ tiền khi check-in');
         }
-        return map_booking(q_one(BOOKING_SELECT . ' WHERE b.id = ?', [$b['id']]));
+        return map_booking($updatedRow);
     },
 
     // ---------------- Sân ----------------
@@ -1249,7 +1422,7 @@ run_api([
         global $OWNER;
         return array_map(fn($r) => [
             'id' => $r['id'], 'bookingCode' => $r['booking_code'], 'customerName' => $r['customer_name'], 'courtName' => $r['court_name'],
-            'amount' => (int) $r['amount'], 'method' => $r['method'], 'note' => $r['note'], 'createdAt' => iso($r['created_at']),
+            'amount' => (int) $r['amount'], 'method' => $r['method'], 'qrImage' => (string) ($r['qr_image'] ?? ''), 'note' => $r['note'], 'createdAt' => iso($r['created_at']),
         ], q_all('SELECT * FROM refunds WHERE owner_id = ? ORDER BY created_at DESC', [$OWNER['id']]));
     },
 
@@ -1265,6 +1438,11 @@ run_api([
         $rfBank = in_str('bankName');
         $rfAcc = preg_replace('/\s+/', '', in_str('bankAccount'));
         $rfHolder = mb_strtoupper(in_str('bankHolder'));
+        $rfQrImage = save_refund_qr_image(in_str('qrImage'));
+        $prevRi = jd($b['refund_info'] ?? '');
+        if ($rfQrImage === '' && is_array($prevRi) && !empty($prevRi['qrImage'])) {
+            $rfQrImage = save_refund_qr_image((string) $prevRi['qrImage']);
+        }
 
         q("DELETE FROM refunds WHERE booking_code = ? AND owner_id = ? AND id LIKE 'ref-%'", [$b['code'], $OWNER['id']]);
         $existing = q_one('SELECT * FROM refunds WHERE booking_code = ? AND owner_id = ? ORDER BY created_at DESC LIMIT 1', [$b['code'], $OWNER['id']]);
@@ -1273,18 +1451,29 @@ run_api([
                 fail('Đơn này đã được xác nhận hoàn cọc trước đó.');
             }
             $mergedNote = $note ?: ($existing['note'] ?: 'Đã chuyển hoàn cọc cho khách');
-            q("UPDATE refunds SET amount = ?, method = ?, status = 'completed', bank_bin = COALESCE(NULLIF(?, ''), bank_bin), bank_name = COALESCE(NULLIF(?, ''), bank_name), bank_account = COALESCE(NULLIF(?, ''), bank_account), bank_holder = COALESCE(NULLIF(?, ''), bank_holder), note = ?, completed_at = NOW() WHERE id = ?",
-                [$amount, $method, $rfBin, $rfBank, $rfAcc, $rfHolder, $mergedNote, $existing['id']]);
+            q("UPDATE refunds SET amount = ?, method = ?, status = 'completed', bank_bin = COALESCE(NULLIF(?, ''), bank_bin), bank_name = COALESCE(NULLIF(?, ''), bank_name), bank_account = COALESCE(NULLIF(?, ''), bank_account), bank_holder = COALESCE(NULLIF(?, ''), bank_holder), qr_image = COALESCE(NULLIF(?, ''), qr_image), note = ?, completed_at = NOW() WHERE id = ?",
+                [$amount, $method, $rfBin, $rfBank, $rfAcc, $rfHolder, $rfQrImage, $mergedNote, $existing['id']]);
         } else {
-            q("INSERT INTO refunds (id, owner_id, booking_code, customer_name, court_name, amount, method, status, bank_bin, bank_name, bank_account, bank_holder, note, completed_at, created_at) VALUES (?,?,?,?,?,?,?,'completed',?,?,?,?,?,NOW(),NOW())",
-                [uid('rf-'), $OWNER['id'], $b['code'], $rfHolder ?: $b['customer_name'], $b['court_name'], $amount, $method, $rfBin ?: null, $rfBank ?: null, $rfAcc ?: null, $rfHolder ?: null, $note]);
+            q("INSERT INTO refunds (id, owner_id, booking_code, customer_name, court_name, amount, method, status, bank_bin, bank_name, bank_account, bank_holder, qr_image, note, completed_at, created_at) VALUES (?,?,?,?,?,?,?,'completed',?,?,?,?,?,?,NOW(),NOW())",
+                [uid('rf-'), $OWNER['id'], $b['code'], $rfHolder ?: $b['customer_name'], $b['court_name'], $amount, $method, $rfBin ?: null, $rfBank ?: null, $rfAcc ?: null, $rfHolder ?: null, $rfQrImage ?: null, $note]);
         }
+
+        $mergedRi = is_array($prevRi) ? $prevRi : [];
+        $mergedRi['bankBin'] = $rfBin ?: ($mergedRi['bankBin'] ?? '');
+        $mergedRi['bankName'] = $rfBank ?: ($mergedRi['bankName'] ?? '');
+        $mergedRi['bankAccount'] = $rfAcc ?: ($mergedRi['bankAccount'] ?? '');
+        $mergedRi['bankHolder'] = $rfHolder ?: ($mergedRi['bankHolder'] ?? '');
+        $mergedRi['qrImage'] = $rfQrImage ?: ($mergedRi['qrImage'] ?? '');
+        $mergedRi['amount'] = $amount;
+        $mergedRi['method'] = $method;
+        $mergedRi['status'] = 'completed';
+        $mergedRi['note'] = $note ?: ($mergedRi['note'] ?? '');
 
         $actorName = owner_actor_label();
         $methodLabel = ['cash' => 'Tiền mặt', 'transfer' => 'Chuyển khoản', 'vietqr' => 'VietQR'][$method] ?? $method;
         $logDetail = 'Đã hoàn cọc ' . number_format($amount, 0, ',', '.') . 'đ (' . $methodLabel . ')' . ($note ? " — {$note}" : '');
         $newLog = append_booking_log($b['action_log'] ?? '[]', $actorName, 'Hoàn cọc thủ công cho khách', $logDetail);
-        q("UPDATE bookings SET payment_status = 'refunded', action_log = ? WHERE id = ?", [$newLog, $b['id']]);
+        q("UPDATE bookings SET payment_status = 'refunded', refund_info = ?, action_log = ? WHERE id = ?", [j($mergedRi), $newLog, $b['id']]);
 
         $targetUserId = resolve_booking_customer_id($b);
         if ($targetUserId > 0) {

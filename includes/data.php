@@ -202,6 +202,7 @@ function map_booking(array $r): array
                 'bankName' => (string) ($riJson['bankName'] ?? ($riJson['bank'] ?? '')),
                 'bankAccount' => (string) ($riJson['bankAccount'] ?? ($riJson['account'] ?? '')),
                 'bankHolder' => (string) ($riJson['bankHolder'] ?? ($riJson['name'] ?? '')),
+                'qrImage' => (string) ($riJson['qrImage'] ?? ''),
                 'note' => (string) ($riJson['note'] ?? ''),
                 'createdAt' => (string) ($riJson['requestedAt'] ?? ''),
                 'completedAt' => null,
@@ -210,7 +211,7 @@ function map_booking(array $r): array
     }
     if ($status === 'cancelled' && in_array($payStatus, ['refund_pending', 'deposit_paid', 'paid', 'refunded'], true)) {
         try {
-            $rf = q_one('SELECT id, amount, method, status, bank_bin, bank_name, bank_account, bank_holder, note, created_at, completed_at FROM refunds WHERE booking_code = ? ORDER BY created_at DESC LIMIT 1', [$r['code']]);
+            $rf = q_one('SELECT id, amount, method, status, bank_bin, bank_name, bank_account, bank_holder, qr_image, note, created_at, completed_at FROM refunds WHERE booking_code = ? ORDER BY created_at DESC LIMIT 1', [$r['code']]);
             if ($rf) {
                 $refundInfo = [
                     'id' => $rf['id'],
@@ -221,6 +222,7 @@ function map_booking(array $r): array
                     'bankName' => (string) ($rf['bank_name'] ?? ($refundInfo['bankName'] ?? '')),
                     'bankAccount' => (string) ($rf['bank_account'] ?? ($refundInfo['bankAccount'] ?? '')),
                     'bankHolder' => (string) ($rf['bank_holder'] ?? ($refundInfo['bankHolder'] ?? '')),
+                    'qrImage' => (string) (($rf['qr_image'] ?? '') ?: ($refundInfo['qrImage'] ?? '')),
                     'note' => (string) ($rf['note'] ?? ''),
                     'createdAt' => iso($rf['created_at'] ?? null),
                     'completedAt' => iso($rf['completed_at'] ?? null),
@@ -252,6 +254,7 @@ function map_booking(array $r): array
         'baseTotal' => (int) $r['base_total'],
         'discount' => (int) $r['discount_amount'],
         'promoCode' => $r['promo_code'],
+        'promoCodes' => parse_promo_codes($r['promo_code']),
         'totalPrice' => (int) $r['total_price'],
         'depositAmount' => (int) $r['deposit_amount'],
         'extras' => jd($r['extras']),
@@ -504,9 +507,321 @@ function court_price_calc(array $court, string $start, int $duration, string $fi
 /** Câu SELECT đơn kèm slug + địa chỉ sân. */
 const BOOKING_SELECT = 'SELECT b.*, c.slug AS court_slug, c.address AS court_address, c.owner_id AS court_owner_id FROM bookings b LEFT JOIN courts c ON c.id = b.court_id';
 
+/** Giới hạn khung giờ check-in: cho phép sớm 30 phút và muộn tối đa 30 phút so với giờ bắt đầu */
+const CHECKIN_EARLY_MINUTES = 30;
+const CHECKIN_LATE_MINUTES = 30;
+
+/** Tính khung giờ check-in hợp lệ [start - 30p, start + 30p] cho một đơn đặt sân */
+function booking_checkin_window(array $b): ?array
+{
+    $date = trim((string) ($b['booking_date'] ?? ($b['date'] ?? '')));
+    $slots = isset($b['slots']) ? (is_array($b['slots']) ? $b['slots'] : jd($b['slots'])) : [];
+    $startSlot = trim((string) (($b['start_slot'] ?? ($b['startSlot'] ?? '')) ?: ($slots[0] ?? '')));
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date) || !preg_match('/^\d{2}:\d{2}/', $startSlot)) {
+        return null;
+    }
+    $hhmm = substr($startSlot, 0, 5);
+    $startTs = strtotime($date . ' ' . $hhmm . ':00');
+    if (!$startTs) return null;
+
+    $openTs = $startTs - (CHECKIN_EARLY_MINUTES * 60);
+    $closeTs = $startTs + (CHECKIN_LATE_MINUTES * 60);
+    return [
+        'startTs' => $startTs,
+        'openTs' => $openTs,
+        'closeTs' => $closeTs,
+        'startSlot' => $hhmm,
+        'openClock' => date('H:i', $openTs),
+        'closeClock' => date('H:i', $closeTs),
+        'dateLabel' => date('d/m/Y', $startTs),
+    ];
+}
+
+/** Đánh giá trạng thái thời gian check-in của đơn tại thời điểm $now */
+function booking_checkin_state(array $b, ?int $now = null): array
+{
+    $win = booking_checkin_window($b);
+    if (!$win) {
+        return ['state' => 'invalid', 'window' => null, 'minutesUntilOpen' => 0, 'minutesRemaining' => 0, 'minutesLate' => 0];
+    }
+    $now = $now ?? time();
+    if ($now < $win['openTs']) {
+        return [
+            'state' => 'too_early',
+            'window' => $win,
+            'minutesUntilOpen' => max(1, (int) ceil(($win['openTs'] - $now) / 60)),
+            'minutesRemaining' => 0,
+            'minutesLate' => 0,
+        ];
+    }
+    if ($now > $win['closeTs']) {
+        return [
+            'state' => 'expired',
+            'window' => $win,
+            'minutesUntilOpen' => 0,
+            'minutesRemaining' => 0,
+            'minutesLate' => max(1, (int) ceil(($now - $win['startTs']) / 60)),
+        ];
+    }
+    return [
+        'state' => 'open',
+        'window' => $win,
+        'minutesUntilOpen' => 0,
+        'minutesRemaining' => max(1, (int) ceil(($win['closeTs'] - $now) / 60)),
+        'minutesLate' => $now > $win['startTs'] ? (int) floor(($now - $win['startTs']) / 60) : 0,
+    ];
+}
+
+/**
+ * Tự động hủy 1 đơn quá hạn check-in (+30p sau giờ bắt đầu mà chưa nhận sân), mở lại khung giờ trống
+ * và gửi thông báo + email cho Khách hàng, Chủ sân và Quản trị viên (atomic chống gửi trùng).
+ */
+function cancel_single_missed_checkin(array $er, ?array $win = null): bool
+{
+    $win = $win ?: booking_checkin_window($er);
+    $startLabel = $win ? $win['startSlot'] : (string) ($er['start_slot'] ?? '');
+    $closeLabel = $win ? $win['closeClock'] : '';
+    $dateLabel = $win ? $win['dateLabel'] : date('d/m/Y', strtotime((string) ($er['booking_date'] ?? 'now')));
+    $reason = "Quá thời hạn check-in 30 phút sau giờ bắt đầu {$startLabel} (hạn cuối {$closeLabel} ngày {$dateLabel}) — hệ thống tự động hủy đơn và mở lại khung giờ trống.";
+    $newLog = append_booking_log($er['action_log'] ?? '[]', 'Hệ thống', 'Tự động hủy đơn', "Quá hạn check-in 30 phút (hạn cuối {$closeLabel}) — mở lại khung giờ trống");
+
+    $stmt = q(
+        "UPDATE bookings SET status = 'cancelled', cancel_reason = ?, cancelled_by = 'system', action_log = ? WHERE id = ? AND status = 'confirmed' AND checked_in_at IS NULL",
+        [$reason, $newLog, $er['id']]
+    );
+    if ($stmt->rowCount() < 1) {
+        return false;
+    }
+
+    restore_booking_extras_stock($er['id']);
+
+    // Đồng bộ hủy lịch cố định nếu có đơn gốc tương ứng
+    q("UPDATE recurring_bookings SET status = 'cancelled' WHERE status = 'active' AND note LIKE ?", ['%Đơn gốc: ' . $er['code'] . '%']);
+
+    if (function_exists('push_notification')) {
+        $cid = function_exists('resolve_booking_customer_id') ? resolve_booking_customer_id($er) : (int) ($er['customer_id'] ?? 0);
+        if ($cid > 0) {
+            push_notification(
+                $cid,
+                'Đơn #' . $er['code'] . ' đã tự hủy do quá hạn check-in 30 phút',
+                'Bạn chưa check-in tại ' . ($er['court_name'] ?: 'sân thể thao') . " trước {$closeLabel} ngày {$dateLabel}. Hệ thống đã hủy đơn và mở lại khung giờ trống.",
+                'booking',
+                '/don-dat-san/' . $er['code'],
+                'checkin_expired_cust:' . $er['code'],
+                'customer',
+                ['kind' => 'checkin_expired', 'bookingId' => $er['id'], 'bookingCode' => $er['code']]
+            );
+        }
+        $ownerId = (int) ($er['owner_id'] ?? ($er['court_owner_id'] ?? 0));
+        if ($ownerId <= 0 && !empty($er['court_id'])) {
+            $ownerId = (int) q_val('SELECT owner_id FROM courts WHERE id = ?', [$er['court_id']]);
+        }
+        if ($ownerId > 0) {
+            push_notification(
+                $ownerId,
+                'Quá hạn check-in 30 phút · Đơn #' . $er['code'],
+                ($er['customer_name'] ?: 'Khách') . " không check-in trước {$closeLabel} ngày {$dateLabel}. Đơn đã tự động hủy và khung giờ {$startLabel} đã mở lại.",
+                'booking',
+                '/chu-san?tab=bookings',
+                'checkin_expired_owner:' . $er['code'],
+                'owner',
+                ['ownerPref' => 'cancel', 'kind' => 'checkin_expired', 'bookingId' => $er['id'], 'bookingCode' => $er['code']]
+            );
+        }
+        if (function_exists('notify_admins')) {
+            notify_admins(
+                'Quá hạn check-in 30 phút · Đơn #' . $er['code'],
+                ($er['customer_name'] ?: 'Khách') . ' quá hạn check-in tại ' . ($er['court_name'] ?: 'sân') . " (hạn cuối {$closeLabel} ngày {$dateLabel}). Đơn đã tự hủy.",
+                'booking',
+                '/quan-tri?tab=bookings',
+                'adm_checkin_exp:' . $er['code'],
+                ['kind' => 'checkin_expired', 'bookingId' => $er['id'], 'bookingCode' => $er['code']],
+                'bookings'
+            );
+        }
+    }
+
+    require_once __DIR__ . '/mailer.php';
+    @send_checkin_expired_customer_email($er, $reason);
+    @send_owner_booking_email($er, 'checkin_expired', $reason);
+    @send_checkin_expired_admin_email($er, $reason);
+    return true;
+}
+
+/**
+ * Gửi email + thông báo nhắc Khách hàng đúng 1 lần khi đến khung giờ mở check-in (trước giờ bắt đầu 30 phút).
+ */
+function process_checkin_reminders(): void
+{
+    static $ran = false;
+    if ($ran) return;
+    $ran = true;
+
+    if (function_exists('ensure_sitemap_schema')) {
+        ensure_sitemap_schema();
+    }
+
+    try {
+        $rows = q_all(
+            "SELECT b.*, c.slug AS court_slug, c.address AS court_address, c.owner_id AS court_owner_id
+             FROM bookings b
+             LEFT JOIN courts c ON c.id = b.court_id
+             WHERE b.status = 'confirmed'
+               AND b.checked_in_at IS NULL
+               AND b.checkin_reminder_sent_at IS NULL
+               AND b.booking_date BETWEEN CURDATE() AND DATE_ADD(CURDATE(), INTERVAL 1 DAY)
+               AND NOT (b.source = 'online' AND b.payment_status = 'unpaid' AND b.deposit_amount > 0)"
+        );
+    } catch (Throwable $e) {
+        return;
+    }
+    if (!$rows) return;
+
+    $now = time();
+    foreach ($rows as $b) {
+        $st = booking_checkin_state($b, $now);
+        if ($st['state'] !== 'open') continue;
+
+        $claim = q(
+            'UPDATE bookings SET checkin_reminder_sent_at = NOW() WHERE id = ? AND checkin_reminder_sent_at IS NULL',
+            [$b['id']]
+        );
+        if ($claim->rowCount() < 1) continue;
+
+        $win = $st['window'];
+        if (function_exists('push_notification')) {
+            $cid = function_exists('resolve_booking_customer_id') ? resolve_booking_customer_id($b) : (int) ($b['customer_id'] ?? 0);
+            if ($cid > 0) {
+                push_notification(
+                    $cid,
+                    "Đã mở check-in đơn #{$b['code']} ({$win['openClock']} – {$win['closeClock']})",
+                    'Đã đến khung giờ check-in tại ' . ($b['court_name'] ?: 'sân thể thao') . ". Vui lòng check-in trước {$win['closeClock']} để tránh đơn bị tự động hủy.",
+                    'reminder',
+                    '/don-dat-san/' . $b['code'] . '?ve=1',
+                    'checkin_open:' . $b['code'],
+                    'customer',
+                    ['kind' => 'checkin_open', 'bookingId' => $b['id'], 'bookingCode' => $b['code'], 'openClock' => $win['openClock'], 'closeClock' => $win['closeClock']]
+                );
+            }
+        }
+        require_once __DIR__ . '/mailer.php';
+        @send_checkin_reminder_email($b);
+    }
+}
+
+/**
+ * Quét và tự động hủy các đơn đã xác nhận nhưng quá hạn check-in 30 phút mà chưa check-in (mở lại khung giờ trống).
+ */
+function auto_cancel_missed_checkins(): void
+{
+    static $ran = false;
+    if ($ran) return;
+    $ran = true;
+
+    if (function_exists('ensure_sitemap_schema')) {
+        ensure_sitemap_schema();
+    }
+
+    $rows = q_all(
+        "SELECT b.*, c.slug AS court_slug, c.address AS court_address, c.owner_id AS owner_id
+         FROM bookings b
+         LEFT JOIN courts c ON c.id = b.court_id
+         WHERE b.status = 'confirmed'
+           AND b.checked_in_at IS NULL
+           AND b.booking_date BETWEEN DATE_SUB(CURDATE(), INTERVAL 1 DAY) AND CURDATE()
+           AND NOT (b.source = 'online' AND b.payment_status = 'unpaid' AND b.deposit_amount > 0)"
+    );
+    if (!$rows) return;
+
+    $now = time();
+    foreach ($rows as $b) {
+        $st = booking_checkin_state($b, $now);
+        if ($st['state'] !== 'expired') continue;
+        // Chỉ tự động hủy các đơn trong vòng 24 giờ gần đây (tránh hồi tố dữ liệu cũ nhiều ngày trước)
+        if (($now - $st['window']['startTs']) > 86400) continue;
+        cancel_single_missed_checkin($b, $st['window']);
+    }
+}
+
+/**
+ * Quét các đơn đặt sân mới đang chờ xác nhận quá 15 phút chưa được chủ sân/admin xử lý,
+ * gửi thông báo + email nhắc nhở đúng 1 lần cho Chủ sân và Quản trị viên (atomic chống gửi trùng).
+ */
+function process_pending_booking_reminders(): void
+{
+    static $ran = false;
+    if ($ran) return;
+    $ran = true;
+
+    if (function_exists('ensure_sitemap_schema')) {
+        ensure_sitemap_schema();
+    }
+
+    try {
+        $rows = q_all(
+            "SELECT b.*, c.slug AS court_slug, c.address AS court_address, c.owner_id AS owner_id
+             FROM bookings b
+             LEFT JOIN courts c ON c.id = b.court_id
+             WHERE b.status = 'pending'
+               AND b.approved_at IS NULL
+               AND b.pending_reminder_sent_at IS NULL
+               AND b.booking_date >= CURDATE()
+               AND b.created_at <= DATE_SUB(NOW(), INTERVAL 15 MINUTE)
+               AND b.created_at >= DATE_SUB(NOW(), INTERVAL 24 HOUR)"
+        );
+    } catch (Throwable $e) {
+        return;
+    }
+    if (!$rows) return;
+
+    foreach ($rows as $b) {
+        $claim = q(
+            "UPDATE bookings SET pending_reminder_sent_at = NOW() WHERE id = ? AND status = 'pending' AND approved_at IS NULL AND pending_reminder_sent_at IS NULL",
+            [$b['id']]
+        );
+        if ($claim->rowCount() < 1) continue;
+
+        $waitMins = !empty($b['created_at']) ? max(15, (int) floor((time() - strtotime((string) $b['created_at'])) / 60)) : 15;
+        $dateLabel = date('d/m/Y', strtotime((string) $b['booking_date']));
+        if (function_exists('push_notification')) {
+            $ownerId = (int) ($b['owner_id'] ?? 0);
+            if ($ownerId > 0) {
+                push_notification(
+                    $ownerId,
+                    "Nhắc duyệt đơn mới #{$b['code']} (đã chờ {$waitMins} phút)",
+                    ($b['customer_name'] ?: 'Khách hàng') . ' đặt ' . ($b['court_name'] ?: 'sân') . " lúc {$b['start_slot']} ngày {$dateLabel} đã chờ quá 15 phút chưa được duyệt.",
+                    'booking',
+                    '/chu-san?tab=bookings',
+                    'pending_rem_owner:' . $b['code'],
+                    'owner',
+                    ['ownerPref' => 'new_booking', 'kind' => 'pending_reminder', 'bookingId' => $b['id'], 'bookingCode' => $b['code']]
+                );
+            }
+            if (function_exists('notify_admins')) {
+                notify_admins(
+                    "Nhắc duyệt đơn mới #{$b['code']} (đã chờ {$waitMins} phút)",
+                    ($b['customer_name'] ?: 'Khách hàng') . ' tại ' . ($b['court_name'] ?: 'sân') . " ({$b['start_slot']} ngày {$dateLabel}) quá 15 phút chưa được chủ sân/quản trị xử lý.",
+                    'booking',
+                    '/quan-tri?tab=bookings',
+                    'adm_pending_rem:' . $b['code'],
+                    ['kind' => 'pending_reminder', 'bookingId' => $b['id'], 'bookingCode' => $b['code']],
+                    'bookings'
+                );
+            }
+        }
+
+        require_once __DIR__ . '/mailer.php';
+        @send_owner_booking_email($b, 'pending_reminder');
+        @send_pending_booking_reminder_admin_email($b);
+    }
+}
+
 /** Đơn đã duyệt và đã hết giờ chơi thì tự chốt Hoàn thành trong CSDL. */
 function auto_complete_bookings(): void
 {
+    auto_cancel_missed_checkins();
+    process_checkin_reminders();
+    process_pending_booking_reminders();
     $rows = q_all("SELECT id, code, court_id, court_name, booking_date, slots, customer_id, customer_phone FROM bookings WHERE status = 'confirmed' AND booking_date <= CURDATE() AND NOT (source = 'online' AND payment_status = 'unpaid' AND deposit_amount > 0)");
     $doneRows = [];
     foreach ($rows as $r) {
@@ -547,7 +862,12 @@ function auto_cancel_expired_holds(): void
          WHERE b.source = 'online' AND b.status IN ('pending', 'confirmed') AND b.payment_status = 'unpaid'
            AND b.hold_expires_at IS NOT NULL AND b.hold_expires_at <= NOW()"
     );
-    if (!$expiredRows) return;
+    if (!$expiredRows) {
+        auto_cancel_missed_checkins();
+        process_checkin_reminders();
+        process_pending_booking_reminders();
+        return;
+    }
     foreach ($expiredRows as $er) {
         restore_booking_extras_stock($er['id']);
         $newLog = append_booking_log($er['action_log'] ?? '[]', 'Hệ thống', 'Tự động hủy đơn', 'Quá hạn giữ chỗ 15 phút chưa thanh toán tiền cọc');
@@ -605,6 +925,11 @@ function auto_cancel_expired_holds(): void
        INNER JOIN bookings b ON rb.note LIKE CONCAT('%Đơn gốc: ', b.code, '%')
        SET rb.status = 'cancelled'
        WHERE b.status = 'cancelled' AND rb.status = 'active'");
+
+    // Đồng thời kiểm tra quá hạn check-in 30 phút, nhắc check-in và nhắc đơn chờ duyệt quá 15 phút
+    auto_cancel_missed_checkins();
+    process_checkin_reminders();
+    process_pending_booking_reminders();
 }
 
 /**
@@ -1050,18 +1375,37 @@ function map_promotion(array $r): array
     ];
 }
 
+/** Tách và chuẩn hóa danh sách mã giảm giá (hỗ trợ cả chuỗi 1 mã, chuỗi nhiều mã phân cách dấu phẩy, hoặc mảng). */
+function parse_promo_codes($raw): array
+{
+    if ($raw === null || $raw === '') return [];
+    $items = is_array($raw) ? $raw : explode(',', (string) $raw);
+    $out = [];
+    foreach ($items as $item) {
+        $c = strtoupper(preg_replace('/[^A-Za-z0-9]/', '', (string) $item));
+        if ($c !== '' && !in_array($c, $out, true)) {
+            $out[] = $c;
+        }
+    }
+    return $out;
+}
+
 function promo_used_count(string $code): int
 {
-    return (int) q_val("SELECT COUNT(*) FROM bookings WHERE promo_code = ? AND status <> 'cancelled'", [$code]);
+    $code = strtoupper(trim($code));
+    if ($code === '') return 0;
+    return (int) q_val("SELECT COUNT(*) FROM bookings WHERE promo_code IS NOT NULL AND FIND_IN_SET(?, REPLACE(UPPER(promo_code), ' ', '')) > 0 AND status <> 'cancelled'", [$code]);
 }
 
 /** Đếm tổng số lượng mã đã được người dùng nhận (lưu vào ví) hoặc dùng đặt sân */
 function promo_claimed_count(string $code): int
 {
     $code = strtoupper(trim($code));
+    if ($code === '') return 0;
     $saved = (int) q_val("SELECT COUNT(*) FROM user_vouchers WHERE UPPER(code) = ?", [$code]);
     $directBookings = (int) q_val("SELECT COUNT(*) FROM bookings b
-                                   WHERE UPPER(b.promo_code) = ?
+                                   WHERE b.promo_code IS NOT NULL
+                                     AND FIND_IN_SET(?, REPLACE(UPPER(b.promo_code), ' ', '')) > 0
                                      AND b.status <> 'cancelled'
                                      AND (b.customer_id IS NULL OR b.customer_id NOT IN (
                                          SELECT uv.user_id FROM user_vouchers uv WHERE UPPER(uv.code) = ?
@@ -1211,6 +1555,38 @@ function latest_owner_request(int $userId): ?array
 {
     ensure_owner_requests_table();
     return map_owner_request(q_one('SELECT * FROM owner_requests WHERE user_id = ? ORDER BY created_at DESC LIMIT 1', [$userId]));
+}
+
+/**
+ * Lưu ảnh mã QR hoàn tiền (từ chuỗi Base64 data URI hoặc giữ nguyên đường dẫn /uploads/refunds/ đã lưu).
+ */
+function save_refund_qr_image(string $raw): string
+{
+    $raw = trim($raw);
+    if ($raw === '') return '';
+    if (preg_match('#^/uploads/refunds/[a-zA-Z0-9._-]+$#', $raw)) {
+        return $raw;
+    }
+    if (!preg_match('#^data:image/(png|jpeg|jpg|webp|gif);base64,(.+)$#i', $raw, $m)) {
+        return '';
+    }
+    $ext = strtolower($m[1]) === 'jpeg' ? 'jpg' : strtolower($m[1]);
+    $bin = base64_decode($m[2], true);
+    if ($bin === false || strlen($bin) < 32 || strlen($bin) > 5 * 1024 * 1024) {
+        return '';
+    }
+    if (function_exists('getimagesizefromstring') && @getimagesizefromstring($bin) === false) {
+        return '';
+    }
+    $uploadDir = __DIR__ . '/../uploads/refunds';
+    if (!is_dir($uploadDir)) {
+        @mkdir($uploadDir, 0755, true);
+    }
+    $safeName = 'rfqr_' . date('Ymd_His') . '_' . bin2hex(random_bytes(6)) . '.' . $ext;
+    if (@file_put_contents($uploadDir . '/' . $safeName, $bin) === false) {
+        return '';
+    }
+    return '/uploads/refunds/' . $safeName;
 }
 
 /**

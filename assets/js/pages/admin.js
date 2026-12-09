@@ -2,9 +2,9 @@
  * TRANG QUẢN TRỊ — vẽ từng mục theo ?tab=, dữ liệu lấy từ api/admin.php.
  */
 import { api, esc, toast, confirmBox, setBusy, formData, on, statusBadge, emptyState, loadingBlock, errorBlock, formatDateTime, downloadCsv, url } from '../core/ui.js?v=20261123_04';
-import { mountDashboardNotificationBell } from '../core/notificationCenter.js?v=20261203_04';
+import { mountDashboardNotificationBell } from '../core/notificationCenter.js?v=20261208_09';
 import { openInvoiceModal, invoiceBadge, filterByDate, exportInvoices } from '../core/invoice.js';
-import { mountStatsDashboard } from '../core/statsDashboard.js?v=20261130_04';
+import { mountStatsDashboard } from '../core/statsDashboard.js?v=20261208_06';
 import { describeDiscount, describeConditions, promotionState } from '../lib/promotions.js';
 import {
   PAGE, TODAY, main, actions, BTN, BTN_OUT, BTN_SM, BTN_SM_PRI, BTN_SM_DANGER, INPUT, LABEL, CARD,
@@ -1841,7 +1841,8 @@ const KIND = {banner: ['Banner', 'ri-image-line'], news: ['Tin tức', 'ri-newsp
           async function renderPromotions() {
   const d = await get('promotions', 'promotions');
   const valid = d.redemptions.filter((r) => r.status !== 'cancelled');
-  const rows = d.promotions.map((p) => { const l = valid.filter((r) => r.code === p.code); return {p, uses: l.length, discount: l.reduce((s, r) => s + r.discount, 0), revenue: l.reduce((s, r) => s + r.paidTotal, 0), st: promotionState(p, TODAY) }; }).sort((a, b) => b.revenue - a.revenue);
+  const hasCode = (raw, code) => String(raw || '').split(',').map((s) => s.trim().toUpperCase()).includes(String(code || '').toUpperCase());
+  const rows = d.promotions.map((p) => { const l = valid.filter((r) => hasCode(r.code, p.code)); return {p, uses: l.length, discount: l.reduce((s, r) => s + r.discount, 0), revenue: l.reduce((s, r) => s + r.paidTotal, 0), st: promotionState(p, TODAY) }; }).sort((a, b) => b.revenue - a.revenue);
   const totalDisc = valid.reduce((s, r) => s + r.discount, 0);
   const totalRev = valid.reduce((s, r) => s + r.paidTotal, 0);
           main().innerHTML = `
@@ -2319,6 +2320,7 @@ async function renderSitemapReports() {
       };
     } else if (sub === 'mail') {
       const mailEnabled = String(cfg.mail_enabled ?? '1') !== '0';
+      const adminCopyAll = String(cfg.mail_admin_copy_all ?? '1') !== '0';
       const passSrcLabel = cfg.smtp_pass_source === 'db' ? 'Đã lưu trong CSDL' : (cfg.smtp_pass_source === 'env' ? 'Đang lấy từ file .env' : 'Chưa cấu hình');
       main().innerHTML = `<div class="max-w-2xl space-y-5">
         <div class="${CARD} p-5">
@@ -2338,6 +2340,10 @@ async function renderSitemapReports() {
             <label class="flex cursor-pointer items-center gap-2.5 rounded-md border border-background-200 bg-background-50 px-3.5 py-2.5 text-sm font-medium text-foreground-800">
               <input type="checkbox" name="mail_enabled" value="1" ${mailEnabled ? 'checked' : ''} class="h-4 w-4 accent-primary-600">
               <span>Bật tính năng gửi email tự động trên toàn hệ thống</span>
+            </label>
+            <label class="flex cursor-pointer items-start gap-2.5 rounded-md border border-background-200 bg-background-50 px-3.5 py-2.5 text-sm font-medium text-foreground-800">
+              <input type="checkbox" name="mail_admin_copy_all" value="1" ${adminCopyAll ? 'checked' : ''} class="mt-0.5 h-4 w-4 accent-primary-600">
+              <span>Gửi bản sao toàn bộ email hệ thống về email quản trị<span class="block text-xs font-normal text-foreground-500">Mọi email gửi cho khách/chủ sân đều có 1 bản về email quản trị; các email mẫu (@bmt24h.vn) tự động chuyển tiếp về đây để không bị lỗi trả thư.</span></span>
             </label>
             <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div>
@@ -2400,6 +2406,7 @@ async function renderSitemapReports() {
         e.preventDefault();
         const fd = formData(e.target);
         fd.mail_enabled = mailForm.mail_enabled.checked ? '1' : '0';
+        fd.mail_admin_copy_all = mailForm.mail_admin_copy_all.checked ? '1' : '0';
         if (!fd.smtp_pass) delete fd.smtp_pass;
         delete C.sys_settings;
         await run(api('admin', 'settings_save', fd), 'Đã lưu cấu hình Email SMTP.', 'sys_settings');
@@ -2622,6 +2629,6 @@ setInterval(() => {
   if (!document.hidden) {
     refreshAdminOverviewBadges();
   }
-}, 5000);
+}, 60000);
 
           render();

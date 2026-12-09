@@ -55,3 +55,103 @@ export const buildRefundVietQrUrl = (bin, accountNumber, amount, code, accountNa
   const info = `HOAN COC ${code || ''}`.trim();
   return `https://img.vietqr.io/image/${encodeURIComponent(bin)}-${encodeURIComponent(accountNumber)}-compact2.png?amount=${Math.max(0, Math.round(Number(amount) || 0))}&addInfo=${encodeURIComponent(info)}${accountName ? `&accountName=${encodeURIComponent(accountName)}` : ''}`;
 };
+
+/** Giải mã chuỗi TLV chuẩn EMVCo / VietQR để tự nhận diện Ngân hàng & Số tài khoản */
+const parseEmvTlv = (str) => {
+  const map = {};
+  let i = 0;
+  while (i + 4 <= str.length) {
+    const tag = str.slice(i, i + 2);
+    const len = Number(str.slice(i + 2, i + 4));
+    if (!Number.isFinite(len) || len < 0 || i + 4 + len > str.length) break;
+    map[tag] = str.slice(i + 4, i + 4 + len);
+    i += 4 + len;
+  }
+  return map;
+};
+
+export const parseVietQrPayload = (raw) => {
+  const text = String(raw || '').trim();
+  if (!text || !text.startsWith('0002')) return null;
+  const root = parseEmvTlv(text);
+  const merchant = root['38'] ? parseEmvTlv(root['38']) : null;
+  if (!merchant || !merchant['01']) return null;
+  const bene = parseEmvTlv(merchant['01']);
+  const bankBin = String(bene['00'] || '').replace(/\D/g, '');
+  const bankAccount = String(bene['01'] || '').trim();
+  if (!bankBin || !bankAccount) return null;
+  const bankMatch = VIETQR_BANKS.find((bk) => bk.bin === bankBin);
+  const rawName = String(root['59'] || '').trim();
+  const bankHolder = rawName && !/^QR/i.test(rawName) ? rawName.toUpperCase() : '';
+  return {
+    bankBin,
+    bankName: bankMatch ? bankMatch.name : '',
+    bankAccount,
+    bankHolder,
+  };
+};
+
+/** Đọc file ảnh QR người dùng tải lên (tối đa 5MB), nén gọn và thử tự giải mã VietQR nếu trình duyệt hỗ trợ */
+export const readQrImageFile = async (file) => {
+  if (!file) throw new Error('Vui lòng chọn tệp ảnh mã QR.');
+  if (!/^image\/(png|jpeg|jpg|webp|gif)$/i.test(file.type || '')) {
+    throw new Error('Chỉ hỗ trợ ảnh định dạng PNG, JPG, WEBP hoặc GIF.');
+  }
+  if (file.size > 5 * 1024 * 1024) {
+    throw new Error('Ảnh mã QR vượt quá 5MB, vui lòng chọn ảnh nhẹ hơn.');
+  }
+
+  const rawDataUrl = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Không đọc được tệp ảnh.'));
+    reader.readAsDataURL(file);
+  });
+
+  const img = await new Promise((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('Tệp ảnh không hợp lệ hoặc bị hỏng.'));
+    el.src = rawDataUrl;
+  });
+
+  let decoded = null;
+  if (typeof window !== 'undefined' && 'BarcodeDetector' in window) {
+    try {
+      const detector = new window.BarcodeDetector({ formats: ['qr_code'] });
+      const codes = await detector.detect(img);
+      for (const c of codes || []) {
+        const parsed = parseVietQrPayload(c.rawValue);
+        if (parsed) {
+          decoded = parsed;
+          break;
+        }
+      }
+    } catch { /* bỏ qua nếu trình duyệt không giải mã được */ }
+  }
+
+  let dataUrl = rawDataUrl;
+  const maxDim = 900;
+  if (img.naturalWidth > maxDim || img.naturalHeight > maxDim || file.size > 900 * 1024) {
+    const scale = Math.min(1, maxDim / Math.max(img.naturalWidth, img.naturalHeight));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      dataUrl = canvas.toDataURL('image/jpeg', 0.9);
+    }
+  }
+
+  return { dataUrl, decoded };
+};
+
+export const resolveRefundQrSrc = (src, base = APP.base || '') => {
+  const s = String(src || '').trim();
+  if (!s) return '';
+  if (s.startsWith('data:') || s.startsWith('http://') || s.startsWith('https://')) return s;
+  return `${base}${s.startsWith('/') ? s : `/${s}`}`;
+};

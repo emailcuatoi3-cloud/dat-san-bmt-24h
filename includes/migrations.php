@@ -33,6 +33,7 @@ function system_settings_all(bool $fresh = false): array
         'smtp_pass' => '',
         'smtp_from_name' => defined('SMTP_FROM_NAME') ? SMTP_FROM_NAME : SITE_NAME,
         'mail_admin_notify' => '',
+        'mail_admin_copy_all' => '1',
         'ai_enabled' => '1',
         'ai_bot_name' => 'Trợ lý AI BMT 24H',
         'ai_greeting' => 'Chào bạn, mình là trợ lý AI của Đặt Sân BMT 24H. Bạn cần hỏi về giá sân, khung giờ trống, lịch cố định hay ưu đãi hôm nay?',
@@ -209,6 +210,10 @@ function ensure_sitemap_schema(): void
             $pdo->exec("ALTER TABLE refunds ADD COLUMN bank_holder VARCHAR(120) NULL AFTER bank_account");
             $pdo->exec("ALTER TABLE refunds ADD COLUMN completed_at DATETIME NULL AFTER note");
         }
+        $hasRefundQr = $pdo->query("SHOW COLUMNS FROM refunds LIKE 'qr_image'")->fetchColumn();
+        if (!$hasRefundQr) {
+            $pdo->exec("ALTER TABLE refunds ADD COLUMN qr_image VARCHAR(255) NULL AFTER bank_holder");
+        }
     } catch (Throwable $e) {}
 
     // Bổ sung đa thuộc tính cho Revive chanh muối & gỡ Sting dâu khỏi danh sách dịch vụ mặc định
@@ -317,6 +322,30 @@ function ensure_sitemap_schema(): void
                 KEY idx_oal_level (owner_id, level)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
             $hasOwnerActivityLogs = true;
+        }
+    } catch (Throwable $e) {}
+
+    // Mở rộng cột bookings.promo_code lên VARCHAR(255) để hỗ trợ áp dụng nhiều mã giảm giá cùng lúc
+    try {
+        $promoColType = (string) ($pdo->query("SHOW COLUMNS FROM bookings LIKE 'promo_code'")->fetchColumn(1) ?: '');
+        if ($promoColType !== '' && preg_match('/varchar\((\d+)\)/i', $promoColType, $pm) && (int) $pm[1] < 255) {
+            $pdo->exec("ALTER TABLE bookings MODIFY COLUMN promo_code VARCHAR(255) NULL DEFAULT NULL");
+        }
+    } catch (Throwable $e) {}
+
+    // Bổ sung cột checkin_reminder_sent_at để gửi email nhắc khách đúng 1 lần khi mở cửa check-in (trước giờ chơi 30 phút)
+    try {
+        $hasCheckinRem = (bool) $pdo->query("SHOW COLUMNS FROM bookings LIKE 'checkin_reminder_sent_at'")->fetchColumn();
+        if (!$hasCheckinRem) {
+            $pdo->exec("ALTER TABLE bookings ADD COLUMN checkin_reminder_sent_at DATETIME NULL DEFAULT NULL AFTER checked_in_at");
+        }
+    } catch (Throwable $e) {}
+
+    // Bổ sung cột pending_reminder_sent_at để gửi email nhắc chủ sân & admin đúng 1 lần khi đơn mới chờ duyệt quá 15 phút
+    try {
+        $hasPendingRem = (bool) $pdo->query("SHOW COLUMNS FROM bookings LIKE 'pending_reminder_sent_at'")->fetchColumn();
+        if (!$hasPendingRem) {
+            $pdo->exec("ALTER TABLE bookings ADD COLUMN pending_reminder_sent_at DATETIME NULL DEFAULT NULL AFTER checkin_reminder_sent_at");
         }
     } catch (Throwable $e) {}
 

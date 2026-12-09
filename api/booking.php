@@ -147,6 +147,54 @@ function find_active_promo(string $code): ?array
     return null;
 }
 
+function evaluate_booking_promos(array $rawCodes, array $court, string $date, string $start, int $subtotal): array
+{
+    $codes = parse_promo_codes($rawCodes);
+    $applied = [];
+    $errors = [];
+    $totalDiscount = 0;
+    $remaining = max(0, $subtotal);
+
+    foreach ($codes as $code) {
+        $promo = find_active_promo($code);
+        if (!$promo) {
+            $errors[$code] = 'Mã không tồn tại hoặc đã ngừng áp dụng.';
+            continue;
+        }
+        if ($promo['ownerId'] && $court['ownerId'] && (int) $promo['ownerId'] !== (int) $court['ownerId']) {
+            $errors[$code] = 'Mã này chỉ áp dụng cho sân của ' . ($promo['ownerName'] ?: 'cơ sở khác') . '.';
+            continue;
+        }
+        $err = promo_check($promo, $date, $start, $subtotal);
+        if ($err) {
+            $errors[$code] = $err;
+            continue;
+        }
+        if ($remaining <= 0) {
+            $errors[$code] = 'Đơn hàng đã đạt mức giảm tối đa, không thể áp thêm mã.';
+            continue;
+        }
+        $rawDiscount = promo_discount($promo, $subtotal);
+        $actualDiscount = min($rawDiscount, $remaining);
+        if ($actualDiscount <= 0) {
+            $errors[$code] = 'Mã chưa giảm được giá trị nào cho đơn này.';
+            continue;
+        }
+        $applied[] = [
+            'promotion' => $promo,
+            'discount' => $actualDiscount,
+        ];
+        $remaining -= $actualDiscount;
+        $totalDiscount += $actualDiscount;
+    }
+
+    return [
+        'applied' => $applied,
+        'totalDiscount' => $totalDiscount,
+        'errors' => $errors,
+    ];
+}
+
 function booking_by_code(string $code): ?array
 {
     $row = q_one(BOOKING_SELECT . ' WHERE b.code = ?', [$code]);
@@ -240,9 +288,10 @@ run_api([
         return $promos;
     },
 
-    // Kiểm tra mã giảm giá cho đơn đang đặt
+    // Kiểm tra mã giảm giá cho đơn đang đặt (hỗ trợ cộng dồn nhiều mã)
     'check_promo' => function () {
         $code = strtoupper(preg_replace('/[^A-Za-z0-9]/', '', in_str('code')));
+        $existingCodes = parse_promo_codes(in_arr('existingCodes'));
         $court = find_court(in_str('courtSlug'));
         $date = in_str('date');
         $start = in_str('startSlot');
@@ -259,16 +308,63 @@ run_api([
         $sessions = ($bookingType === 'recurring') ? (count($recurringWeekdays) * $recurringWeeks) : 1;
 
         if (!$code) fail('Vui lòng nhập mã giảm giá.');
+        if (in_array($code, $existingCodes, true)) fail('Mã ' . $code . ' đã được áp dụng cho đơn này.');
         if (!$court || !$start) fail('Hãy chọn sân và khung giờ trước khi áp dụng mã.');
-        $promo = find_active_promo($code);
-        if (!$promo) fail('Mã không tồn tại hoặc đã ngừng áp dụng.');
-        if ($promo['ownerId'] && $court['ownerId'] && $promo['ownerId'] !== $court['ownerId']) fail('Mã này chỉ áp dụng cho sân của ' . $promo['ownerName'] . '.');
         $parsedExtras = resolve_booking_extras(in_arr('extras'), $court);
         $courtFee = court_price($court, $start, $duration, $fieldType, $spaceType, $bookingType, $sessions);
         $subtotal = $courtFee + $parsedExtras['total'];
-        $err = promo_check($promo, $date, $start, $subtotal);
-        if ($err) fail($err);
-        return ['promotion' => $promo, 'discount' => promo_discount($promo, $subtotal)];
+
+        $res = evaluate_booking_promos(array_merge($existingCodes, [$code]), $court, $date, $start, $subtotal);
+        if (isset($res['errors'][$code])) {
+            fail($res['errors'][$code]);
+        }
+        $added = null;
+        foreach ($res['applied'] as $item) {
+            if (strtoupper($item['promotion']['code']) === $code) {
+                $added = $item;
+                break;
+            }
+        }
+        if (!$added) fail('Mã không hợp lệ hoặc không thể áp dụng.');
+        return [
+            'promotion' => $added['promotion'],
+            'discount' => $added['discount'],
+            'applied' => $res['applied'],
+            'totalDiscount' => $res['totalDiscount'],
+        ];
+    },
+
+    // Kiểm tra lại danh sách nhiều mã giảm giá khi đơn thay đổi (sân / giờ / dịch vụ)
+    'check_promos' => function () {
+        $codes = parse_promo_codes(in_arr('codes'));
+        $court = find_court(in_str('courtSlug'));
+        $date = in_str('date');
+        $start = in_str('startSlot');
+        $duration = in_int('duration', 60);
+        $fieldType = in_str('fieldType');
+        $spaceType = ($court['sport'] ?? '') === 'badminton' ? 'indoor' : (in_str('spaceType') === 'indoor' ? 'indoor' : 'outdoor');
+        $bookingType = in_str('bookingType') === 'recurring' ? 'recurring' : 'single';
+        $recurringWeekdays = array_values(array_unique(array_filter(array_map('intval', in_arr('recurringWeekdays')), fn($d) => $d >= 1 && $d <= 7)));
+        if ($bookingType === 'recurring' && empty($recurringWeekdays)) {
+            $recurringWeekdays = [(int) date('N', strtotime($date))];
+        }
+        $recurringWeeks = in_int('recurringWeeks', 4);
+        if (!in_array($recurringWeeks, [4, 8, 12], true)) $recurringWeeks = 4;
+        $sessions = ($bookingType === 'recurring') ? (count($recurringWeekdays) * $recurringWeeks) : 1;
+
+        if (empty($codes) || !$court || !$start) {
+            return ['applied' => [], 'totalDiscount' => 0, 'dropped' => (object) []];
+        }
+        $parsedExtras = resolve_booking_extras(in_arr('extras'), $court);
+        $courtFee = court_price($court, $start, $duration, $fieldType, $spaceType, $bookingType, $sessions);
+        $subtotal = $courtFee + $parsedExtras['total'];
+
+        $res = evaluate_booking_promos($codes, $court, $date, $start, $subtotal);
+        return [
+            'applied' => $res['applied'],
+            'totalDiscount' => $res['totalDiscount'],
+            'dropped' => (object) $res['errors'],
+        ];
     },
 
     // Tra cứu mã ưu đãi (dùng cho ô nhập mã ưu đãi mới trên trang /uu-dai)
@@ -491,12 +587,15 @@ run_api([
         $subtotal = $courtFee + $extrasTotal;
         $discount = 0;
         $promoCode = null;
-        if ($code = strtoupper(in_str('promoCode'))) {
-            $promo = find_active_promo($code);
-            if ($promo && !promo_check($promo, $date, $start, $subtotal)) {
-                $discount = promo_discount($promo, $subtotal);
-                $promoCode = $promo['code'];
-            }
+        $rawPromoCodes = in_arr('promoCodes');
+        if (empty($rawPromoCodes)) {
+            $rawPromoCodes = parse_promo_codes(in_str('promoCode'));
+        }
+        if (!empty($rawPromoCodes)) {
+            $promoRes = evaluate_booking_promos($rawPromoCodes, $court, $date, $start, $subtotal);
+            $discount = $promoRes['totalDiscount'];
+            $appliedCodes = array_map(fn($x) => $x['promotion']['code'], $promoRes['applied']);
+            $promoCode = !empty($appliedCodes) ? implode(', ', $appliedCodes) : null;
         }
         $total = max(0, $subtotal - $discount);
         $deposit = $mode === 'full' ? $total : calc_deposit($total);

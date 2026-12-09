@@ -10,7 +10,7 @@ import { formatLongDate, formatRelativeDay, formatShortDate, slotEndTime } from 
 import { buildBookingShareUrl, buildGoogleCalendarUrl, downloadBookingIcs, formatTimeUntil, getSessionWindow } from '../lib/bookingCalendar.js';
 import { cancelPolicyShort, formatCancelDeadline, isBeforeCancelCutoff } from '../lib/cancelPolicy.js';
 import { copyTicketText, shareTicketNative } from '../lib/ticketShare.js';
-import { HOTLINE, HOLD_MINUTES, bankAccount, buildVietQrUrl } from '../lib/payment.js?v=20261203_04';
+import { HOTLINE, HOLD_MINUTES, bankAccount, buildVietQrUrl, resolveRefundQrSrc } from '../lib/payment.js?v=20261208_01';
 import { formatCountdown, remainingHoldSeconds } from '../lib/booking.js?v=20261203_04';
 
 const b = PAGE.booking;
@@ -243,12 +243,14 @@ if (b) {
             <span class="font-bold"><i class="ri-time-line mr-1"></i>Chờ hoàn tiền cọc:</span>
             <span class="font-heading font-extrabold">${formatVnd(deposit)}</span>
           </div>
-          ${b.refundInfo && (b.refundInfo.bankAccount || b.refundInfo.account) ? `<p class="text-[11px] text-foreground-600">TK nhận hoàn: <b>${esc(b.refundInfo.bankName || b.refundInfo.bank || '')}</b> · <span class="font-mono font-semibold">${esc(b.refundInfo.bankAccount || b.refundInfo.account)}</span> (${esc(b.refundInfo.bankHolder || b.refundInfo.name || '')})</p>` : ''}`
+          ${b.refundInfo && (b.refundInfo.bankAccount || b.refundInfo.account) ? `<p class="text-[11px] text-foreground-600">TK nhận hoàn: <b>${esc(b.refundInfo.bankName || b.refundInfo.bank || '')}</b> · <span class="font-mono font-semibold">${esc(b.refundInfo.bankAccount || b.refundInfo.account)}</span> (${esc(b.refundInfo.bankHolder || b.refundInfo.name || '')})</p>` : ''}
+          ${b.refundInfo?.qrImage ? `<div class="mt-1.5 flex items-center gap-2 rounded border border-background-200 bg-background-50 p-2"><img src="${esc(resolveRefundQrSrc(b.refundInfo.qrImage))}" alt="Ảnh mã QR nhận hoàn" class="h-12 w-12 rounded border border-background-200 bg-white object-contain p-0.5"><div class="text-[11px]"><p class="font-semibold text-foreground-800">Ảnh mã QR nhận hoàn</p><a href="${esc(resolveRefundQrSrc(b.refundInfo.qrImage))}" target="_blank" rel="noopener" class="font-semibold text-primary-700 underline">Xem ảnh phóng to</a></div></div>` : ''}`
         : b.paymentStatus === 'refunded' ? `
           <div class="flex items-center justify-between gap-3 rounded border border-emerald-300 bg-emerald-50 px-2.5 py-2 text-xs text-emerald-900">
             <span class="font-bold"><i class="ri-checkbox-circle-fill mr-1"></i>Đã hoàn cọc:</span>
             <span class="font-heading font-extrabold">${formatVnd(deposit)}</span>
-          </div>`
+          </div>
+          ${b.refundInfo?.qrImage ? `<div class="mt-1.5 flex items-center gap-2 rounded border border-emerald-200 bg-emerald-50/40 p-2"><img src="${esc(resolveRefundQrSrc(b.refundInfo.qrImage))}" alt="Ảnh mã QR hoàn cọc" class="h-12 w-12 rounded border border-background-200 bg-white object-contain p-0.5"><div class="text-[11px]"><p class="font-semibold text-emerald-900">Mã QR đã dùng hoàn cọc</p><a href="${esc(resolveRefundQrSrc(b.refundInfo.qrImage))}" target="_blank" rel="noopener" class="font-semibold text-emerald-700 underline">Xem ảnh phóng to</a></div></div>` : ''}`
         : `<div class="flex items-center justify-between gap-3 rounded border border-accent-200 bg-accent-50 px-2.5 py-1.5 text-xs">
           <span class="font-medium text-accent-900">${b.paymentStatus === 'paid' ? 'Đã thanh toán (100%):' : 'Tiền cọc đã thanh toán:'}</span>
           <span class="font-heading font-bold text-accent-700">${formatVnd(deposit)}</span>
