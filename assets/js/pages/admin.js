@@ -1643,33 +1643,86 @@ const KIND = {banner: ['Banner', 'ri-image-line'], news: ['Tin tức', 'ri-newsp
           // =====================================================================
           // KIỂM DUYỆT, BÁO CÁO & LIÊN HỆ CỦA KHÁCH
           // =====================================================================
-          const RSTATUS = {open: ['Mới', 'bg-accent-100 text-accent-800'], reviewing: ['Đang xử lý', 'bg-secondary-50 text-secondary-800'], resolved: ['Đã xử lý', 'bg-primary-50 text-primary-700'], rejected: ['Bác bỏ', 'bg-background-100 text-foreground-600'] };
-          const MSTATUS = {approved: ['Đang hiển thị', 'bg-primary-50 text-primary-700'], pending: ['Chờ duyệt', 'bg-accent-50 text-accent-800'], hidden: ['Đã ẩn', 'bg-background-200 text-foreground-700'] };
-          const CONTACT_STATUS = {new: ['Chưa phản hồi', 'bg-accent-100 text-accent-800'], resolved: ['Đã phản hồi', 'bg-primary-50 text-primary-700'] };
-          const SEV = {low: ['Thấp', 'text-foreground-500'], medium: ['Trung bình', 'text-accent-700'], high: ['Cao', 'text-accent-800 font-bold'] };
+          const RSTATUS = {open: ['Chờ xử lý', 'bg-amber-100 text-amber-800'], reviewing: ['Đang xử lý', 'bg-secondary-50 text-secondary-800'], resolved: ['Đã xử lý', 'bg-emerald-100 text-emerald-800'], rejected: ['Từ chối', 'bg-red-50 text-red-600'] };
+          const MSTATUS = {approved: ['Hiển thị', 'bg-emerald-100 text-emerald-800'], pending: ['Chờ duyệt', 'bg-amber-100 text-amber-800'], hidden: ['Đã ẩn', 'bg-background-200 text-foreground-700'] };
+          const CONTACT_STATUS = {new: ['Chưa phản hồi', 'bg-amber-100 text-amber-800'], in_progress: ['Đang xử lý', 'bg-secondary-50 text-secondary-800'], resolved: ['Đã phản hồi', 'bg-emerald-100 text-emerald-800'] };
+          const SEV = {low: ['Thấp', 'text-foreground-500'], medium: ['Trung bình', 'text-amber-800'], high: ['Cao', 'text-red-600 font-bold'] };
           const TTYPE = {review: 'Đánh giá', court: 'Sân', account: 'Tài khoản', booking: 'Đơn đặt sân' };
+
+          function modKpiCard(topColor, label, value, sub) {
+            return `<div class="${CARD} px-4 py-3.5" style="border-top:3px solid ${topColor}">
+              <p class="text-xs font-medium text-foreground-500">${label}</p>
+              <p class="mt-1 font-heading text-2xl font-extrabold text-foreground-950">${value}</p>
+              ${sub ? `<p class="mt-0.5 text-[11px] text-foreground-500">${sub}</p>` : ''}
+            </div>`;
+          }
+
+          function modPagination(total, page, pageSize, pageKey) {
+            const totalPages = Math.max(1, Math.ceil(total / pageSize));
+            const cur = Math.min(Math.max(1, page), totalPages);
+            const start = total === 0 ? 0 : (cur - 1) * pageSize + 1;
+            const end = Math.min(total, cur * pageSize);
+            const pages = [];
+            for (let p = 1; p <= totalPages; p++) {
+              pages.push(`<button type="button" data-page-key="${pageKey}" data-page="${p}" style="min-width:32px" class="h-8 cursor-pointer rounded px-2 text-xs font-semibold transition-colors ${p === cur ? 'bg-primary-600 text-white' : 'border border-background-300 bg-white text-foreground-700 hover:bg-background-100'}">${p}</button>`);
+            }
+            return `<div class="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-background-200 pt-3 text-xs text-foreground-500">
+              <span>Hiển thị ${start}–${end} / ${total} mục</span>
+              <div class="flex items-center gap-1">
+                <button type="button" data-page-key="${pageKey}" data-page="${cur - 1}" ${cur <= 1 ? 'disabled' : ''} class="h-8 cursor-pointer rounded border border-background-300 bg-white px-2.5 text-xs font-medium text-foreground-700 hover:bg-background-100 disabled:cursor-not-allowed disabled:opacity-40">&lt; Trước</button>
+                ${pages.join('')}
+                <button type="button" data-page-key="${pageKey}" data-page="${cur + 1}" ${cur >= totalPages ? 'disabled' : ''} class="h-8 cursor-pointer rounded border border-background-300 bg-white px-2.5 text-xs font-medium text-foreground-700 hover:bg-background-100 disabled:cursor-not-allowed disabled:opacity-40">Sau &gt;</button>
+              </div>
+            </div>`;
+          }
 
           async function renderModeration() {
   const d = await get('moderation', 'moderation');
   const urlSub = new URLSearchParams(location.search).get('sub') || PAGE.sub || '';
   const defaultView = ['reviews', 'reports', 'contacts'].includes(urlSub) ? urlSub : 'reviews';
-  const f = filter('moderation', {view: defaultView, rs: 'all', rr: 'all', rq: '', ps: 'all', cs: 'all', cq: '' });
+  const f = filter('moderation', {
+    view: defaultView,
+    rs: 'all', rr: 'all', rq: '', rPage: 1,
+    pt: 'all', ps: 'all', pq: '', pPage: 1, reportId: '',
+    cs: 'all', cq: '', cPage: 1,
+  });
+  const PAGE_SIZE = 5;
   const allContacts = d.contacts || [];
   const reviewQuery = (f.rq || '').trim().toLowerCase();
   const reviews = d.reviews
     .filter((r) => f.rs === 'all' || r.moderationStatus === f.rs)
     .filter((r) => f.rr === 'all' || String(r.rating) === f.rr)
     .filter((r) => !reviewQuery || `${r.name} ${r.courtName} ${r.comment} ${r.bookingCode || ''} ${(r.tags || []).join(' ')}`.toLowerCase().includes(reviewQuery));
-  const reports = d.reports.filter((r) => f.ps === 'all' || r.status === f.ps);
+
+  const reportQuery = (f.pq || '').trim().toLowerCase();
+  const reports = d.reports
+    .filter((r) => f.pt === 'all' || r.targetType === f.pt)
+    .filter((r) => f.ps === 'all' || r.status === f.ps)
+    .filter((r) => !reportQuery || `${r.id} ${r.reporterName} ${r.targetLabel} ${r.reason} ${r.detail}`.toLowerCase().includes(reportQuery));
+
   const cq = (f.cq || '').trim().toLowerCase();
   const contacts = allContacts
     .filter((c) => f.cs === 'all' || (f.cs === 'resolved' ? c.status === 'resolved' : c.status !== 'resolved'))
     .filter((c) => !cq || `${c.name} ${c.email} ${c.phone} ${c.topic} ${c.message}`.toLowerCase().includes(cq));
+
   const pendingRevCount = d.reviews.filter((r) => r.moderationStatus === 'pending').length;
   const openRepCount = d.reports.filter((r) => ['open', 'reviewing'].includes(r.status)).length;
   const openContactCount = allContacts.filter((c) => c.status !== 'resolved').length;
   const newContactCount = allContacts.filter((c) => c.status === 'new').length;
-  const resolvedContactCount = allContacts.filter((c) => c.status === 'resolved').length;
+
+  const rTotalPages = Math.max(1, Math.ceil(reviews.length / PAGE_SIZE));
+  f.rPage = Math.min(Math.max(1, f.rPage || 1), rTotalPages);
+  const pagedReviews = reviews.slice((f.rPage - 1) * PAGE_SIZE, f.rPage * PAGE_SIZE);
+
+  const pTotalPages = Math.max(1, Math.ceil(reports.length / PAGE_SIZE));
+  f.pPage = Math.min(Math.max(1, f.pPage || 1), pTotalPages);
+  const pagedReports = reports.slice((f.pPage - 1) * PAGE_SIZE, f.pPage * PAGE_SIZE);
+
+  const cTotalPages = Math.max(1, Math.ceil(contacts.length / PAGE_SIZE));
+  f.cPage = Math.min(Math.max(1, f.cPage || 1), cTotalPages);
+  const pagedContacts = contacts.slice((f.cPage - 1) * PAGE_SIZE, f.cPage * PAGE_SIZE);
+
+  const activeReport = f.reportId ? d.reports.find((r) => String(r.id) === String(f.reportId)) : null;
 
   const refreshModAndBadges = async () => {
     delete C.moderation;
@@ -1683,21 +1736,26 @@ const KIND = {banner: ['Banner', 'ri-image-line'], news: ['Tin tức', 'ri-newsp
   };
 
   const openContactReplyModal = (c) => {
+    const st = CONTACT_STATUS[c.status] || CONTACT_STATUS.new;
     const m = modal(
-      `<span class="flex items-center gap-2"><i class="ri-mail-send-line text-primary-600"></i> Phản hồi đơn liên hệ #${c.id}</span>`,
+      `<span class="flex items-center gap-2"><i class="ri-mail-send-line text-primary-600"></i> Chi tiết &amp; phản hồi liên hệ #${c.id}</span>`,
       `<form id="ct-reply-form" class="space-y-4">
-        <div class="rounded-lg border border-background-200 bg-background-50 p-3 text-xs space-y-1">
-          <p class="font-bold text-foreground-950">${esc(c.name)} <span class="font-normal text-foreground-500">· ${esc(c.email)}${c.phone ? ' · ' + esc(c.phone) : ''}</span></p>
-          <p class="font-semibold text-primary-700">${esc(c.topic)}</p>
-          <p class="whitespace-pre-line text-foreground-700 pt-1">${esc(c.message)}</p>
+        <div class="rounded-lg border border-background-200 bg-background-50 p-3.5 text-xs space-y-2">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <p class="font-bold text-foreground-950">${esc(c.name)} <span class="font-normal text-foreground-500">· ${esc(c.email)}${c.phone ? ' · ' + esc(c.phone) : ''}</span></p>
+            <span class="rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${st[1]}">${st[0]}</span>
+          </div>
+          <p class="font-semibold text-primary-700">${esc(c.topic || 'Liên hệ')}</p>
+          <p class="whitespace-pre-line rounded bg-white p-2.5 text-foreground-800 border border-background-200">${esc(c.message)}</p>
+          <p class="text-[11px] text-foreground-400">Gửi lúc: ${formatDateTime(c.createdAt)}${c.mailSent ? ' · Đã gửi email phản hồi' : ''}</p>
         </div>
         <div>
-          <label class="${LABEL}">Nội dung phản hồi <span class="text-accent-600">*</span></label>
+          <label class="${LABEL}">Nội dung phản hồi cho khách <span class="text-accent-600">*</span></label>
           <textarea name="note" rows="4" class="${INPUT}" placeholder="Nhập nội dung trả lời gửi về email ${esc(c.email)}...">${esc(c.adminNote || '')}</textarea>
           <p class="mt-1 text-xs text-foreground-500">Nội dung sẽ được gửi trực tiếp tới email <b>${esc(c.email)}</b> của khách hàng.</p>
         </div>
       </form>`,
-      `<button type="button" data-close class="${BTN_OUT}">Hủy</button><button type="button" data-ok class="${BTN}"><i class="ri-send-plane-line"></i>Gửi phản hồi</button>`,
+      `<button type="button" data-close class="${BTN_OUT}">Đóng</button><button type="button" data-ok class="${BTN}"><i class="ri-send-plane-line"></i>Gửi phản hồi</button>`,
       'max-w-lg',
     );
     const btnOk = m.el.querySelector('[data-ok]');
@@ -1723,76 +1781,235 @@ const KIND = {banner: ['Banner', 'ri-image-line'], news: ['Tin tức', 'ri-newsp
     };
   };
 
-          const visibleReviews = d.reviews.filter((review) => review.moderationStatus === 'approved');
-          const reviewAverage = visibleReviews.length
-            ? (visibleReviews.reduce((sum, review) => sum + review.rating, 0) / visibleReviews.length).toFixed(1)
+          const allReviewsAvg = d.reviews.length
+            ? (d.reviews.reduce((sum, review) => sum + review.rating, 0) / d.reviews.length).toFixed(1)
             : '—';
+
+          let bodyHtml = '';
+          if (f.view === 'reviews') {
+            bodyHtml = `<section class="${CARD} p-5">
+              <div class="mb-4">
+                <h2 class="font-heading text-base font-bold text-foreground-950">Danh sách đánh giá</h2>
+                <p class="mt-0.5 text-xs text-foreground-500">Kiểm duyệt đánh giá sân của khách hàng, cho phép hiển thị công khai hoặc ẩn đánh giá vi phạm.</p>
+              </div>
+              <form id="rv-filter-form" class="mb-4 flex flex-wrap items-center gap-2">
+                <div style="flex:1 1 220px;min-width:200px">${search('review-q', f.rq, 'Tìm theo tên khách, sân, nội dung...')}</div>
+                <select id="review-rating" style="width:auto;flex:0 0 auto" class="${INPUT.replace('w-full', '')}">
+                  <option value="all">Tất cả sao</option>
+                  ${[5, 4, 3, 2, 1].map((n) => `<option value="${n}" ${f.rr === String(n) ? 'selected' : ''}>${n} sao</option>`).join('')}
+                </select>
+                <select id="review-status" style="width:auto;flex:0 0 auto" class="${INPUT.replace('w-full', '')}">
+                  <option value="all">Tất cả trạng thái</option>
+                  ${Object.entries(MSTATUS).map(([k, [l]]) => `<option value="${k}" ${f.rs === k ? 'selected' : ''}>${l}</option>`).join('')}
+                </select>
+                <button type="submit" style="flex:0 0 auto;padding:10px 16px" class="${BTN_SM_PRI} text-xs">Lọc</button>
+              </form>
+              ${pagedReviews.length ? table(
+                ['STT', 'Khách hàng', 'Sân', 'Số sao', 'Nội dung', 'Ngày', 'Trạng thái', 'Thao tác'],
+                pagedReviews.map((r, idx) => {
+                  const st = MSTATUS[r.moderationStatus] || MSTATUS.pending;
+                  const rowNum = (f.rPage - 1) * PAGE_SIZE + idx + 1;
+                  return `<tr>
+                    ${td(`<span class="text-xs font-semibold text-foreground-500">${rowNum}</span>`)}
+                    ${td(`<p class="font-semibold text-foreground-950">${esc(r.name)}</p>${r.bookingCode ? `<p class="text-[11px] text-foreground-400">Đơn ${esc(r.bookingCode)}</p>` : ''}`)}
+                    ${td(`<span class="text-xs font-medium text-foreground-800">${esc(r.courtName)}</span>`)}
+                    ${td(`<span class="whitespace-nowrap text-xs text-amber-500" title="${r.rating} sao">${'★'.repeat(r.rating)}${'☆'.repeat(Math.max(0, 5 - r.rating))}</span>`)}
+                    ${td(`<p class="max-w-xs text-xs leading-relaxed text-foreground-700 line-clamp-2">${esc(r.comment)}</p>${r.moderationNote ? `<p class="mt-1 text-[11px] text-foreground-400">Ghi chú: ${esc(r.moderationNote)}</p>` : ''}`)}
+                    ${td(`<span class="whitespace-nowrap text-xs text-foreground-500">${esc(r.dateLabel)}</span>`)}
+                    ${td(`<span class="inline-flex whitespace-nowrap rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${st[1]}">${st[0]}</span>`)}
+                    ${td(`<div class="flex items-center gap-1.5 whitespace-nowrap">
+                      ${r.moderationStatus !== 'approved' ? `<button type="button" data-approve="${r.id}" class="cursor-pointer rounded border border-primary-500 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700">Hiển thị</button>` : ''}
+                      ${r.moderationStatus !== 'hidden' ? `<button type="button" data-hide="${r.id}" class="cursor-pointer rounded border border-red-300 bg-white px-2.5 py-1 text-xs font-semibold text-red-600">Ẩn</button>` : ''}
+                    </div>`)}
+                  </tr>`;
+                }).join(''),
+                880,
+              ) : `<div class="py-6">${emptyState('ri-star-smile-line', 'Không có đánh giá phù hợp')}</div>`}
+              ${reviews.length ? modPagination(reviews.length, f.rPage, PAGE_SIZE, 'rPage') : ''}
+            </section>`;
+          } else if (f.view === 'reports') {
+            if (activeReport) {
+              const rep = activeReport;
+              const rst = RSTATUS[rep.status] || RSTATUS.open;
+              bodyHtml = `<section class="space-y-4">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 class="font-heading text-base font-bold text-foreground-950">Chi tiết khiếu nại #${esc(rep.id)}</h2>
+                    <p class="mt-0.5 text-xs text-foreground-500">Xem thông tin khiếu nại và cập nhật trạng thái xử lý.</p>
+                  </div>
+                  <button type="button" id="rp-back-list" class="inline-flex cursor-pointer items-center gap-1.5 text-xs font-semibold text-primary-700 hover:underline">
+                    <i class="ri-arrow-left-line"></i> Quay lại danh sách
+                  </button>
+                </div>
+                <div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                  <div class="${CARD} p-5">
+                    <h3 class="font-heading text-sm font-bold text-foreground-950 border-b border-background-200 pb-3">Thông tin khiếu nại</h3>
+                    <dl class="mt-3 divide-y divide-background-100 text-xs">
+                      <div class="flex justify-between gap-3 py-2"><dt class="text-foreground-500">Mã</dt><dd class="font-mono font-semibold text-foreground-900">${esc(rep.id)}</dd></div>
+                      <div class="flex justify-between gap-3 py-2"><dt class="text-foreground-500">Người gửi</dt><dd class="font-semibold text-foreground-900 text-right">${esc(rep.reporterName)}${rep.reporterContact ? ` · ${esc(rep.reporterContact)}` : ''}</dd></div>
+                      <div class="flex justify-between gap-3 py-2"><dt class="text-foreground-500">Đối tượng / Sân</dt><dd class="font-semibold text-foreground-900 text-right">${esc(rep.targetLabel)}</dd></div>
+                      <div class="flex justify-between gap-3 py-2"><dt class="text-foreground-500">Loại</dt><dd class="font-medium text-foreground-800">${esc(TTYPE[rep.targetType] || rep.targetType)}</dd></div>
+                      <div class="flex justify-between gap-3 py-2"><dt class="text-foreground-500">Tiêu đề</dt><dd class="font-semibold text-foreground-900 text-right">${esc(rep.reason)}</dd></div>
+                      <div class="flex justify-between gap-3 py-2"><dt class="text-foreground-500">Ngày gửi</dt><dd class="text-foreground-700">${formatDateTime(rep.createdAt)}</dd></div>
+                      <div class="flex items-center justify-between gap-3 py-2"><dt class="text-foreground-500">Trạng thái</dt><dd><span class="rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${rst[1]}">${rst[0]}</span></dd></div>
+                    </dl>
+                    <div class="mt-3">
+                      <p class="text-xs font-semibold text-foreground-700 mb-1.5">Nội dung:</p>
+                      <div class="rounded-md border border-background-200 bg-background-50 p-3 text-xs leading-relaxed text-foreground-800 whitespace-pre-line">${esc(rep.detail || rep.reason)}</div>
+                    </div>
+                    ${rep.reviewComment ? `<div class="mt-3 rounded-md border-l-4 border-amber-400 bg-amber-50/60 p-3 text-xs text-foreground-800">
+                      <p class="font-semibold text-foreground-950">Đánh giá bị báo cáo · ${esc(rep.reviewAuthor)} (${'★'.repeat(rep.reviewRating)}) · ${MSTATUS[rep.reviewModStatus]?.[0] || rep.reviewModStatus}</p>
+                      <p class="mt-1 italic">"${esc(rep.reviewComment)}"</p>
+                    </div>` : ''}
+                  </div>
+                  <form id="rp-detail-form" class="${CARD} p-5 flex flex-col justify-between">
+                    <div class="space-y-4">
+                      <h3 class="font-heading text-sm font-bold text-foreground-950 border-b border-background-200 pb-3">Xử lý khiếu nại</h3>
+                      <div>
+                        <label class="${LABEL}" for="rp-status-select">Chuyển trạng thái</label>
+                        <select id="rp-status-select" name="status" class="${INPUT}">
+                          ${Object.entries(RSTATUS).map(([k, [l]]) => `<option value="${k}" ${rep.status === k ? 'selected' : ''}>${l}</option>`).join('')}
+                        </select>
+                      </div>
+                      ${rep.targetType === 'review' && rep.reviewModStatus !== 'hidden' ? `
+                        <label class="flex items-center gap-2 rounded-md border border-background-200 bg-background-50 px-3 py-2 text-xs font-medium text-foreground-800 cursor-pointer">
+                          <input type="checkbox" name="hideReview" class="h-4 w-4 accent-red-600" ${rep.status !== 'rejected' ? 'checked' : ''}>
+                          Đồng thời ẩn đánh giá vi phạm này khỏi trang sân
+                        </label>` : ''}
+                      <div>
+                        <label class="${LABEL}" for="rp-note-input">Nội dung phản hồi cho khách</label>
+                        <textarea id="rp-note-input" name="note" rows="5" class="${INPUT}" placeholder="Nhập kết quả xử lý hoặc phản hồi gửi cho khách/chủ sân...">${esc(rep.resolutionNote || '')}</textarea>
+                      </div>
+                    </div>
+                    <div class="mt-5 flex items-center gap-2">
+                      <button type="submit" id="rp-submit-btn" class="${BTN_SM_PRI} !px-4 !py-2.5 text-xs"><i class="ri-send-plane-line"></i> Gửi phản hồi</button>
+                      <button type="button" id="rp-cancel-btn" class="${BTN_OUT} !px-4 !py-2 text-xs">Hủy</button>
+                    </div>
+                  </form>
+                </div>
+              </section>`;
+            } else {
+              bodyHtml = `<section class="${CARD} p-5">
+                <div class="mb-4">
+                  <h2 class="font-heading text-base font-bold text-foreground-950">Danh sách khiếu nại</h2>
+                  <p class="mt-0.5 text-xs text-foreground-500">Tiếp nhận, xem chi tiết và xử lý các khiếu nại về sân, đơn đặt hoặc đánh giá.</p>
+                </div>
+                <form id="rp-filter-form" class="mb-4 flex flex-wrap items-center gap-2">
+                  <div style="flex:1 1 220px;min-width:200px">${search('rp-q', f.pq, 'Tìm theo mã, tên, nội dung...')}</div>
+                  <select id="rp-type" style="width:auto;flex:0 0 auto" class="${INPUT.replace('w-full', '')}">
+                    <option value="all">Tất cả loại</option>
+                    ${Object.entries(TTYPE).map(([k, l]) => `<option value="${k}" ${f.pt === k ? 'selected' : ''}>${l}</option>`).join('')}
+                  </select>
+                  <select id="rp-status" style="width:auto;flex:0 0 auto" class="${INPUT.replace('w-full', '')}">
+                    <option value="all">Tất cả trạng thái</option>
+                    ${Object.entries(RSTATUS).map(([k, [l]]) => `<option value="${k}" ${f.ps === k ? 'selected' : ''}>${l}</option>`).join('')}
+                  </select>
+                  <button type="submit" style="flex:0 0 auto;padding:10px 16px" class="${BTN_SM_PRI} text-xs">Lọc</button>
+                </form>
+                ${pagedReports.length ? table(
+                  ['Mã', 'Người khiếu nại', 'Sân / Đối tượng', 'Loại', 'Nội dung', 'Ngày gửi', 'Trạng thái', 'Thao tác'],
+                  pagedReports.map((r) => {
+                    const st = RSTATUS[r.status] || RSTATUS.open;
+                    return `<tr>
+                      ${td(`<span class="font-mono text-xs font-semibold text-foreground-700">${esc(r.id)}</span>`)}
+                      ${td(`<p class="font-semibold text-foreground-950">${esc(r.reporterName)}</p>${r.reporterContact ? `<p class="text-[11px] text-foreground-400">${esc(r.reporterContact)}</p>` : ''}`)}
+                      ${td(`<span class="text-xs font-medium text-foreground-800">${esc(r.targetLabel)}</span>`)}
+                      ${td(`<span class="whitespace-nowrap text-xs text-foreground-600">${esc(TTYPE[r.targetType] || r.targetType)}</span>`)}
+                      ${td(`<p class="max-w-xs text-xs text-foreground-700 line-clamp-2">${esc(r.reason)}${r.detail ? ` — ${esc(r.detail)}` : ''}</p>`)}
+                      ${td(`<span class="whitespace-nowrap text-xs text-foreground-500">${formatDateTime(r.createdAt)}</span>`)}
+                      ${td(`<span class="inline-flex whitespace-nowrap rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${st[1]}">${st[0]}</span>`)}
+                      ${td(`<button type="button" data-view-report="${esc(r.id)}" class="${BTN_SM_PRI} !px-3 !py-1.5 text-xs">Xem</button>`)}
+                    </tr>`;
+                  }).join(''),
+                  920,
+                ) : `<div class="py-6">${emptyState('ri-flag-line', 'Không có khiếu nại phù hợp')}</div>`}
+                ${reports.length ? modPagination(reports.length, f.pPage, PAGE_SIZE, 'pPage') : ''}
+              </section>`;
+            }
+          } else {
+            bodyHtml = `<section class="${CARD} p-5">
+              <div class="mb-4">
+                <h2 class="font-heading text-base font-bold text-foreground-950">Danh sách liên hệ</h2>
+                <p class="mt-0.5 text-xs text-foreground-500">Xem tin nhắn liên hệ từ khách hàng và gửi email phản hồi trực tiếp.</p>
+              </div>
+              <form id="ct-filter-form" class="mb-4 flex flex-wrap items-center gap-2">
+                <div style="flex:1 1 220px;min-width:200px">${search('ct-q', f.cq, 'Tìm theo tên, email, SĐT, tiêu đề...')}</div>
+                <select id="ct-status" style="width:auto;flex:0 0 auto" class="${INPUT.replace('w-full', '')}">
+                  <option value="all">Tất cả trạng thái</option>
+                  <option value="new" ${f.cs === 'new' ? 'selected' : ''}>Chưa phản hồi</option>
+                  <option value="resolved" ${f.cs === 'resolved' ? 'selected' : ''}>Đã phản hồi</option>
+                </select>
+                <button type="submit" style="flex:0 0 auto;padding:10px 16px" class="${BTN_SM_PRI} text-xs">Lọc</button>
+              </form>
+              ${pagedContacts.length ? table(
+                ['STT', 'Họ tên', 'Email', 'Số điện thoại', 'Tiêu đề', 'Ngày gửi', 'Trạng thái', 'Thao tác'],
+                pagedContacts.map((c, idx) => {
+                  const st = CONTACT_STATUS[c.status] || CONTACT_STATUS.new;
+                  const rowNum = (f.cPage - 1) * PAGE_SIZE + idx + 1;
+                  return `<tr>
+                    ${td(`<span class="text-xs font-semibold text-foreground-500">${rowNum}</span>`)}
+                    ${td(`<span class="font-semibold text-foreground-950">${esc(c.name)}</span>`)}
+                    ${td(`<a href="mailto:${esc(c.email)}" class="text-xs text-primary-700 hover:underline">${esc(c.email)}</a>`)}
+                    ${td(`<span class="whitespace-nowrap text-xs text-foreground-700">${esc(c.phone || '—')}</span>`)}
+                    ${td(`<p class="max-w-xs text-xs font-medium text-foreground-800 line-clamp-1">${esc(c.topic || 'Liên hệ')}</p><p class="max-w-xs text-[11px] text-foreground-500 line-clamp-1">${esc(c.message)}</p>`)}
+                    ${td(`<span class="whitespace-nowrap text-xs text-foreground-500">${formatDateTime(c.createdAt)}</span>`)}
+                    ${td(`<span class="inline-flex whitespace-nowrap rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${st[1]}">${st[0]}</span>`)}
+                    ${td(`<button type="button" data-ct-reply="${c.id}" class="${BTN_SM_PRI} !px-3 !py-1.5 text-xs">Xem</button>`)}
+                  </tr>`;
+                }).join(''),
+                920,
+              ) : `<div class="py-6">${emptyState('ri-mail-open-line', 'Chưa có đơn liên hệ nào phù hợp')}</div>`}
+              ${contacts.length ? modPagination(contacts.length, f.cPage, PAGE_SIZE, 'cPage') : ''}
+            </section>`;
+          }
+
           main().innerHTML = `
-          <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">${statCard('ri-time-line', 'Đánh giá chờ duyệt', pendingRevCount, '', 'accent')}${statCard('ri-star-fill', 'Điểm trung bình', reviewAverage, `${visibleReviews.length} đánh giá hiển thị`, 'secondary')}${statCard('ri-flag-line', 'Báo cáo mới', d.reports.filter((r) => r.status === 'open').length, '', 'accent')}${statCard('ri-mail-unread-line', 'Liên hệ mới', newContactCount, `${allContacts.length} tổng cộng`, 'accent')}</div>
-          <div class="mt-5 mb-4 flex flex-wrap rounded-md border border-background-300 bg-white p-0.5 sm:inline-flex">${[['reviews', 'Đánh giá của khách', pendingRevCount], ['reports', 'Báo cáo vi phạm', openRepCount], ['contacts', 'Liên hệ của khách', openContactCount]].map(([k, l, cnt]) => `<button type="button" data-view="${k}" class="flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded px-4 py-2 text-sm font-semibold ${f.view === k ? 'bg-primary-500 text-white' : 'text-foreground-700'}">${l}${cnt > 0 ? `<span class="rounded-full px-1.5 py-0.5 text-[11px] font-bold ${f.view === k ? 'bg-white/20 text-white' : 'bg-accent-100 text-accent-800'}">${cnt}</span>` : ''}</button>`).join('')}</div>
-          ${f.view === 'reviews' ? `
-    <div class="mb-3 flex flex-wrap items-center gap-2">${[['all', 'Tất cả'], ...Object.entries(MSTATUS).map(([k, [l]]) => [k, l])].map(([k, l]) => `<button type="button" data-rs="${k}" class="${chip(f.rs === k)}">${l}</button>`).join('')}<select id="review-rating" class="${INPUT} w-auto"><option value="all">Mọi mức sao</option>${[5, 4, 3, 2, 1].map((n) => `<option value="${n}" ${f.rr === String(n) ? 'selected' : ''}>${n} sao</option>`).join('')}</select><div class="min-w-[220px] flex-1">${search('review-q', f.rq, 'Tìm khách, sân, nội dung, mã đơn...')}</div></div>
-    <div class="space-y-3">${reviews.map((r) => `<article class="${CARD} p-4"><div class="flex flex-wrap items-start justify-between gap-2"><div><p class="text-sm font-semibold">${esc(r.name)} <span class="text-accent-500">${'★'.repeat(r.rating)}</span></p><p class="text-xs text-foreground-500">${esc(r.courtName)} · ${esc(r.dateLabel)}${r.verified ? ' · Đã chơi' : ''}${r.bookingCode ? ` · Đơn ${esc(r.bookingCode)}` : ''}</p></div><span class="rounded-full px-2.5 py-1 text-[11px] font-semibold ${MSTATUS[r.moderationStatus][1]}">${MSTATUS[r.moderationStatus][0]}</span></div>
-      <p class="mt-2 text-sm text-foreground-800">${esc(r.comment)}</p>
-      ${r.tags?.length ? `<div class="mt-2 flex flex-wrap gap-1">${r.tags.map((tag) => `<span class="rounded-full bg-background-100 px-2 py-0.5 text-[10px] text-foreground-600">${esc(tag)}</span>`).join('')}</div>` : ''}
-      ${r.ownerReply ? `<div class="mt-2 rounded-md border-l-2 border-primary-300 bg-primary-50/60 px-3 py-2 text-xs text-primary-900"><b>Phản hồi chủ sân${r.ownerRepliedAt ? ` · ${formatDateTime(r.ownerRepliedAt)}` : ''}:</b> ${esc(r.ownerReply)}</div>` : ''}
-      ${r.moderationNote ? `<p class="mt-2 rounded bg-background-100 px-2.5 py-1.5 text-xs text-foreground-600"><i class="ri-sticky-note-line"></i> ${esc(r.moderationNote)}${r.moderatedBy ? ` — ${esc(r.moderatedBy)}` : ''}</p>` : ''}
-      <div class="mt-3 flex gap-1.5">${r.moderationStatus !== 'approved' ? `<button type="button" data-approve="${r.id}" class="${BTN_SM_PRI}"><i class="ri-eye-line"></i>Cho hiển thị</button>` : ''}${r.moderationStatus !== 'hidden' ? `<button type="button" data-hide="${r.id}" class="${BTN_SM_DANGER}"><i class="ri-eye-off-line"></i>Ẩn đánh giá</button>` : ''}</div></article>`).join('') || emptyState('ri-star-smile-line', 'Không có đánh giá phù hợp')}</div>`
-            : f.view === 'reports' ? `
-    <div class="mb-3 flex flex-wrap gap-2">${[['all', 'Tất cả'], ...Object.entries(RSTATUS).map(([k, [l]]) => [k, l])].map(([k, l]) => `<button type="button" data-ps="${k}" class="${chip(f.ps === k)}">${l}<span class="opacity-75">${d.reports.filter((r) => k === 'all' || r.status === k).length}</span></button>`).join('')}</div>
-    <div class="space-y-3">${reports.map((r) => `<article class="${CARD} p-4"><div class="flex flex-wrap items-start justify-between gap-2"><div><p class="text-sm font-semibold"><i class="ri-flag-2-fill text-accent-600"></i> ${esc(r.reason)}</p><p class="text-xs text-foreground-500">${TTYPE[r.targetType]}: <b>${esc(r.targetLabel)}</b> · Người báo: ${esc(r.reporterName)}${r.reporterContact ? ` (${esc(r.reporterContact)})` : ''} · ${formatDateTime(r.createdAt)}</p></div><div class="flex items-center gap-2"><span class="text-xs ${SEV[r.severity][1]}">Mức ${SEV[r.severity][0]}</span><span class="rounded-full px-2.5 py-1 text-[11px] font-semibold ${RSTATUS[r.status][1]}">${RSTATUS[r.status][0]}</span></div></div>
-      ${r.detail ? `<p class="mt-2 text-sm text-foreground-700">${esc(r.detail)}</p>` : ''}
-      ${r.reviewComment ? `<div class="mt-2.5 rounded-md border-l-4 border-accent-400 bg-background-100 p-2.5 text-xs text-foreground-800"><p class="font-semibold text-foreground-950">${esc(r.reviewAuthor)} <span class="text-accent-600">${'★'.repeat(r.reviewRating)}</span> · Trạng thái: ${MSTATUS[r.reviewModStatus]?.[0] || r.reviewModStatus}</p><p class="mt-1 italic text-foreground-700">"${esc(r.reviewComment)}"</p></div>` : ''}
-      ${r.resolutionNote ? `<p class="mt-2 rounded bg-primary-50 px-2.5 py-1.5 text-xs text-primary-800"><b>Kết quả:</b> ${esc(r.resolutionNote)}${r.resolvedAt ? ` · ${formatDateTime(r.resolvedAt)}` : ''}</p>` : ''}
-      <div class="mt-3 flex flex-wrap gap-1.5">${r.status === 'open' ? `<button type="button" data-rp="${r.id}" data-to="reviewing" class="${BTN_SM}"><i class="ri-hand-heart-line"></i>Tiếp nhận</button>` : ''}${['open', 'reviewing'].includes(r.status) ? `<button type="button" data-rp="${r.id}" data-to="resolved" class="${BTN_SM_PRI}"><i class="ri-check-line"></i>Đã xử lý</button>${r.targetType === 'review' && r.reviewModStatus !== 'hidden' ? `<button type="button" data-rp="${r.id}" data-to="resolved" data-hide="1" class="${BTN_SM_DANGER}"><i class="ri-eye-off-line"></i>Ẩn review & Đã xử lý</button>` : ''}<button type="button" data-rp="${r.id}" data-to="rejected" class="${BTN_SM}"><i class="ri-close-line"></i>Bác bỏ</button>` : `<button type="button" data-rp="${r.id}" data-to="open" class="${BTN_SM}"><i class="ri-arrow-go-back-line"></i>Mở lại</button>`}</div></article>`).join('') || emptyState('ri-flag-line', 'Không có báo cáo')}</div>`
-            : `
-    <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
-      <div class="flex flex-wrap gap-2">${[['all', 'Tất cả'], ['new', 'Chưa phản hồi'], ['resolved', 'Đã phản hồi']].map(([k, l]) => `<button type="button" data-cs="${k}" class="${chip(f.cs === k)}">${l}<span class="opacity-75">${allContacts.filter((c) => k === 'all' || (k === 'resolved' ? c.status === 'resolved' : c.status !== 'resolved')).length}</span></button>`).join('')}</div>
-      <div class="w-full sm:w-72">${search('ct-q', f.cq, 'Tìm theo tên, email, SĐT, chủ đề...')}</div>
-    </div>
-    <div class="space-y-3">${contacts.map((c) => {
-      const st = CONTACT_STATUS[c.status] || CONTACT_STATUS.new;
-      return `<article class="${CARD} p-4">
-        <div class="flex flex-wrap items-start justify-between gap-2">
-          <div class="min-w-0">
-            <div class="flex flex-wrap items-center gap-2">
-              <span class="rounded bg-primary-50 px-2 py-0.5 text-xs font-bold text-primary-700">${esc(c.topic || 'Liên hệ')}</span>
-              <span class="text-sm font-bold text-foreground-950">${esc(c.name)}</span>
-              <span class="text-xs text-foreground-400">#${c.id}</span>
-            </div>
-            <p class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-foreground-500">
-              <span><i class="ri-mail-line"></i> <a href="mailto:${esc(c.email)}" class="text-primary-700 hover:underline">${esc(c.email)}</a></span>
-              ${c.phone ? `<span><i class="ri-phone-line"></i> <a href="tel:${esc(c.phone.replace(/\s+/g, ''))}" class="text-primary-700 hover:underline">${esc(c.phone)}</a></span>` : ''}
-              <span><i class="ri-time-line"></i> ${formatDateTime(c.createdAt)}</span>
-            </p>
+          <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
+            ${modKpiCard('#16a34a', 'Tổng số đánh giá', d.reviews.length, `${pendingRevCount} chờ duyệt`)}
+            ${modKpiCard('#f59e0b', 'Điểm trung bình', `${allReviewsAvg} <span class="text-amber-500">★</span>`, 'trên toàn bộ đánh giá')}
+            ${modKpiCard('#ef4444', 'Khiếu nại chờ xử lý', openRepCount, `${d.reports.length} tổng khiếu nại`)}
+            ${modKpiCard('#3b82f6', 'Liên hệ mới', newContactCount, `${allContacts.length} tổng liên hệ`)}
           </div>
-          <div class="flex items-center gap-1.5">
-            ${c.mailSent ? '<span class="rounded-full bg-primary-50 px-2 py-0.5 text-[11px] font-semibold text-primary-700"><i class="ri-mail-check-line"></i> Đã gửi mail</span>' : ''}
-            <span class="rounded-full px-2.5 py-1 text-[11px] font-semibold ${st[1]}">${st[0]}</span>
+          <div class="mt-5 mb-4 flex flex-wrap gap-6 border-b border-background-200">
+            ${[['reviews', 'Đánh giá', pendingRevCount], ['reports', 'Khiếu nại', openRepCount], ['contacts', 'Liên hệ', openContactCount]].map(([k, l, cnt]) => `
+              <button type="button" data-view="${k}" style="border-bottom:2px solid ${f.view === k ? '#059669' : 'transparent'};margin-bottom:-1px;padding-bottom:10px" class="inline-flex cursor-pointer items-center gap-2 text-sm font-semibold transition-colors ${f.view === k ? 'text-primary-700' : 'text-foreground-500 hover:text-foreground-900'}">
+                <span>${l}</span>
+                ${cnt > 0 ? `<span style="min-width:20px" class="inline-flex h-5 items-center justify-center rounded-full bg-red-500 px-1.5 text-[11px] font-bold text-white">${cnt}</span>` : ''}
+              </button>`).join('')}
           </div>
-        </div>
-        <p class="mt-2.5 whitespace-pre-line rounded-md bg-background-50 px-3 py-2.5 text-sm leading-relaxed text-foreground-800">${esc(c.message)}</p>
-        ${c.adminNote ? `<div class="mt-2.5 rounded-md border-l-4 border-primary-500 bg-primary-50/70 px-3 py-2 text-xs text-primary-900"><p class="font-semibold"><i class="ri-reply-line"></i> Phản hồi${c.repliedBy ? ` bởi ${esc(c.repliedBy)}` : ''}${c.repliedAt ? ` · ${formatDateTime(c.repliedAt)}` : ''}</p><p class="mt-1 whitespace-pre-line">${esc(c.adminNote)}</p></div>` : ''}
-        <div class="mt-3 flex flex-wrap gap-1.5">
-          <button type="button" data-ct-reply="${c.id}" class="${BTN_SM_PRI}"><i class="ri-reply-line"></i>${c.status === 'resolved' ? 'Phản hồi lại' : 'Phản hồi'}</button>
-        </div>
-      </article>`;
-    }).join('') || emptyState('ri-mail-open-line', 'Chưa có đơn liên hệ nào phù hợp')}</div>`}`;
+          ${bodyHtml}`;
   const root = main();
   on(root, 'click', '[data-view]', (e, el) => {
     f.view = el.dataset.view;
+    f.reportId = '';
     const u = new URL(location.href);
     u.searchParams.set('tab', 'moderation');
     u.searchParams.set('sub', f.view);
     history.replaceState({}, '', u);
     render();
   });
-  on(root, 'click', '[data-rs]', (e, el) => { f.rs = el.dataset.rs; render(); });
-  root.querySelector('#review-rating')?.addEventListener('change', (e) => { f.rr = e.target.value; render(); });
+  on(root, 'click', '[data-page-key]', (e, el) => {
+    if (el.disabled) return;
+    const key = el.dataset.pageKey;
+    const targetPage = Number(el.dataset.page) || 1;
+    f[key] = targetPage;
+    render();
+  });
+  root.querySelector('#rv-filter-form')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    f.rq = root.querySelector('#review-q')?.value || '';
+    f.rr = root.querySelector('#review-rating')?.value || 'all';
+    f.rs = root.querySelector('#review-status')?.value || 'all';
+    f.rPage = 1;
+    render();
+  });
+  root.querySelector('#review-rating')?.addEventListener('change', (e) => { f.rr = e.target.value; f.rPage = 1; render(); });
+  root.querySelector('#review-status')?.addEventListener('change', (e) => { f.rs = e.target.value; f.rPage = 1; render(); });
   const reviewSearch = root.querySelector('#review-q');
   if (reviewSearch) {
     reviewSearch.oninput = (e) => {
       f.rq = e.target.value;
+      f.rPage = 1;
       const pos = e.target.selectionStart;
       render().then(() => {
         const inp = main().querySelector('#review-q');
@@ -1800,12 +2017,69 @@ const KIND = {banner: ['Banner', 'ri-image-line'], news: ['Tin tức', 'ri-newsp
       });
     };
   }
-  on(root, 'click', '[data-ps]', (e, el) => { f.ps = el.dataset.ps; render(); });
-  on(root, 'click', '[data-cs]', (e, el) => { f.cs = el.dataset.cs; render(); });
+  root.querySelector('#rp-filter-form')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    f.pq = root.querySelector('#rp-q')?.value || '';
+    f.pt = root.querySelector('#rp-type')?.value || 'all';
+    f.ps = root.querySelector('#rp-status')?.value || 'all';
+    f.pPage = 1;
+    render();
+  });
+  root.querySelector('#rp-type')?.addEventListener('change', (e) => { f.pt = e.target.value; f.pPage = 1; render(); });
+  root.querySelector('#rp-status')?.addEventListener('change', (e) => { f.ps = e.target.value; f.pPage = 1; render(); });
+  const rpSearch = root.querySelector('#rp-q');
+  if (rpSearch) {
+    rpSearch.oninput = (e) => {
+      f.pq = e.target.value;
+      f.pPage = 1;
+      const pos = e.target.selectionStart;
+      render().then(() => {
+        const inp = main().querySelector('#rp-q');
+        if (inp) { inp.focus(); inp.setSelectionRange(pos, pos); }
+      });
+    };
+  }
+  on(root, 'click', '[data-view-report]', (e, el) => {
+    f.reportId = el.dataset.viewReport;
+    render();
+  });
+  root.querySelector('#rp-back-list')?.addEventListener('click', () => { f.reportId = ''; render(); });
+  root.querySelector('#rp-cancel-btn')?.addEventListener('click', () => { f.reportId = ''; render(); });
+  root.querySelector('#rp-detail-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!activeReport) return;
+    const form = e.currentTarget;
+    const status = form.status.value;
+    const note = form.note.value.trim();
+    const hideReview = Boolean(form.hideReview && form.hideReview.checked);
+    if (['resolved', 'rejected'].includes(status) && note.length < 3) {
+      return toast('Vui lòng nhập nội dung phản hồi / kết quả xử lý (ít nhất 3 ký tự).', 'error');
+    }
+    const btn = form.querySelector('#rp-submit-btn');
+    setBusy(btn, true, 'Đang lưu...');
+    const ok = await run(
+      () => api('admin', 'report_update', { id: activeReport.id, status, note, hideReview: hideReview ? 1 : 0 }),
+      'Đã cập nhật xử lý khiếu nại.',
+    );
+    setBusy(btn, false);
+    if (ok) {
+      f.reportId = '';
+      await refreshModAndBadges();
+    }
+  });
+  root.querySelector('#ct-filter-form')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    f.cq = root.querySelector('#ct-q')?.value || '';
+    f.cs = root.querySelector('#ct-status')?.value || 'all';
+    f.cPage = 1;
+    render();
+  });
+  root.querySelector('#ct-status')?.addEventListener('change', (e) => { f.cs = e.target.value; f.cPage = 1; render(); });
   const ctSearch = root.querySelector('#ct-q');
   if (ctSearch) {
     ctSearch.oninput = (e) => {
       f.cq = e.target.value;
+      f.cPage = 1;
       const pos = e.target.selectionStart;
       render().then(() => {
         const inp = main().querySelector('#ct-q');
@@ -1834,25 +2108,6 @@ const KIND = {banner: ['Banner', 'ri-image-line'], news: ['Tin tức', 'ri-newsp
             el.dataset.busy = '0';
     }
   });
-  on(root, 'click', '[data-rp]', async (e, el) => {
-    if (el.disabled || el.dataset.busy === '1') return;
-    el.dataset.busy = '1';
-    try {
-      const to = el.dataset.to;
-      const hideReview = el.dataset.hide === '1';
-      const rep = d.reports.find((r) => r.id === el.dataset.rp);
-      let note = rep?.resolutionNote;
-      if (to === 'resolved' || to === 'rejected') {
-        const promptTitle = hideReview ? 'Ghi kết quả xử lý (Đồng thời sẽ ẩn đánh giá này)' : (to === 'resolved' ? 'Ghi kết quả xử lý' : 'Lý do bác bỏ');
-        note = await askNote(promptTitle, 'Nội dung', { min: 3, value: rep?.resolutionNote || (hideReview ? 'Đánh giá vi phạm tiêu chuẩn cộng đồng, đã ẩn khỏi trang sân.' : '') });
-        if (note === null) return;
-      }
-      await run(api('admin', 'report_update', { id: rep.id, status: to, note, hideReview: hideReview ? 1 : 0 }), 'Đã cập nhật báo cáo.');
-      await refreshModAndBadges();
-    } finally {
-      el.dataset.busy = '0';
-    }
-  });
 }
 
           // =====================================================================
@@ -1877,72 +2132,234 @@ const KIND = {banner: ['Banner', 'ri-image-line'], news: ['Tin tức', 'ri-newsp
   });
 }
 
+const WHEEL_PALETTE = [
+  ['#15803d', '#166534'],
+  ['#ea580c', '#c2410c'],
+  ['#0f766e', '#115e59'],
+  ['#d97706', '#b45309'],
+  ['#2563eb', '#1d4ed8'],
+  ['#7c3aed', '#6d28d9'],
+  ['#dc2626', '#b91c1c'],
+  ['#0891b2', '#0e7490'],
+  ['#db2777', '#be185d'],
+  ['#65a30d', '#4d7c0f'],
+  ['#4f46e5', '#4338ca'],
+  ['#ca8a04', '#a16207'],
+  ['#059669', '#047857'],
+  ['#e11d48', '#be123c'],
+  ['#0284c7', '#0369a1'],
+  ['#9333ea', '#7e22ce'],
+  ['#16a34a', '#15803d'],
+  ['#c026d3', '#a21caf'],
+];
+
+function hslToHex(h, s, l) {
+  const sN = s / 100;
+  const lN = l / 100;
+  const k = (n) => (n + h / 30) % 12;
+  const a = sN * Math.min(lN, 1 - lN);
+  const f = (n) => Math.round(255 * (lN - a * Math.max(-1, Math.min(k(n) - 3, 9 - k(n), 1))))
+    .toString(16)
+    .padStart(2, '0')
+    .toUpperCase();
+  return `#${f(0)}${f(8)}${f(4)}`;
+}
+
+function pickUniqueWheelColor(existingPrizes) {
+  const used = new Set(
+    (existingPrizes || []).map((p) => String(p.color || '').toUpperCase()).filter(Boolean),
+  );
+  const available = WHEEL_PALETTE.filter(([c]) => !used.has(c.toUpperCase()));
+  if (available.length > 0) {
+    return available[Math.floor(Math.random() * available.length)];
+  }
+  for (let i = 0; i < 60; i++) {
+    const hue = Math.floor(Math.random() * 360);
+    const sat = 66 + Math.floor(Math.random() * 16);
+    const light = 42 + Math.floor(Math.random() * 10);
+    const c = hslToHex(hue, sat, light);
+    if (!used.has(c)) {
+      return [c, hslToHex(hue, sat, Math.max(28, light - 11))];
+    }
+  }
+  return ['#15803D', '#166534'];
+}
+
+function buildPrizeFromPromo(promo, existingPrizes) {
+  const [color, colorDark] = pickUniqueWheelColor(existingPrizes);
+  const type = ['percent', 'amount', 'gift'].includes(promo.discountType) ? promo.discountType : 'amount';
+  const val = Number(promo.discountValue) || 0;
+  let short = promo.code.slice(0, 12);
+  let badge = promo.code.slice(0, 10);
+  if (type === 'percent' && val > 0) {
+    short = `-${val}%`;
+    badge = `-${val}%`;
+  } else if (type === 'amount' && val > 0) {
+    short = val >= 1000 && val % 1000 === 0 ? `${val / 1000}K` : `${val.toLocaleString('vi-VN')}đ`;
+    badge = short.slice(0, 10);
+  }
+  return {
+    code: String(promo.code || '').toUpperCase(),
+    short,
+    sub: type === 'percent' ? 'Tiền sân' : (type === 'amount' ? 'Voucher' : 'Quà tặng'),
+    badge,
+    title: promo.title || `Mã ${promo.code}`,
+    type,
+    value: type === 'gift' ? 0 : Math.max(1, val),
+    minOrder: Math.max(0, Number(promo.minOrder) || 0),
+    desc: promo.description || (promo.minOrder > 0 ? `Áp dụng đơn từ ${money(promo.minOrder)}` : 'Áp dụng khi đặt sân'),
+    color,
+    colorDark,
+    weight: 100,
+    active: true,
+  };
+}
+
 async function renderWheelManagement() {
   const d = await get('wheel', 'wheel_management');
-  const f = filter('wheelHistory', {q: ''});
-  const query = f.q.trim().toLowerCase();
-  const spins = d.spins.filter((spin) =>
-    !query || `${spin.customerName} ${spin.customerEmail} ${spin.code} ${spin.title}`.toLowerCase().includes(query)
+  const f = filter('wheelHistory', { q: '', promoQ: '' });
+  const draft = filter('wheelDraft', {
+    loadedAt: null,
+    enabled: Boolean(d.config.enabled),
+    cooldownHours: Number(d.config.cooldownHours) || 168,
+    prizes: [],
+  });
+  if (draft.loadedAt !== d) {
+    draft.loadedAt = d;
+    draft.enabled = Boolean(d.config.enabled);
+    draft.cooldownHours = Number(d.config.cooldownHours) || 168;
+    draft.prizes = d.prizes.map((p) => ({ ...p }));
+  }
+
+  const computeTotals = () => {
+    const activeItems = draft.prizes.filter((p) => p.active);
+    const totalWeight = activeItems.reduce((s, p) => s + Math.max(0, Number(p.weight) || 0), 0);
+    return { activeCount: activeItems.length, totalWeight };
+  };
+  const { activeCount, totalWeight } = computeTotals();
+
+  const inWheelCodes = new Set(draft.prizes.map((p) => String(p.code).toUpperCase()));
+  const promoQuery = (f.promoQ || '').trim().toLowerCase();
+  const promos = (d.promotions || []).filter((p) =>
+    !promoQuery || `${p.code} ${p.title}`.toLowerCase().includes(promoQuery),
   );
-  const typeNames = {percent: 'Giảm theo %', amount: 'Giảm số tiền', gift: 'Quà tặng'};
-  const field = (index, key, value, type = 'text', attrs = '') =>
-    `<input data-prize-index="${index}" data-field="${key}" type="${type}" value="${esc(value)}" ${attrs} class="${INPUT}">`;
-  const prizeCards = d.prizes.map((prize, index) => `
-    <article class="${CARD} p-4">
-      <div class="flex flex-wrap items-start justify-between gap-3">
-        <div class="flex items-center gap-2">
-          <span class="rounded-md px-2.5 py-1 font-mono text-xs font-bold text-white" style="background:linear-gradient(135deg,${esc(prize.color)},${esc(prize.colorDark)})">${esc(prize.code)}</span>
-          <span class="text-xs text-foreground-500">Tỷ lệ hiện tại: <b class="text-foreground-800">${prize.chancePercent}%</b></span>
-        </div>
-        <label class="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-foreground-700">
-          <input data-prize-index="${index}" data-field="active" type="checkbox" class="h-4 w-4 accent-emerald-600" ${prize.active ? 'checked' : ''}>
-          Đang tham gia quay
-        </label>
-      </div>
-      <div class="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
-        <label class="text-xs font-semibold text-foreground-700">Tên phần thưởng${field(index, 'title', prize.title, 'text', 'maxlength="160" required')}</label>
-        <label class="text-xs font-semibold text-foreground-700">Mô tả voucher${field(index, 'desc', prize.desc, 'text', 'maxlength="290"')}</label>
-        <label class="text-xs font-semibold text-foreground-700">Nhãn trên vòng quay${field(index, 'short', prize.short, 'text', 'maxlength="18" required')}</label>
-        <label class="text-xs font-semibold text-foreground-700">Dòng phụ${field(index, 'sub', prize.sub, 'text', 'maxlength="18"')}</label>
-        <label class="text-xs font-semibold text-foreground-700">Nhãn quà${field(index, 'badge', prize.badge, 'text', 'maxlength="12" required')}</label>
-        <label class="text-xs font-semibold text-foreground-700">Loại quà<select data-prize-index="${index}" data-field="type" class="${INPUT}">${Object.entries(typeNames).map(([key, label]) => `<option value="${key}" ${prize.type === key ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
-        <label class="text-xs font-semibold text-foreground-700">Giá trị (phần trăm hoặc đồng)${field(index, 'value', prize.value, 'number', 'min="0" max="5000000" step="1" required')}</label>
-        <label class="text-xs font-semibold text-foreground-700">Đơn tối thiểu (đồng)${field(index, 'minOrder', prize.minOrder, 'number', 'min="0" max="50000000" step="1000" required')}</label>
-        <label class="text-xs font-semibold text-foreground-700">Trọng số trúng (0–10.000)${field(index, 'weight', prize.weight, 'number', 'min="0" max="10000" step="1" required')}</label>
-        <div class="grid grid-cols-2 gap-3">
-          <label class="text-xs font-semibold text-foreground-700">Màu chính<input data-prize-index="${index}" data-field="color" type="color" value="${esc(prize.color)}" class="mt-1.5 h-10 w-full cursor-pointer rounded-md border border-background-300 bg-white p-1"></label>
-          <label class="text-xs font-semibold text-foreground-700">Màu đậm<input data-prize-index="${index}" data-field="colorDark" type="color" value="${esc(prize.colorDark)}" class="mt-1.5 h-10 w-full cursor-pointer rounded-md border border-background-300 bg-white p-1"></label>
-        </div>
-      </div>
-    </article>`).join('');
+
+  const query = f.q.trim().toLowerCase();
+  const spins = (d.spins || []).filter((spin) =>
+    !query || `${spin.customerName} ${spin.customerEmail} ${spin.code} ${spin.title}`.toLowerCase().includes(query),
+  );
+
+  const promoTypeLabel = { percent: 'Giảm %', amount: 'Giảm tiền', gift: 'Quà tặng' };
+
+  actions().innerHTML = `<button type="button" id="wheel-save-top" class="${BTN}"><i class="ri-save-line"></i>Lưu thay đổi</button>`;
 
   main().innerHTML = `
-    <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
-      ${statCard('ri-dice-line', 'Tổng lượt quay', d.stats.total, '', 'primary')}
-      ${statCard('ri-user-line', 'Khách đã tham gia', d.stats.customers, '', 'secondary')}
-      ${statCard('ri-calendar-line', 'Lượt quay 30 ngày', d.stats.last30Days, '', 'accent')}
-    </div>
-    <form id="wheel-config-form" class="mt-5 space-y-4">
-      <section class="${CARD} p-4">
-        <div class="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
-          <label class="inline-flex cursor-pointer items-center gap-2 text-sm font-bold text-foreground-900">
-            <input id="wheel-enabled" type="checkbox" class="h-4 w-4 accent-emerald-600" ${d.config.enabled ? 'checked' : ''}>
+    <form id="wheel-config-form" class="space-y-5">
+      <section class="${CARD} p-5">
+        <h2 class="font-heading text-sm font-bold text-foreground-950">1. Cài đặt chung</h2>
+        <div class="mt-3 flex flex-wrap items-center gap-6">
+          <label class="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-foreground-800">
+            <input id="wheel-enabled" type="checkbox" class="h-4 w-4 accent-emerald-600" ${draft.enabled ? 'checked' : ''}>
             Bật vòng quay cho khách hàng
           </label>
-          <label class="w-full text-xs font-semibold text-foreground-700 sm:max-w-xs">Thời gian chờ giữa hai lượt (giờ)
-            <input id="wheel-cooldown" type="number" min="1" max="8760" step="1" required value="${d.config.cooldownHours}" class="${INPUT}">
+          <label class="text-xs font-semibold text-foreground-700">
+            <span class="block mb-1">Thời gian chờ giữa hai lượt (giờ)</span>
+            <input id="wheel-cooldown" type="number" min="1" max="8760" step="1" required value="${draft.cooldownHours}" style="width:220px" class="${INPUT.replace('w-full', '')}">
           </label>
         </div>
-        <p class="mt-2 text-xs text-foreground-500">Trọng số quyết định xác suất tương đối giữa các quà đang bật. Mỗi mã quà hiện có thể được đổi nội dung và tỷ lệ; không thể xóa mã để tránh làm mất hiệu lực voucher cũ.</p>
       </section>
-      <section class="space-y-3">
-        <h2 class="font-heading text-base font-bold text-foreground-950">Cấu hình phần thưởng</h2>
-        ${prizeCards}
+
+      <section class="${CARD} p-5">
+        <div class="mb-3">
+          <h2 class="font-heading text-sm font-bold text-foreground-950">2. Mã đang có trong vòng quay (${draft.prizes.length})</h2>
+          <p class="mt-0.5 text-xs text-foreground-500">Tỷ lệ = trọng số ÷ tổng trọng số các mã đang bật. Bỏ tick &ldquo;Bật&rdquo; để tạm dừng, bấm &ldquo;Gỡ&rdquo; để đưa mã ra khỏi vòng quay (mã không bị xóa).</p>
+        </div>
+        ${draft.prizes.length ? `
+          <div class="overflow-x-auto">
+            <table class="w-full text-sm" style="min-width:780px">
+              <thead class="bg-background-100 text-left text-xs font-semibold text-foreground-500">
+                <tr>
+                  <th class="px-3 py-2.5">STT</th>
+                  <th class="px-3 py-2.5">Mã</th>
+                  <th class="px-3 py-2.5">Tên phần thưởng</th>
+                  <th class="px-3 py-2.5">Nhãn trên vòng quay</th>
+                  <th class="px-3 py-2.5">Trọng số</th>
+                  <th class="px-3 py-2.5">Tỷ lệ</th>
+                  <th class="px-3 py-2.5">Bật</th>
+                  <th class="px-3 py-2.5">Thao tác</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-background-200">
+                ${draft.prizes.map((prize, index) => {
+                  const pct = prize.active && totalWeight > 0
+                    ? ((Math.max(0, Number(prize.weight) || 0) * 100) / totalWeight).toFixed(2)
+                    : '0.00';
+                  return `<tr>
+                    <td class="px-3 py-2.5 text-xs text-foreground-500">${index + 1}</td>
+                    <td class="px-3 py-2.5"><span class="inline-flex items-center gap-1.5 rounded px-2 py-0.5 font-mono text-[11px] font-bold text-white" style="background:linear-gradient(135deg,${esc(prize.color)},${esc(prize.colorDark)})">${esc(prize.code)}</span></td>
+                    <td class="px-3 py-2.5 text-xs font-medium text-foreground-900">${esc(prize.title)}</td>
+                    <td class="px-3 py-2.5"><input data-prize-index="${index}" data-field="short" type="text" maxlength="18" required value="${esc(prize.short)}" style="width:150px" class="${INPUT.replace('w-full', '')} !py-1.5 text-xs"></td>
+                    <td class="px-3 py-2.5"><input data-prize-index="${index}" data-field="weight" type="number" min="0" max="10000" step="1" required value="${prize.weight}" style="width:100px" class="${INPUT.replace('w-full', '')} !py-1.5 text-xs"></td>
+                    <td class="px-3 py-2.5 text-xs font-semibold text-foreground-900 whitespace-nowrap" data-wheel-pct="${index}">${pct}%</td>
+                    <td class="px-3 py-2.5"><input data-prize-index="${index}" data-field="active" type="checkbox" class="h-4 w-4 cursor-pointer accent-emerald-600" ${prize.active ? 'checked' : ''}></td>
+                    <td class="px-3 py-2.5"><button type="button" data-wheel-remove="${index}" class="cursor-pointer rounded border border-red-300 bg-white px-2.5 py-1 text-xs font-semibold text-red-600">Gỡ</button></td>
+                  </tr>`;
+                }).join('')}
+              </tbody>
+              <tfoot class="border-t border-background-200 bg-background-50 text-xs font-bold text-foreground-900">
+                <tr>
+                  <td class="px-3 py-2.5">Tổng</td>
+                  <td class="px-3 py-2.5" colspan="3" data-wheel-total-active>${activeCount} mã đang bật</td>
+                  <td class="px-3 py-2.5" data-wheel-total-weight>${totalWeight}</td>
+                  <td class="px-3 py-2.5" data-wheel-total-pct>${totalWeight > 0 ? '100%' : '0%'}</td>
+                  <td class="px-3 py-2.5" colspan="2"></td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        ` : `<div class="py-4">${emptyState('ri-dice-line', 'Chưa có mã nào trong vòng quay', 'Hãy thêm mã giảm giá từ danh sách bên dưới.')}</div>`}
       </section>
-      <div class="flex justify-end"><button type="submit" id="wheel-save" class="${BTN}"><i class="ri-save-line"></i>Lưu cấu hình vòng quay</button></div>
+
+      <section class="${CARD} p-5">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 class="font-heading text-sm font-bold text-foreground-950">3. Tất cả mã giảm giá</h2>
+            <p class="mt-0.5 text-xs text-foreground-500">Mã hết hạn không thể thêm vào vòng quay.</p>
+          </div>
+          <div style="width:240px">${search('wheel-promo-q', f.promoQ, 'Tìm theo mã hoặc tên...')}</div>
+        </div>
+        ${promos.length ? table(
+          ['Mã', 'Tên', 'Loại', 'Giá trị', 'Đơn tối thiểu', 'Hạn dùng', 'Vòng quay'],
+          promos.map((p) => {
+            const codeUpper = String(p.code || '').toUpperCase();
+            const inWheel = inWheelCodes.has(codeUpper);
+            const pState = promotionState(p, TODAY);
+            const isExpired = pState === 'expired';
+            const valLabel = p.discountType === 'percent' ? `${p.discountValue}%` : (p.discountType === 'amount' ? money(p.discountValue) : 'Quà tặng');
+            const minLabel = p.minOrder > 0 ? money(p.minOrder) : 'Không';
+            const endLabel = p.endDate ? dateText(p.endDate) : 'Không giới hạn';
+            const actionCell = inWheel
+              ? '<span class="inline-flex items-center gap-1 whitespace-nowrap text-xs font-semibold text-emerald-700"><i class="ri-check-line"></i> Đã có trong vòng quay</span>'
+              : (isExpired
+                ? '<span class="text-xs text-foreground-400">Hết hạn</span>'
+                : `<button type="button" data-wheel-add="${esc(codeUpper)}" class="${BTN_SM_PRI} text-xs">+ Thêm vào vòng quay</button>`);
+            return `<tr>
+              ${td(`<span class="font-mono text-xs font-bold text-foreground-900">${esc(codeUpper)}</span>`)}
+              ${td(`<span class="text-xs font-medium text-foreground-900">${esc(p.title)}</span>`)}
+              ${td(`<span class="whitespace-nowrap text-xs text-foreground-600">${esc(promoTypeLabel[p.discountType] || p.discountType)}</span>`)}
+              ${td(`<span class="whitespace-nowrap text-xs font-semibold text-foreground-800">${esc(valLabel)}</span>`)}
+              ${td(`<span class="whitespace-nowrap text-xs text-foreground-600">${esc(minLabel)}</span>`)}
+              ${td(`<span class="whitespace-nowrap text-xs ${isExpired ? 'font-semibold text-red-600' : 'text-foreground-600'}">${esc(endLabel)}</span>`)}
+              ${td(actionCell)}
+            </tr>`;
+          }).join(''),
+          780,
+        ) : `<div class="py-4">${emptyState('ri-coupon-3-line', 'Không có mã giảm giá phù hợp')}</div>`}
+      </section>
     </form>
-    <section class="${CARD} mt-6 overflow-hidden">
-      ${sectionTitle(`Lịch sử lượt quay gần đây (${d.spins.length}${d.stats.total > d.spins.length ? ` / ${d.stats.total}` : ''})`, '<button type="button" id="wheel-export" class="text-xs font-semibold text-primary-700 hover:underline"><i class="ri-file-excel-2-line"></i> Xuất CSV</button>')}
+
+    <section class="${CARD} mt-5 overflow-hidden">
+      ${sectionTitle(`Lịch sử lượt quay gần đây (${spins.length}${d.stats.total > spins.length ? ` / ${d.stats.total}` : ''})`, '<button type="button" id="wheel-export" class="text-xs font-semibold text-primary-700 hover:underline"><i class="ri-file-excel-2-line"></i> Xuất CSV</button>')}
       <div class="p-4">
         <div class="mb-3 max-w-md">${search('wheel-history-q', f.q, 'Tìm khách hàng, email hoặc mã quà...')}</div>
         ${spins.length ? table(['Thời gian', 'Khách hàng', 'Phần thưởng', 'Mã'], spins.map((spin) => `<tr>${td(`<span class="whitespace-nowrap text-xs">${formatDateTime(spin.createdAt)}</span>`)}${td(`<p class="font-semibold">${esc(spin.customerName)}</p>${spin.customerEmail ? `<p class="text-xs text-foreground-500">${esc(spin.customerEmail)}</p>` : ''}`)}${td(`<p>${esc(spin.title)}</p>${spin.description ? `<p class="text-xs text-foreground-500">${esc(spin.description)}</p>` : ''}`)}${td(`<span class="font-mono text-xs font-bold text-primary-700">${esc(spin.code)}</span>`)}</tr>`).join(''), 760) : `<div class="py-4">${emptyState('ri-dice-line', 'Không có lượt quay phù hợp')}</div>`}
@@ -1950,40 +2367,116 @@ async function renderWheelManagement() {
     </section>`;
 
   const root = main();
-  root.querySelector('#wheel-config-form')?.addEventListener('submit', async (event) => {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const getField = (index, key) => form.querySelector(`[data-prize-index="${index}"][data-field="${key}"]`);
-    const prizes = d.prizes.map((prize, index) => ({
-      code: prize.code,
-      short: getField(index, 'short').value.trim(),
-      sub: getField(index, 'sub').value.trim(),
-      badge: getField(index, 'badge').value.trim(),
-      title: getField(index, 'title').value.trim(),
-      type: getField(index, 'type').value,
-      value: Number(getField(index, 'value').value),
-      minOrder: Number(getField(index, 'minOrder').value),
-      desc: getField(index, 'desc').value.trim(),
-      color: getField(index, 'color').value,
-      colorDark: getField(index, 'colorDark').value,
-      weight: Number(getField(index, 'weight').value),
-      active: getField(index, 'active').checked,
+  const syncLiveRates = () => {
+    const totals = computeTotals();
+    draft.prizes.forEach((prize, index) => {
+      const cell = root.querySelector(`[data-wheel-pct="${index}"]`);
+      if (cell) {
+        const pct = prize.active && totals.totalWeight > 0
+          ? ((Math.max(0, Number(prize.weight) || 0) * 100) / totals.totalWeight).toFixed(2)
+          : '0.00';
+        cell.textContent = `${pct}%`;
+      }
+    });
+    const actEl = root.querySelector('[data-wheel-total-active]');
+    const wEl = root.querySelector('[data-wheel-total-weight]');
+    const pctEl = root.querySelector('[data-wheel-total-pct]');
+    if (actEl) actEl.textContent = `${totals.activeCount} mã đang bật`;
+    if (wEl) wEl.textContent = String(totals.totalWeight);
+    if (pctEl) pctEl.textContent = totals.totalWeight > 0 ? '100%' : '0%';
+  };
+
+  root.querySelector('#wheel-enabled')?.addEventListener('change', (e) => {
+    draft.enabled = e.target.checked;
+  });
+  root.querySelector('#wheel-cooldown')?.addEventListener('input', (e) => {
+    draft.cooldownHours = Number(e.target.value) || 1;
+  });
+
+  root.querySelectorAll('[data-prize-index]').forEach((el) => {
+    const idx = Number(el.dataset.prizeIndex);
+    const fieldKey = el.dataset.field;
+    const evt = el.type === 'checkbox' ? 'change' : 'input';
+    el.addEventListener(evt, () => {
+      if (!draft.prizes[idx]) return;
+      if (fieldKey === 'active') {
+        draft.prizes[idx].active = el.checked;
+        syncLiveRates();
+      } else if (fieldKey === 'weight') {
+        draft.prizes[idx].weight = Math.max(0, Number(el.value) || 0);
+        syncLiveRates();
+      } else if (fieldKey === 'short') {
+        draft.prizes[idx].short = el.value;
+      }
+    });
+  });
+
+  on(root, 'click', '[data-wheel-remove]', (e, el) => {
+    const idx = Number(el.dataset.wheelRemove);
+    if (!Number.isNaN(idx)) {
+      draft.prizes.splice(idx, 1);
+      render();
+    }
+  });
+
+  on(root, 'click', '[data-wheel-add]', (e, el) => {
+    const code = String(el.dataset.wheelAdd || '').toUpperCase();
+    const promo = (d.promotions || []).find((p) => String(p.code).toUpperCase() === code);
+    if (!promo || inWheelCodes.has(code)) return;
+    draft.prizes.push(buildPrizeFromPromo(promo, draft.prizes));
+    render();
+  });
+
+  const promoSearch = root.querySelector('#wheel-promo-q');
+  if (promoSearch) {
+    promoSearch.oninput = (event) => {
+      f.promoQ = event.target.value;
+      const position = event.target.selectionStart;
+      render().then(() => {
+        const input = main().querySelector('#wheel-promo-q');
+        if (input) { input.focus(); input.setSelectionRange(position, position); }
+      });
+    };
+  }
+
+  const saveWheel = async () => {
+    const prizesPayload = draft.prizes.map((prize) => ({
+      code: String(prize.code || '').toUpperCase(),
+      short: String(prize.short || '').trim(),
+      sub: String(prize.sub || '').trim(),
+      badge: String(prize.badge || prize.short || prize.code || '').trim().slice(0, 12),
+      title: String(prize.title || '').trim(),
+      type: prize.type || 'amount',
+      value: Number(prize.value) || 0,
+      minOrder: Number(prize.minOrder) || 0,
+      desc: String(prize.desc || '').trim(),
+      color: prize.color || '#15803d',
+      colorDark: prize.colorDark || '#166534',
+      weight: Math.max(0, Number(prize.weight) || 0),
+      active: Boolean(prize.active),
     }));
-    const button = root.querySelector('#wheel-save');
+    const button = document.getElementById('wheel-save-top');
     setBusy(button, true, 'Đang lưu...');
     const saved = await run(
       () => api('admin', 'wheel_save', {
-        enabled: root.querySelector('#wheel-enabled').checked,
-        cooldownHours: Number(root.querySelector('#wheel-cooldown').value),
-        prizes,
+        enabled: Boolean(draft.enabled),
+        cooldownHours: Number(draft.cooldownHours) || 168,
+        prizes: prizesPayload,
       }),
       'Đã lưu cấu hình vòng quay.',
     );
     setBusy(button, false);
     if (saved) {
       delete C.wheel;
+      delete F.wheelDraft;
       await render();
     }
+  };
+
+  document.getElementById('wheel-save-top')?.addEventListener('click', saveWheel);
+  root.querySelector('#wheel-config-form')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    saveWheel();
   });
 
   root.querySelector('#wheel-export')?.addEventListener('click', () => {

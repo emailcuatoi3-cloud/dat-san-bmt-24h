@@ -75,6 +75,7 @@ run_api([
         $row = q_one('SELECT * FROM bookings WHERE id = ?', [in_str('id')]);
         if (!$row || !owns_booking($row, in_arr('codes'))) fail('Không tìm thấy đơn của bạn.');
         if (!in_array($row['status'], ['pending', 'confirmed'], true)) fail('Đơn này không còn hiệu lực để hủy.');
+        if (!empty($row['checked_in_at'])) fail('Bạn đã check-in nhận sân nên không thể hủy đơn này.');
         $start = strtotime($row['booking_date'] . ' ' . $row['start_slot']);
         if ($start - time() < CANCEL_CUTOFF_HOURS * 3600) {
             fail('Đã qua mốc hủy ' . CANCEL_CUTOFF_HOURS . ' giờ — vui lòng gọi ' . HOTLINE . ' để chủ sân hỗ trợ.');
@@ -557,5 +558,52 @@ run_api([
     'notification_prefs_save' => function () {
         $u = api_require_login();
         return save_user_notify_prefs((int) $u['id'], input());
+    },
+
+    'my_reports' => function () {
+        $u = current_user();
+        $codes = array_values(array_unique(array_filter(array_map(fn($c) => strtoupper(trim((string) $c)), in_arr('codes')))));
+        $reportIds = array_values(array_unique(array_filter(array_map(fn($id) => trim((string) $id), in_arr('reportIds')))));
+
+        $where = [];
+        $params = [];
+        if ($codes) {
+            $where[] = "(target_type = 'booking' AND target_id IN (" . in_list($codes) . "))";
+            $params = array_merge($params, $codes);
+        }
+        if ($reportIds) {
+            $where[] = 'id IN (' . in_list($reportIds) . ')';
+            $params = array_merge($params, $reportIds);
+        }
+        if ($u) {
+            $contacts = array_values(array_unique(array_filter([
+                trim((string) ($u['phone'] ?? '')),
+                trim((string) ($u['email'] ?? '')),
+            ])));
+            if ($contacts) {
+                $where[] = 'reporter_contact IN (' . in_list($contacts) . ')';
+                $params = array_merge($params, $contacts);
+            }
+            $uPhoneDigits = preg_replace('/\D/', '', (string) ($u['phone'] ?? ''));
+            if ($uPhoneDigits !== '') {
+                $where[] = "REPLACE(REPLACE(REPLACE(reporter_contact, ' ', ''), '-', ''), '.', '') = ?";
+                $params[] = $uPhoneDigits;
+            }
+        }
+        if (!$where) return [];
+
+        $rows = q_all('SELECT id, target_type, target_id, target_label, reason, detail, status, resolution_note, resolved_at, created_at FROM reports WHERE ' . implode(' OR ', $where) . ' ORDER BY created_at DESC LIMIT 50', $params);
+        return array_map(fn($r) => [
+            'id' => $r['id'],
+            'targetType' => $r['target_type'],
+            'targetId' => $r['target_id'],
+            'targetLabel' => $r['target_label'],
+            'reason' => $r['reason'],
+            'detail' => (string) $r['detail'],
+            'status' => $r['status'],
+            'resolutionNote' => (string) $r['resolution_note'],
+            'resolvedAt' => $r['resolved_at'] ? iso($r['resolved_at']) : null,
+            'createdAt' => iso($r['created_at']),
+        ], $rows);
     },
 ]);

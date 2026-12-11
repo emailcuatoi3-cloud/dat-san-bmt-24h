@@ -103,7 +103,7 @@ function is_staff(): bool
 function staff_can(string $module): bool
 {
     if (!is_staff()) return true;
-    if (in_array($module, ['settings', 'account', 'staff'], true)) return false;
+    if (in_array($module, ['settings', 'account', 'staff', 'logs'], true)) return false;
     $perms = current_staff()['permissions'] ?? [];
     if (in_array('all', $perms, true)) return true;
     return in_array($module, $perms, true);

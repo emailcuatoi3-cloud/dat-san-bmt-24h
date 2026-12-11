@@ -134,7 +134,7 @@ run_api([
         $codes = array_values(array_filter(in_arr('codes'), 'is_string'));
 
         if ($rating < 1 || $rating > 5) fail('Hãy chọn số sao cho lượt chơi này (từ 1 đến 5 sao).');
-        if (mb_strlen($comment) < 10) fail('Vui lòng chia sẻ thêm vài dòng cảm nhận (ít nhất 10 ký tự).');
+        if (mb_strlen($comment) < 5) fail('Vui lòng chia sẻ thêm vài dòng cảm nhận (ít nhất 5 ký tự).');
         if (!$code) fail('Chỉ khách hàng đã đặt sân và hoàn thành lượt chơi tại sân mới có thể đánh giá.');
 
         $b = q_one('SELECT * FROM bookings WHERE code = ?', [$code]);
@@ -239,8 +239,21 @@ run_api([
         }
 
         $id = uid('rp-');
+        if ($targetLabel === '') $targetLabel = 'Khiếu nại chung';
         q("INSERT INTO reports (id, target_type, target_id, target_label, reporter_name, reporter_contact, reason, detail, severity, status) VALUES (?,?,?,?,?,?,?,?,?,'open')",
             [$id, $targetType, $targetId, $targetLabel, $name ?: 'Khách hàng', $contact, $reason, $detail, $severity]);
+
+        if (function_exists('notify_admins')) {
+            notify_admins(
+                'Khiếu nại mới: ' . $reason,
+                ($name ?: 'Khách hàng') . ' · ' . $targetLabel . ($detail ? ': ' . mb_substr($detail, 0, 120) : ''),
+                'system',
+                '/quan-tri?tab=moderation&sub=reports',
+                null,
+                ['kind' => 'report', 'reportId' => $id],
+                'moderation'
+            );
+        }
 
         return ['ok' => true, 'id' => $id];
     },

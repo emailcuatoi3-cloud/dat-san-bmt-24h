@@ -1264,6 +1264,7 @@ run_api([
              FROM wheel_spins ws LEFT JOIN users u ON u.id = ws.user_id
              ORDER BY ws.spun_at DESC LIMIT 500'
         );
+        $promotions = array_map('map_promotion', q_all('SELECT * FROM promotions ORDER BY updated_at DESC, created_at DESC'));
         return [
             'config' => $config,
             'stats' => [
@@ -1277,6 +1278,7 @@ run_api([
                     : 0;
                 return $prize;
             }, $config['prizes']),
+            'promotions' => $promotions,
             'spins' => array_map(fn($row) => [
                 'id' => $row['id'],
                 'code' => $row['prize_code'],
@@ -1299,26 +1301,24 @@ run_api([
         $enabled = filter_var($in['enabled'] ?? null, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
         if ($enabled === null) fail('Trạng thái vòng quay không hợp lệ.');
         $rawPrizes = $in['prizes'] ?? null;
-        if (!is_array($rawPrizes)) fail('Danh sách phần thưởng không hợp lệ.');
-
-        $defaults = wheel_default_prizes();
-        $byCode = [];
-        foreach ($rawPrizes as $prize) {
-            if (!is_array($prize) || !is_string($prize['code'] ?? null) ||
-                trim($prize['code']) === '' || isset($byCode[$prize['code']])) {
-                fail('Danh sách phần thưởng có mã không hợp lệ hoặc bị trùng.');
-            }
-            $byCode[$prize['code']] = $prize;
+        if (!is_array($rawPrizes) || count($rawPrizes) === 0) {
+            fail('Vòng quay cần có ít nhất 1 mã phần thưởng.');
         }
-        if (count($byCode) !== count($defaults)) fail('Không thể thêm hoặc xóa mã quà đang có; hãy tạm dừng quà không dùng.');
 
+        $seen = [];
         $normalized = [];
         $hasAvailablePrize = false;
-        foreach ($defaults as $default) {
-            if (!isset($byCode[$default['code']])) fail('Thiếu cấu hình quà ' . $default['code'] . '.');
-            $row = $byCode[$default['code']];
+        foreach ($rawPrizes as $row) {
+            if (!is_array($row) || !is_string($row['code'] ?? null)) {
+                fail('Danh sách phần thưởng có mục không hợp lệ.');
+            }
+            $code = strtoupper(trim($row['code']));
+            if ($code === '' || !preg_match('/^[A-Z0-9_-]{2,32}$/', $code) || isset($seen[$code])) {
+                fail('Mã phần thưởng không hợp lệ hoặc bị trùng: ' . $code);
+            }
+            $seen[$code] = true;
             foreach (['short', 'sub', 'badge', 'title', 'desc', 'type', 'color', 'colorDark'] as $textKey) {
-                if (!is_string($row[$textKey] ?? null)) fail('Thông tin phần thưởng ' . $default['code'] . ' không hợp lệ.');
+                if (!is_string($row[$textKey] ?? null)) fail('Thông tin phần thưởng ' . $code . ' không hợp lệ.');
             }
             $short = trim($row['short']);
             $sub = trim($row['sub']);
@@ -1336,22 +1336,22 @@ run_api([
             if (mb_strlen($short) < 1 || mb_strlen($short) > 18 || mb_strlen($sub) > 18 ||
                 mb_strlen($badge) < 1 || mb_strlen($badge) > 12 || mb_strlen($title) < 3 || mb_strlen($title) > 160 ||
                 mb_strlen($description) > 290) {
-                fail('Nhãn, tên quà hoặc mô tả phần thưởng không hợp lệ.');
+                fail('Nhãn, tên quà hoặc mô tả phần thưởng ' . $code . ' không hợp lệ.');
             }
             if (!in_array($type, ['percent', 'amount', 'gift'], true) || $value === false ||
                 ($type === 'percent' && ($value < 1 || $value > 100)) ||
                 ($type === 'amount' && ($value < 1 || $value > 5000000)) ||
                 ($type === 'gift' && $value !== 0)) {
-                fail('Giá trị hoặc loại phần thưởng ' . $default['code'] . ' không hợp lệ.');
+                fail('Giá trị hoặc loại phần thưởng ' . $code . ' không hợp lệ.');
             }
             if ($minOrder === false || $minOrder < 0 || $minOrder > 50000000 ||
                 $weight === false || $weight < 0 || $weight > 10000 || $active === null ||
                 !preg_match('/^#[0-9A-F]{6}$/', $color) || !preg_match('/^#[0-9A-F]{6}$/', $colorDark)) {
-                fail('Điều kiện, trọng số, trạng thái hoặc màu phần thưởng ' . $default['code'] . ' không hợp lệ.');
+                fail('Điều kiện, trọng số, trạng thái hoặc màu phần thưởng ' . $code . ' không hợp lệ.');
             }
             if ($active && $weight > 0) $hasAvailablePrize = true;
             $normalized[] = [
-                'code' => $default['code'],
+                'code' => $code,
                 'short' => $short,
                 'sub' => $sub,
                 'badge' => $badge,
@@ -1366,7 +1366,7 @@ run_api([
                 'active' => $active,
             ];
         }
-        if (!$hasAvailablePrize) fail('Cần có ít nhất một phần thưởng đang bật với trọng số lớn hơn 0.');
+        if ($enabled && !$hasAvailablePrize) fail('Cần có ít nhất một phần thưởng đang bật với trọng số lớn hơn 0.');
 
         $pdo = db();
         $pdo->beginTransaction();

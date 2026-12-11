@@ -611,6 +611,8 @@ function render_site_footer(): void
         ['Về BMT 24H', '/gioi-thieu#ve-bmt'],
         ['Chính sách đặt, hủy, hoàn cọc', '/gioi-thieu#chinh-sach'],
         ['Câu hỏi thường gặp', '/gioi-thieu#faq'],
+        ['Đánh giá sân', '/danh-gia'],
+        ['Gửi khiếu nại', '/khieu-nai'],
         ['Liên hệ hỗ trợ', '/lien-he'],
         ['Đăng ký sân', '/dang-ky-chu-san'],
         ['Tài khoản của tôi', '/tai-khoan'],

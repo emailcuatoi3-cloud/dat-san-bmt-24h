@@ -232,8 +232,68 @@ function render() {
 }
 
 // ---------------- VÒNG QUAY ƯU ĐÃI ----------------
+const WHEEL_PALETTE = [
+  ['#15803d', '#166534'],
+  ['#ea580c', '#c2410c'],
+  ['#0f766e', '#115e59'],
+  ['#d97706', '#b45309'],
+  ['#2563eb', '#1d4ed8'],
+  ['#7c3aed', '#6d28d9'],
+  ['#dc2626', '#b91c1c'],
+  ['#0891b2', '#0e7490'],
+  ['#db2777', '#be185d'],
+  ['#65a30d', '#4d7c0f'],
+  ['#4f46e5', '#4338ca'],
+  ['#ca8a04', '#a16207'],
+  ['#059669', '#047857'],
+  ['#e11d48', '#be123c'],
+  ['#0284c7', '#0369a1'],
+  ['#9333ea', '#7e22ce'],
+  ['#16a34a', '#15803d'],
+  ['#c026d3', '#a21caf'],
+];
+
+function hslToHex(h, s, l) {
+  const sN = s / 100;
+  const lN = l / 100;
+  const k = (n) => (n + h / 30) % 12;
+  const a = sN * Math.min(lN, 1 - lN);
+  const f = (n) => Math.round(255 * (lN - a * Math.max(-1, Math.min(k(n) - 3, 9 - k(n), 1))))
+    .toString(16)
+    .padStart(2, '0')
+    .toUpperCase();
+  return `#${f(0)}${f(8)}${f(4)}`;
+}
+
+function assignRandomUniqueWheelColors(prizes) {
+  const pool = [...WHEEL_PALETTE];
+  for (let i = pool.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [pool[i], pool[j]] = [pool[j], pool[i]];
+  }
+  const used = new Set();
+  return prizes.map((p) => {
+    let pair = pool.find(([c]) => !used.has(c.toUpperCase()));
+    if (!pair) {
+      for (let t = 0; t < 60; t++) {
+        const hue = Math.floor(Math.random() * 360);
+        const sat = 66 + Math.floor(Math.random() * 16);
+        const light = 42 + Math.floor(Math.random() * 10);
+        const c = hslToHex(hue, sat, light);
+        if (!used.has(c)) {
+          pair = [c, hslToHex(hue, sat, Math.max(28, light - 11))];
+          break;
+        }
+      }
+      if (!pair) pair = ['#15803D', '#166534'];
+    }
+    used.add(pair[0].toUpperCase());
+    return { ...p, color: pair[0], colorDark: pair[1] };
+  });
+}
+
 const WHEEL_CONFIG = PAGE.wheel || {};
-const WHEEL_PRIZES = Array.isArray(WHEEL_CONFIG.prizes) ? WHEEL_CONFIG.prizes : [];
+const WHEEL_PRIZES = assignRandomUniqueWheelColors(Array.isArray(WHEEL_CONFIG.prizes) ? WHEEL_CONFIG.prizes : []);
 let wheelDeg = 0;
 let wheelBusy = false;
 let wheelWinnerIdx = -1;
@@ -295,7 +355,15 @@ function buildWheelSvg() {
     </radialGradient>`,
   ).join('');
 
-  const slices = WHEEL_PRIZES.map((p, i) => {
+  const slices = n === 1
+    ? `<g>
+        <circle cx="${cx}" cy="${cy}" r="${r}" fill="url(#wgrad-0)" stroke="rgba(255,255,255,0.28)" stroke-width="2"/>
+        <g transform="translate(${cx}, ${cy - 104})">
+          <text x="0" y="-4" text-anchor="middle" fill="#ffffff" font-family="Plus Jakarta Sans, Inter, sans-serif" font-size="17" font-weight="800" style="text-shadow:0 1px 3px rgba(0,0,0,0.45)">${esc(WHEEL_PRIZES[0].short)}</text>
+          <text x="0" y="13" text-anchor="middle" fill="rgba(255,255,255,0.9)" font-family="Inter, sans-serif" font-size="10.5" font-weight="600">${esc(WHEEL_PRIZES[0].sub)}</text>
+        </g>
+      </g>`
+    : WHEEL_PRIZES.map((p, i) => {
     const startDeg = i * slice;
     const endDeg = (i + 1) * slice;
     const midDeg = startDeg + slice / 2;
@@ -317,7 +385,7 @@ function buildWheelSvg() {
     </g>`;
   }).join('');
 
-  return `<svg viewBox="0 0 320 320" role="img" aria-label="Vòng quay ưu đãi 6 phần thưởng">
+  return `<svg viewBox="0 0 320 320" role="img" aria-label="Vòng quay ưu đãi ${n} phần thưởng">
     <defs>${defs}</defs>
     ${slices}
     <circle cx="${cx}" cy="${cy}" r="${r - 1}" fill="none" stroke="rgba(255,255,255,0.22)" stroke-width="2"/>

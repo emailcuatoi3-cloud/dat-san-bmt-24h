@@ -647,6 +647,12 @@ run_api([
                 q('UPDATE owner_services SET stock = GREATEST(0, stock - ?) WHERE id = ?', [$qty, $it['id']]);
             }
         }
+        // Đánh dấu voucher trong ví cá nhân là đã sử dụng
+        if ($u && !empty($evalPromo['codes'])) {
+            foreach ($evalPromo['codes'] as $usedCode) {
+                q("UPDATE user_vouchers SET status = 'used' WHERE user_id = ? AND UPPER(code) = ? AND status = 'available'", [$u['id'], $usedCode]);
+            }
+        }
         $created = booking_by_code($bookingCode);
         if ($created) {
             @send_booking_request_email($created);
@@ -761,7 +767,7 @@ run_api([
     'cancel_hold' => function () {
         $id = in_str('id');
         $row = q_one('SELECT * FROM bookings WHERE id = ?', [$id]);
-        if (!$row || $row['payment_status'] !== 'unpaid' || !in_array($row['status'], ['pending', 'confirmed'], true)) {
+        if (!$row || $row['payment_status'] !== 'unpaid' || !in_array($row['status'], ['pending', 'confirmed'], true) || !empty($row['checked_in_at'])) {
             return true;
         }
         restore_booking_extras_stock($id);

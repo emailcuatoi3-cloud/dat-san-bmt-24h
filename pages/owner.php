@@ -19,6 +19,7 @@ $groups = [
     ]],
     ['Hệ thống cơ sở', [
         ['staff', 'Quản lý nhân viên', 'ri-team-line'],
+        ['logs', 'Nhật ký hoạt động', 'ri-history-line'],
         ['settings', 'Cài đặt', 'ri-settings-3-line'],
         ['account', 'Tài khoản', 'ri-user-settings-line'],
     ]],
@@ -32,6 +33,7 @@ $meta = [
     'promotions' => ['Khuyến mãi', 'Tạo mã giảm giá và thiết lập chương trình ưu đãi giờ vàng thu hút khách.'],
     'customers' => ['Khách hàng & đánh giá', 'Danh sách khách hàng, phản hồi đánh giá công khai và tiếp nhận khiếu nại.'],
     'staff' => ['Quản lý nhân viên', 'Danh sách nhân viên cơ sở, tài khoản đăng nhập, phân quyền thao tác và kiểm soát thu ngân.'],
+    'logs' => ['Nhật ký hoạt động', 'Theo dõi toàn bộ lịch sử thao tác đơn đặt sân, check-in, thu chi, quản lý sân, kho dịch vụ, nhân viên và cấu hình cơ sở.'],
     'settings' => ['Cài đặt', 'Chính sách đặt sân, tiền cọc, hủy sân và cấu hình nhận thông báo.'],
     'account' => ['Tài khoản', 'Hồ sơ chủ sân, tài khoản ngân hàng nhận tiền VietQR, đổi mật khẩu và đăng xuất.'],
 ];

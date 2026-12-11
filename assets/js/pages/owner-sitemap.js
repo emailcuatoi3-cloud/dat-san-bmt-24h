@@ -10,14 +10,14 @@
  *  8. Cài đặt (Chính sách đặt/cọc/hủy, Nhân viên & phân quyền, Thông báo)
  *  9. Tài khoản (Hồ sơ chủ sân, Tài khoản nhận tiền, Đổi mật khẩu, Đăng xuất)
  */
-import { APP, api, esc, toast, confirmBox, setBusy, formData, on, emptyState, loadingBlock, formatDateTime, url } from '../core/ui.js?v=20261123_04';
+import { APP, api, esc, toast, confirmBox, setBusy, formData, on, emptyState, loadingBlock, formatDateTime, downloadCsv, url } from '../core/ui.js?v=20261123_04';
 import { WEEKDAY_SHORT } from '../lib/promotions.js?v=20261123_04';
 import { hoursForDate } from '../lib/openingHours.js?v=20261123_04';
 import {
   S, PAGE, TODAY, main, actions, BTN, BTN_OUT, BTN_SM, BTN_SM_PRI, BTN_SM_DANGER, INPUT, LABEL, CARD,
   chip, statCard, sectionTitle, modal, slotText, dateText, money, isActive, courtById,
 } from './owner-shared.js?v=20261204_01';
-import { renderOverview, renderBookings, renderInvoices, renderCourts, renderSchedule, renderBlockedSlotsManager, openQuickBlockModal, renderReviews, openCounterBooking, openBookingDetail } from './owner-ops.js?v=20261208_08';
+import { renderOverview, renderBookings, renderInvoices, renderCourts, renderSchedule, renderBlockedSlotsManager, openQuickBlockModal, renderReviews, openCounterBooking, openBookingDetail } from './owner-ops.js?v=20261209_01';
 import { renderReports, renderCustomers, renderServices, renderPromotions, renderDeposits } from './owner-biz.js?v=20261208_08';
 
 const subState = {};
@@ -1158,4 +1158,511 @@ export async function renderSitemapAccount() {
     sub,
     renderSitemapAccount,
   );
+}
+
+// =====================================================================
+// 10. NHẬT KÝ HOẠT ĐỘNG CƠ SỞ
+// =====================================================================
+const LOG_STATE = {
+  q: '',
+  module: 'all',
+  level: 'all',
+  actorType: 'all',
+  from: '',
+  to: '',
+  page: 1,
+  perPage: 15,
+  items: null,
+  stats: null,
+};
+
+const LOG_MODULES = {
+  all: { label: 'Tất cả mục', icon: 'ri-apps-line', badge: 'bg-background-100 text-foreground-700 border-background-200' },
+  bookings: { label: 'Đơn & Check-in', icon: 'ri-calendar-check-line', badge: 'bg-primary-50 text-primary-700 border-primary-200' },
+  payments: { label: 'Thanh toán & Hoàn cọc', icon: 'ri-money-dollar-circle-line', badge: 'bg-emerald-50 text-emerald-800 border-emerald-200' },
+  courts: { label: 'Sân & Khóa lịch', icon: 'ri-football-line', badge: 'bg-sky-50 text-sky-800 border-sky-200' },
+  services: { label: 'Dịch vụ & Kho', icon: 'ri-cup-line', badge: 'bg-amber-50 text-amber-800 border-amber-200' },
+  promotions: { label: 'Khuyến mãi', icon: 'ri-coupon-3-line', badge: 'bg-purple-50 text-purple-800 border-purple-200' },
+  customers: { label: 'Khách & Đánh giá', icon: 'ri-group-line', badge: 'bg-indigo-50 text-indigo-800 border-indigo-200' },
+  staff: { label: 'Nhân viên', icon: 'ri-team-line', badge: 'bg-teal-50 text-teal-800 border-teal-200' },
+  settings: { label: 'Cài đặt cơ sở', icon: 'ri-settings-3-line', badge: 'bg-slate-100 text-slate-700 border-slate-200' },
+  logs: { label: 'Nhật ký', icon: 'ri-history-line', badge: 'bg-rose-50 text-rose-700 border-rose-200' },
+};
+
+const LOG_LEVELS = {
+  info: { label: 'Thông tin', cls: 'border-sky-200 bg-sky-50 text-sky-800', dot: 'bg-sky-500' },
+  success: { label: 'Thành công', cls: 'border-emerald-200 bg-emerald-50 text-emerald-800', dot: 'bg-emerald-500' },
+  warning: { label: 'Cảnh báo', cls: 'border-amber-200 bg-amber-50 text-amber-800', dot: 'bg-amber-500' },
+  danger: { label: 'Nhạy cảm', cls: 'border-rose-200 bg-rose-50 text-rose-700', dot: 'bg-rose-500' },
+};
+
+const LOG_ACTOR_TYPES = {
+  owner: { label: 'Chủ sân', cls: 'bg-accent-100 text-accent-800', avatarCls: 'bg-accent-500 text-white' },
+  staff: { label: 'Nhân viên', cls: 'bg-primary-50 text-primary-700', avatarCls: 'bg-primary-600 text-white' },
+  system: { label: 'Hệ thống', cls: 'bg-slate-100 text-slate-700', avatarCls: 'bg-slate-600 text-white' },
+  customer: { label: 'Khách hàng', cls: 'bg-sky-50 text-sky-800', avatarCls: 'bg-sky-600 text-white' },
+};
+
+export async function renderSitemapLogs(forceReload = false) {
+  actions().innerHTML = `
+    <div class="flex flex-wrap items-center gap-2">
+      <button type="button" id="log-refresh" class="${BTN_OUT}"><i class="ri-refresh-line"></i>Làm mới</button>
+      <button type="button" id="log-csv" class="${BTN_OUT}"><i class="ri-file-excel-2-line text-primary-600"></i>Xuất CSV</button>
+      <button type="button" id="log-clear" class="${BTN_OUT} !border-rose-200 !text-rose-700 hover:!bg-rose-50"><i class="ri-delete-bin-6-line"></i>Dọn log cũ</button>
+    </div>
+  `;
+
+  if (forceReload || !Array.isArray(LOG_STATE.items)) {
+    main().innerHTML = loadingBlock('Đang tổng hợp nhật ký hoạt động...');
+    try {
+      const res = await api('owner', 'activity_logs');
+      LOG_STATE.items = Array.isArray(res?.items) ? res.items : [];
+      LOG_STATE.stats = res?.stats || {};
+      LOG_STATE.page = 1;
+    } catch (e) {
+      main().innerHTML = `<div class="${CARD} p-6 text-center text-sm text-rose-700">${esc(e.message || 'Không thể tải nhật ký hoạt động.')}</div>`;
+      return;
+    }
+  }
+
+  const findBookingForLog = (item) => {
+    if (!item || !['bookings', 'payments'].includes(item.module)) return null;
+    if (item.targetId) {
+      const byId = (S.bookings || []).find((b) => b.id === item.targetId);
+      if (byId) return byId;
+    }
+    const m = String(item.targetLabel || '').match(/#([A-Za-z0-9-]+)/);
+    if (m) {
+      const code = m[1];
+      return (S.bookings || []).find((b) => b.code === code) || null;
+    }
+    return null;
+  };
+
+  const exportLogsCsv = (rows, filePrefix = 'nhat-ky-hoat-dong') => {
+    if (!rows.length) return toast('Không có dữ liệu phù hợp để xuất CSV.', 'error');
+    downloadCsv(
+      [
+        ['Thời gian', 'Người thực hiện', 'Vai trò', 'Nhóm tác nhân', 'Phân hệ', 'Hành động', 'Đối tượng', 'Chi tiết', 'Mức độ', 'IP'],
+        ...rows.map((it) => [
+          it.createdAt ? formatDateTime(it.createdAt) : '',
+          it.actorName,
+          it.actorRole,
+          (LOG_ACTOR_TYPES[it.actorType] || {}).label || it.actorType,
+          (LOG_MODULES[it.module] || {}).label || it.module,
+          it.action,
+          it.targetLabel,
+          it.detail,
+          (LOG_LEVELS[it.level] || {}).label || it.level,
+          it.ipAddress || '',
+        ]),
+      ],
+      `${filePrefix}-${TODAY}.csv`,
+    );
+    toast(`Đã xuất ${rows.length} dòng nhật ký.`);
+  };
+
+  const getFiltered = () => {
+    const q = LOG_STATE.q.trim().toLowerCase();
+    return (LOG_STATE.items || []).filter((it) => {
+      if (LOG_STATE.module !== 'all' && it.module !== LOG_STATE.module) return false;
+      if (LOG_STATE.level !== 'all' && it.level !== LOG_STATE.level) return false;
+      if (LOG_STATE.actorType !== 'all' && it.actorType !== LOG_STATE.actorType) return false;
+      const dStr = (it.createdAt || '').slice(0, 10);
+      if (LOG_STATE.from && dStr && dStr < LOG_STATE.from) return false;
+      if (LOG_STATE.to && dStr && dStr > LOG_STATE.to) return false;
+      if (q) {
+        const hay = `${it.actorName} ${it.actorRole} ${it.action} ${it.targetLabel} ${it.detail}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  };
+
+  const groupByAccount = (items) => {
+    const map = new Map();
+    items.forEach((it) => {
+      let displayName = String(it.actorName || 'Hệ thống').trim();
+      const paren = displayName.match(/^(.+?)\s*\((.+)\)$/);
+      if (it.actorType === 'staff' && paren) displayName = paren[1].trim();
+      const type = it.actorType || 'owner';
+      const key = `${type}:${displayName.toLowerCase()}`;
+
+      let g = map.get(key);
+      if (!g) {
+        g = {
+          key,
+          actorType: type,
+          actorName: displayName,
+          actorRole: it.actorRole || (LOG_ACTOR_TYPES[type] || {}).label || '',
+          items: [],
+          modules: new Set(),
+          todayCount: 0,
+          alertCount: 0,
+          latestAt: it.createdAt || '',
+          latestItem: it,
+        };
+        map.set(key, g);
+      }
+      g.items.push(it);
+      if (it.module) g.modules.add(it.module);
+      if ((it.createdAt || '').slice(0, 10) === TODAY) g.todayCount += 1;
+      if (['warning', 'danger'].includes(it.level)) g.alertCount += 1;
+      if ((it.createdAt || '') > g.latestAt) {
+        g.latestAt = it.createdAt || '';
+        g.latestItem = it;
+      }
+      if (it.actorRole && g.actorRole === 'Hệ thống') g.actorRole = it.actorRole;
+    });
+    return Array.from(map.values())
+      .map((g) => ({ ...g, modules: Array.from(g.modules) }))
+      .sort((a, b) => String(b.latestAt || '').localeCompare(String(a.latestAt || '')));
+  };
+
+  const openAccountLogsModal = (acc) => {
+    if (!acc) return;
+    const actMeta = LOG_ACTOR_TYPES[acc.actorType] || LOG_ACTOR_TYPES.owner;
+    const initials = (acc.actorName || 'TK').split(/\s+/).map((w) => w[0]).filter(Boolean).slice(-2).join('').toUpperCase();
+    const state = { q: '', module: 'all', level: 'all', page: 1, perPage: 15 };
+
+    const m = modal(
+      `<div class="flex items-center gap-2.5">
+        <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-bold ${actMeta.avatarCls}">${esc(initials)}</span>
+        <div>
+          <p class="font-heading text-sm font-bold text-foreground-950">${esc(acc.actorName)}</p>
+          <p class="text-[11px] font-medium text-foreground-500">${esc(acc.actorRole)} · ${acc.items.length} hoạt động ghi nhận</p>
+        </div>
+      </div>`,
+      '<div id="acc-log-body"></div>',
+      `<button type="button" id="acc-log-csv" class="${BTN_OUT}"><i class="ri-file-excel-2-line text-primary-600"></i>Xuất CSV tài khoản</button><button type="button" data-close class="${BTN}">Đóng</button>`,
+      'max-w-4xl',
+    );
+
+    const getModalRows = () => {
+      const q = state.q.trim().toLowerCase();
+      return acc.items.filter((it) => {
+        if (state.module !== 'all' && it.module !== state.module) return false;
+        if (state.level !== 'all' && it.level !== state.level) return false;
+        if (q && !`${it.action} ${it.targetLabel} ${it.detail} ${it.ipAddress || ''}`.toLowerCase().includes(q)) return false;
+        return true;
+      });
+    };
+
+    const paintModal = () => {
+      const rows = getModalRows();
+      const totalPages = Math.max(1, Math.ceil(rows.length / state.perPage));
+      if (state.page > totalPages) state.page = totalPages;
+      const start = (state.page - 1) * state.perPage;
+      const pageItems = rows.slice(start, start + state.perPage);
+      const body = m.el.querySelector('#acc-log-body');
+      if (!body) return;
+
+      body.innerHTML = `
+        <div class="mb-3 grid grid-cols-1 gap-2 sm:grid-cols-[1fr_180px_145px]">
+          <input id="acc-log-q" value="${esc(state.q)}" class="${INPUT}" placeholder="Tìm hành động, mã đơn, tên sân, chi tiết...">
+          <select id="acc-log-mod" class="${INPUT}">
+            <option value="all" ${state.module === 'all' ? 'selected' : ''}>Mọi phân hệ (${acc.items.length})</option>
+            ${acc.modules.map((mk) => {
+              const cnt = acc.items.filter((x) => x.module === mk).length;
+              return `<option value="${mk}" ${state.module === mk ? 'selected' : ''}>${(LOG_MODULES[mk] || {}).label || mk} (${cnt})</option>`;
+            }).join('')}
+          </select>
+          <select id="acc-log-lv" class="${INPUT}">
+            <option value="all" ${state.level === 'all' ? 'selected' : ''}>Mọi mức độ</option>
+            ${Object.entries(LOG_LEVELS).map(([k, v]) => `<option value="${k}" ${state.level === k ? 'selected' : ''}>${v.label}</option>`).join('')}
+          </select>
+        </div>
+
+        ${pageItems.length ? `
+          <div class="max-h-[54vh] overflow-y-auto rounded-lg border border-background-200 divide-y divide-background-200">
+            ${pageItems.map((it) => {
+              const modMeta = LOG_MODULES[it.module] || { label: it.module, icon: 'ri-information-line', badge: 'bg-background-100 text-foreground-700 border-background-200' };
+              const lvMeta = LOG_LEVELS[it.level] || LOG_LEVELS.info;
+              const linkedBk = findBookingForLog(it);
+              return `<div class="flex flex-col gap-2 bg-white px-4 py-3 hover:bg-background-50 sm:flex-row sm:items-start sm:justify-between">
+                <div class="min-w-0 flex-1 space-y-1">
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <span class="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold ${lvMeta.cls}"><span class="h-1.5 w-1.5 rounded-full ${lvMeta.dot}"></span>${lvMeta.label}</span>
+                    <span class="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold ${modMeta.badge}"><i class="${modMeta.icon}"></i>${modMeta.label}</span>
+                    <span class="text-xs font-bold text-foreground-950">${esc(it.action)}</span>
+                  </div>
+                  <p class="text-xs text-foreground-700">
+                    <span class="text-foreground-500">Đối tượng:</span>
+                    ${linkedBk
+                      ? `<button type="button" data-acc-bk="${esc(linkedBk.id)}" class="font-bold text-primary-700 hover:underline">${esc(it.targetLabel)}</button>`
+                      : `<b class="text-foreground-900">${esc(it.targetLabel || '—')}</b>`}
+                  </p>
+                  ${it.detail ? `<p class="text-xs text-foreground-600">${esc(it.detail)}</p>` : ''}
+                </div>
+                <div class="shrink-0 text-left sm:text-right text-[11px] text-foreground-500 whitespace-nowrap">
+                  <p class="font-medium text-foreground-800">${it.createdAt ? formatDateTime(it.createdAt) : '—'}</p>
+                  ${it.ipAddress ? `<p class="font-mono text-[10px] text-foreground-400">IP: ${esc(it.ipAddress)}</p>` : ''}
+                </div>
+              </div>`;
+            }).join('')}
+          </div>
+          <div class="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-foreground-600">
+            <span>Hiển thị <b>${start + 1}–${start + pageItems.length}</b> / <b>${rows.length}</b> hoạt động</span>
+            <div class="flex items-center gap-1.5">
+              <button type="button" id="acc-log-prev" ${state.page <= 1 ? 'disabled' : ''} class="${BTN_SM} disabled:opacity-40"><i class="ri-arrow-left-s-line"></i>Trước</button>
+              <span class="px-2 font-semibold text-foreground-800">Trang ${state.page} / ${totalPages}</span>
+              <button type="button" id="acc-log-next" ${state.page >= totalPages ? 'disabled' : ''} class="${BTN_SM} disabled:opacity-40">Sau<i class="ri-arrow-right-s-line"></i></button>
+            </div>
+          </div>
+        ` : `<div class="py-4">${emptyState('ri-history-line', 'Không có hoạt động phù hợp')}</div>`}
+      `;
+
+      const qEl = body.querySelector('#acc-log-q');
+      let t = null;
+      qEl?.addEventListener('input', (e) => {
+        state.q = e.target.value;
+        state.page = 1;
+        clearTimeout(t);
+        t = setTimeout(() => {
+          paintModal();
+          const el = m.el.querySelector('#acc-log-q');
+          if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); }
+        }, 200);
+      });
+      body.querySelector('#acc-log-mod')?.addEventListener('change', (e) => { state.module = e.target.value; state.page = 1; paintModal(); });
+      body.querySelector('#acc-log-lv')?.addEventListener('change', (e) => { state.level = e.target.value; state.page = 1; paintModal(); });
+      body.querySelector('#acc-log-prev')?.addEventListener('click', () => { if (state.page > 1) { state.page -= 1; paintModal(); } });
+      body.querySelector('#acc-log-next')?.addEventListener('click', () => { if (state.page < totalPages) { state.page += 1; paintModal(); } });
+      body.querySelectorAll('[data-acc-bk]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const bk = (S.bookings || []).find((x) => x.id === btn.dataset.accBk);
+          if (bk) { m.close(); openBookingDetail(bk); }
+        });
+      });
+    };
+
+    paintModal();
+    m.el.querySelector('#acc-log-csv')?.addEventListener('click', () => {
+      exportLogsCsv(getModalRows(), `nhat-ky-${acc.actorName.toLowerCase().replace(/[^a-z0-9]+/gi, '-')}`);
+    });
+  };
+
+  const paintLogs = () => {
+    const allItems = LOG_STATE.items || [];
+    const filtered = getFiltered();
+    const groups = groupByAccount(filtered);
+    const totalPages = Math.max(1, Math.ceil(groups.length / LOG_STATE.perPage));
+    if (LOG_STATE.page > totalPages) LOG_STATE.page = totalPages;
+    const startIdx = (LOG_STATE.page - 1) * LOG_STATE.perPage;
+    const pageGroups = groups.slice(startIdx, startIdx + LOG_STATE.perPage);
+
+    const todayFiltered = filtered.filter((x) => (x.createdAt || '').slice(0, 10) === TODAY).length;
+    const staffGroups = groups.filter((g) => g.actorType === 'staff');
+    const staffActionsCount = filtered.filter((x) => x.actorType === 'staff').length;
+    const alertFiltered = filtered.filter((x) => ['warning', 'danger'].includes(x.level)).length;
+
+    const modCounts = { all: allItems.length };
+    Object.keys(LOG_MODULES).forEach((k) => {
+      if (k !== 'all') modCounts[k] = allItems.filter((x) => x.module === k).length;
+    });
+    const hasFilter = LOG_STATE.q || LOG_STATE.module !== 'all' || LOG_STATE.level !== 'all' || LOG_STATE.actorType !== 'all' || LOG_STATE.from || LOG_STATE.to;
+
+    main().innerHTML = `
+      <div class="mb-5 grid grid-cols-2 gap-3 lg:grid-cols-4">
+        ${statCard('ri-user-settings-line', 'Tài khoản hoạt động', groups.length, `${filtered.length} lượt thao tác tổng hợp`)}
+        ${statCard('ri-calendar-todo-line', 'Hoạt động hôm nay', todayFiltered, `Ngày ${dateText(TODAY)}`, 'primary')}
+        ${statCard('ri-team-line', 'Nhân viên thao tác', `${staffGroups.length} NV`, `${staffActionsCount} lượt ghi nhận`, 'secondary')}
+        ${statCard('ri-alarm-warning-line', 'Cảnh báo & Nhạy cảm', alertFiltered, 'Hủy đơn, hoàn tiền, xóa, khóa', alertFiltered > 0 ? 'accent' : 'neutral')}
+      </div>
+
+      <div class="mb-3 flex flex-wrap gap-1.5">
+        ${Object.entries(LOG_MODULES).filter(([k]) => k === 'all' || modCounts[k] > 0 || LOG_STATE.module === k).map(([k, meta]) => `
+          <button type="button" data-log-mod="${k}" class="${chip(LOG_STATE.module === k)}">
+            <i class="${meta.icon} text-xs"></i>${meta.label}<span class="opacity-75">${modCounts[k] || 0}</span>
+          </button>
+        `).join('')}
+      </div>
+
+      <div class="mb-4 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-[1fr_160px_150px_150px_150px_auto]">
+        <input id="log-q" value="${esc(LOG_STATE.q)}" class="${INPUT}" placeholder="Tìm tên tài khoản, mã đơn, hành động...">
+        <select id="log-actor-type" class="${INPUT}">
+          <option value="all" ${LOG_STATE.actorType === 'all' ? 'selected' : ''}>Tất cả vai trò</option>
+          <option value="owner" ${LOG_STATE.actorType === 'owner' ? 'selected' : ''}>Chủ sân</option>
+          <option value="staff" ${LOG_STATE.actorType === 'staff' ? 'selected' : ''}>Nhân viên</option>
+          <option value="system" ${LOG_STATE.actorType === 'system' ? 'selected' : ''}>Hệ thống</option>
+          <option value="customer" ${LOG_STATE.actorType === 'customer' ? 'selected' : ''}>Khách hàng</option>
+        </select>
+        <select id="log-level" class="${INPUT}">
+          <option value="all" ${LOG_STATE.level === 'all' ? 'selected' : ''}>Mọi mức độ</option>
+          ${Object.entries(LOG_LEVELS).map(([k, v]) => `<option value="${k}" ${LOG_STATE.level === k ? 'selected' : ''}>${v.label}</option>`).join('')}
+        </select>
+        <input id="log-from" type="date" value="${esc(LOG_STATE.from)}" title="Từ ngày" class="${INPUT}">
+        <input id="log-to" type="date" value="${esc(LOG_STATE.to)}" title="Đến ngày" class="${INPUT}">
+        ${hasFilter ? `<button type="button" id="log-reset" class="${BTN_OUT} whitespace-nowrap"><i class="ri-filter-off-line"></i>Đặt lại</button>` : '<div></div>'}
+      </div>
+
+      <div class="${CARD} overflow-hidden">
+        ${pageGroups.length ? `
+          <div class="overflow-x-auto">
+            <table class="w-full min-w-[920px] text-sm">
+              <thead class="bg-background-100 text-left text-xs font-semibold uppercase tracking-wide text-foreground-500">
+                <tr>
+                  <th class="px-4 py-3">Tài khoản</th>
+                  <th class="px-4 py-3">Hoạt động gần nhất</th>
+                  <th class="px-4 py-3">Phân hệ thao tác</th>
+                  <th class="px-4 py-3 text-right">Tổng lượt</th>
+                  <th class="px-4 py-3">Lưu ý</th>
+                  <th class="px-4 py-3 text-right">Thao tác</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-background-200">
+                ${pageGroups.map((acc) => {
+                  const actMeta = LOG_ACTOR_TYPES[acc.actorType] || LOG_ACTOR_TYPES.owner;
+                  const initials = (acc.actorName || 'TK').split(/\s+/).map((w) => w[0]).filter(Boolean).slice(-2).join('').toUpperCase();
+                  const latest = acc.latestItem || {};
+                  const modPreview = acc.modules.slice(0, 3);
+                  const modExtra = Math.max(0, acc.modules.length - 3);
+                  return `<tr class="hover:bg-background-50">
+                    <td class="px-4 py-3">
+                      <div class="flex items-center gap-2.5">
+                        <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xs font-bold ${actMeta.avatarCls}">${esc(initials)}</span>
+                        <div class="min-w-0">
+                          <p class="font-semibold text-foreground-950">${esc(acc.actorName)}</p>
+                          <span class="mt-0.5 inline-block rounded px-1.5 py-0.5 text-[10px] font-bold ${actMeta.cls}">${esc(acc.actorRole || actMeta.label)}</span>
+                        </div>
+                      </div>
+                    </td>
+                    <td class="px-4 py-3 max-w-[300px]">
+                      <p class="font-medium text-foreground-900 truncate">${esc(latest.action || '—')}${latest.targetLabel ? ` · <span class="text-primary-700">${esc(latest.targetLabel)}</span>` : ''}</p>
+                      <p class="mt-0.5 text-xs text-foreground-500">${acc.latestAt ? formatDateTime(acc.latestAt) : '—'}</p>
+                    </td>
+                    <td class="px-4 py-3">
+                      <div class="flex flex-wrap items-center gap-1">
+                        ${modPreview.map((mk) => {
+                          const mm = LOG_MODULES[mk] || { label: mk, icon: 'ri-information-line', badge: 'bg-background-100 text-foreground-700 border-background-200' };
+                          return `<span class="inline-flex items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-semibold ${mm.badge}"><i class="${mm.icon}"></i>${mm.label}</span>`;
+                        }).join('')}
+                        ${modExtra > 0 ? `<span class="rounded-full bg-background-100 px-2 py-0.5 text-[11px] font-semibold text-foreground-600">+${modExtra}</span>` : ''}
+                      </div>
+                    </td>
+                    <td class="px-4 py-3 text-right whitespace-nowrap">
+                      <p class="font-heading text-sm font-extrabold text-foreground-950">${acc.items.length} lượt</p>
+                      ${acc.todayCount > 0 ? `<p class="text-[11px] font-semibold text-primary-700">Hôm nay: +${acc.todayCount}</p>` : '<p class="text-[11px] text-foreground-400">Không có hôm nay</p>'}
+                    </td>
+                    <td class="px-4 py-3 whitespace-nowrap">
+                      ${acc.alertCount > 0
+                        ? `<span class="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-800"><i class="ri-error-warning-line"></i>${acc.alertCount} cảnh báo</span>`
+                        : '<span class="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700"><i class="ri-checkbox-circle-line"></i>Bình thường</span>'}
+                    </td>
+                    <td class="px-4 py-3 text-right whitespace-nowrap">
+                      <button type="button" data-log-acc="${esc(acc.key)}" class="${BTN_SM_PRI}"><i class="ri-eye-line"></i>Xem chi tiết (${acc.items.length})</button>
+                    </td>
+                  </tr>`;
+                }).join('')}
+              </tbody>
+            </table>
+          </div>
+          ${totalPages > 1 ? `
+            <div class="flex flex-wrap items-center justify-between gap-3 border-t border-background-200 bg-background-50/70 px-4 py-3 text-xs text-foreground-600">
+              <span>Hiển thị <b>${startIdx + 1}–${startIdx + pageGroups.length}</b> trong tổng số <b>${groups.length}</b> tài khoản</span>
+              <div class="flex items-center gap-1.5">
+                <button type="button" id="log-prev" ${LOG_STATE.page <= 1 ? 'disabled' : ''} class="${BTN_SM} disabled:opacity-40"><i class="ri-arrow-left-s-line"></i>Trước</button>
+                <span class="px-2 font-semibold text-foreground-800">Trang ${LOG_STATE.page} / ${totalPages}</span>
+                <button type="button" id="log-next" ${LOG_STATE.page >= totalPages ? 'disabled' : ''} class="${BTN_SM} disabled:opacity-40">Sau<i class="ri-arrow-right-s-line"></i></button>
+              </div>
+            </div>
+          ` : ''}
+        ` : `<div class="p-6">${emptyState('ri-history-line', 'Không có tài khoản nào có hoạt động phù hợp', 'Thử đổi điều kiện lọc hoặc thao tác trên hệ thống để ghi nhận hoạt động mới.')}</div>`}
+      </div>
+    `;
+
+    const root = main();
+    root.querySelectorAll('[data-log-mod]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        LOG_STATE.module = btn.dataset.logMod;
+        LOG_STATE.page = 1;
+        paintLogs();
+      });
+    });
+
+    const qInput = root.querySelector('#log-q');
+    let searchTimer = null;
+    qInput?.addEventListener('input', (e) => {
+      LOG_STATE.q = e.target.value;
+      LOG_STATE.page = 1;
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(() => {
+        paintLogs();
+        const el = main().querySelector('#log-q');
+        if (el) {
+          el.focus();
+          el.setSelectionRange(el.value.length, el.value.length);
+        }
+      }, 220);
+    });
+
+    [
+      ['#log-actor-type', 'actorType'],
+      ['#log-level', 'level'],
+      ['#log-from', 'from'],
+      ['#log-to', 'to'],
+    ].forEach(([sel, key]) => {
+      root.querySelector(sel)?.addEventListener('change', (e) => {
+        LOG_STATE[key] = e.target.value;
+        LOG_STATE.page = 1;
+        paintLogs();
+      });
+    });
+
+    root.querySelector('#log-reset')?.addEventListener('click', () => {
+      Object.assign(LOG_STATE, { q: '', module: 'all', level: 'all', actorType: 'all', from: '', to: '', page: 1 });
+      paintLogs();
+    });
+
+    root.querySelector('#log-prev')?.addEventListener('click', () => {
+      if (LOG_STATE.page > 1) { LOG_STATE.page -= 1; paintLogs(); }
+    });
+    root.querySelector('#log-next')?.addEventListener('click', () => {
+      if (LOG_STATE.page < totalPages) { LOG_STATE.page += 1; paintLogs(); }
+    });
+
+    root.querySelectorAll('[data-log-acc]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const acc = groups.find((g) => g.key === btn.dataset.logAcc);
+        openAccountLogsModal(acc);
+      });
+    });
+  };
+
+  paintLogs();
+
+  actions().querySelector('#log-refresh')?.addEventListener('click', () => renderSitemapLogs(true));
+  actions().querySelector('#log-csv')?.addEventListener('click', () => exportLogsCsv(getFiltered()));
+
+  actions().querySelector('#log-clear')?.addEventListener('click', () => {
+    const m = modal(
+      '<span class="flex items-center gap-2 text-rose-700"><i class="ri-delete-bin-6-line"></i>Dọn nhật ký lưu trữ cũ</span>',
+      `<div class="space-y-3 text-xs text-foreground-700">
+        <p>Chỉ xóa các bản ghi trong bảng kiểm toán hệ thống (<i>không</i> ảnh hưởng dữ liệu đơn đặt sân hoặc hóa đơn).</p>
+        <div>
+          <label for="log-clear-days" class="${LABEL}">Xóa bản ghi cũ hơn</label>
+          <select id="log-clear-days" class="${INPUT}">
+            <option value="30">Cũ hơn 30 ngày</option>
+            <option value="90" selected>Cũ hơn 90 ngày (Khuyên dùng)</option>
+            <option value="180">Cũ hơn 180 ngày</option>
+          </select>
+        </div>
+      </div>`,
+      `<button type="button" data-close class="${BTN_OUT}">Hủy</button><button type="button" data-ok class="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-rose-600 px-4 py-2 text-xs font-bold text-white hover:bg-rose-700"><i class="ri-delete-bin-line"></i>Xác nhận dọn</button>`,
+      'max-w-sm',
+    );
+    m.el.querySelector('[data-ok]').addEventListener('click', async (e) => {
+      const olderThanDays = Number(m.el.querySelector('#log-clear-days')?.value || 90);
+      setBusy(e.currentTarget, true, 'Đang dọn...');
+      try {
+        const res = await api('owner', 'activity_logs_clear', { olderThanDays });
+        m.close();
+        toast(`Đã xóa ${res?.deleted ?? 0} bản ghi cũ hơn ${olderThanDays} ngày.`);
+        renderSitemapLogs(true);
+      } catch (err) {
+        setBusy(e.currentTarget, false);
+        toast(err.message, 'error');
+      }
+    });
+  });
 }

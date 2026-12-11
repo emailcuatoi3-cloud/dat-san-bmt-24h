@@ -31,17 +31,39 @@ function wheel_config(bool $fresh = false): array
 
     $known = [];
     foreach (wheel_default_prizes() as $prize) $known[$prize['code']] = $prize;
+    $resolved = [];
+    $seen = [];
     foreach ($prizes as $prize) {
-        if (!is_array($prize) || empty($prize['code']) || !isset($known[$prize['code']])) {
-            throw new RuntimeException('Cấu hình vòng quay chứa mã phần thưởng không được hỗ trợ.');
+        if (!is_array($prize) || empty($prize['code']) || !is_string($prize['code'])) {
+            throw new RuntimeException('Cấu hình vòng quay chứa mã phần thưởng không hợp lệ.');
         }
-        $known[$prize['code']] = array_merge($known[$prize['code']], $prize);
+        $code = strtoupper(trim($prize['code']));
+        if ($code === '' || isset($seen[$code])) continue;
+        $seen[$code] = true;
+        $base = $known[$code] ?? [
+            'code' => $code,
+            'short' => $code,
+            'sub' => 'Ưu đãi',
+            'badge' => $code,
+            'title' => 'Mã ưu đãi ' . $code,
+            'type' => 'amount',
+            'value' => 10000,
+            'minOrder' => 0,
+            'desc' => '',
+            'color' => '#15803d',
+            'colorDark' => '#166534',
+            'weight' => 100,
+            'active' => true,
+        ];
+        $merged = array_merge($base, $prize);
+        $merged['code'] = $code;
+        $resolved[] = $merged;
     }
 
     return [
         'enabled' => (string) ($settings['wheel_enabled'] ?? '1') === '1',
         'cooldownHours' => max(1, min(8760, (int) ($settings['wheel_cooldown_hours'] ?? (defined('WHEEL_COOLDOWN_HOURS') ? WHEEL_COOLDOWN_HOURS : 168)))),
-        'prizes' => array_values($known),
+        'prizes' => $resolved,
     ];
 }
 
@@ -237,6 +259,14 @@ function ensure_sitemap_schema(): void
         $pdo->exec("ALTER TABLE user_vouchers MODIFY COLUMN expires_at DATETIME NULL");
     } catch (Throwable $e) {}
 
+    // Mở rộng bookings.promo_code để lưu nhiều mã giảm giá cùng lúc (VD: "CHAOMUNG,VONGQUAY20K")
+    try {
+        $len = (int) $pdo->query("SELECT CHARACTER_MAXIMUM_LENGTH FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'bookings' AND COLUMN_NAME = 'promo_code'")->fetchColumn();
+        if ($len > 0 && $len < 120) {
+            $pdo->exec("ALTER TABLE bookings MODIFY COLUMN promo_code VARCHAR(120) NULL");
+        }
+    } catch (Throwable $e) {}
+
     // Thuộc tính chung cho Chủ sân & Admin trên owner_services
     try {
         $hasSharedCol = $pdo->query("SHOW COLUMNS FROM owner_services LIKE 'is_shared'")->fetchColumn();
@@ -358,6 +388,34 @@ function ensure_sitemap_schema(): void
         }
     } catch (Throwable $e) {}
 
+    // Bổ sung bảng nhật ký hoạt động chủ sân & nhân viên (owner_activity_logs)
+    $hasOwnerActivityLogs = false;
+    try {
+        $hasOwnerActivityLogs = (bool) $pdo->query("SHOW TABLES LIKE 'owner_activity_logs'")->fetchColumn();
+        if (!$hasOwnerActivityLogs) {
+            $pdo->exec("CREATE TABLE IF NOT EXISTS owner_activity_logs (
+                id VARCHAR(40) PRIMARY KEY,
+                owner_id INT NOT NULL,
+                actor_type ENUM('owner','staff','system','customer') NOT NULL DEFAULT 'owner',
+                actor_id VARCHAR(40) NULL DEFAULT NULL,
+                actor_name VARCHAR(120) NOT NULL,
+                actor_role VARCHAR(80) NOT NULL DEFAULT '',
+                module VARCHAR(40) NOT NULL DEFAULT 'bookings',
+                action VARCHAR(160) NOT NULL,
+                target_id VARCHAR(60) NULL DEFAULT NULL,
+                target_label VARCHAR(200) NOT NULL DEFAULT '',
+                detail VARCHAR(500) NOT NULL DEFAULT '',
+                level ENUM('info','success','warning','danger') NOT NULL DEFAULT 'info',
+                ip_address VARCHAR(45) NULL DEFAULT NULL,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                KEY idx_oal_owner_time (owner_id, created_at),
+                KEY idx_oal_mod (owner_id, module),
+                KEY idx_oal_level (owner_id, level)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
+            $hasOwnerActivityLogs = true;
+        }
+    } catch (Throwable $e) {}
+
     // Mở rộng cột bookings.promo_code lên VARCHAR(255) để hỗ trợ áp dụng nhiều mã giảm giá cùng lúc
     try {
         $promoColType = (string) ($pdo->query("SHOW COLUMNS FROM bookings LIKE 'promo_code'")->fetchColumn(1) ?: '');
@@ -386,7 +444,7 @@ function ensure_sitemap_schema(): void
     try {
         $hasSport = $pdo->query("SHOW COLUMNS FROM owner_services LIKE 'sport'")->fetchColumn();
         $hasShared = $pdo->query("SHOW COLUMNS FROM owner_services LIKE 'is_shared'")->fetchColumn();
-        if ($hasSport && $hasShared && $hasSvcCourtIds && $hasShowOnBooking && $hasOwnerSvcPrefs && $hasRefundPendingEnum && $hasRefundInfoCol && $hasActionLog && $hasNotifDedup && $hasUserNotifyPrefs && $hasContactStatus) return;
+        if ($hasSport && $hasShared && $hasSvcCourtIds && $hasShowOnBooking && $hasOwnerSvcPrefs && $hasRefundPendingEnum && $hasRefundInfoCol && $hasActionLog && $hasNotifDedup && $hasUserNotifyPrefs && $hasContactStatus && $hasOwnerActivityLogs) return;
     } catch (Throwable $e) {
         return;
     }
@@ -534,6 +592,26 @@ function ensure_sitemap_schema(): void
             updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
             KEY idx_sv_service (service_id),
             KEY idx_sv_owner (owner_id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+
+        "CREATE TABLE IF NOT EXISTS owner_activity_logs (
+            id VARCHAR(40) PRIMARY KEY,
+            owner_id INT NOT NULL,
+            actor_type ENUM('owner','staff','system','customer') NOT NULL DEFAULT 'owner',
+            actor_id VARCHAR(40) NULL DEFAULT NULL,
+            actor_name VARCHAR(120) NOT NULL,
+            actor_role VARCHAR(80) NOT NULL DEFAULT '',
+            module VARCHAR(40) NOT NULL DEFAULT 'bookings',
+            action VARCHAR(160) NOT NULL,
+            target_id VARCHAR(60) NULL DEFAULT NULL,
+            target_label VARCHAR(200) NOT NULL DEFAULT '',
+            detail VARCHAR(500) NOT NULL DEFAULT '',
+            level ENUM('info','success','warning','danger') NOT NULL DEFAULT 'info',
+            ip_address VARCHAR(45) NULL DEFAULT NULL,
+            created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            KEY idx_oal_owner_time (owner_id, created_at),
+            KEY idx_oal_mod (owner_id, module),
+            KEY idx_oal_level (owner_id, level)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
     ];
 
