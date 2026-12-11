@@ -1,5 +1,5 @@
 /** Trang tài khoản khách hàng: tổng quan, đơn sắp tới, lịch sử, hóa đơn, sân yêu thích, hồ sơ. */
-import { $, $$, APP, PAGE, api, esc, url, toast, openModal, statusBadge, setBusy, formatVnd, loadingBlock, copyText, formatDateTime } from '../core/ui.js';
+import { $, $$, APP, PAGE, api, esc, url, toast, openModal, confirmBox, statusBadge, setBusy, formatVnd, loadingBlock, copyText, formatDateTime } from '../core/ui.js';
 import {
   ntStore, NOTIF_TYPE_META, SCOPE_LABEL, fetchNotifications, markNotificationRead, clearReadNotifications,
   saveNotifyPrefs, formatRelativeTime, updatePushBtnElement, handlePushPermissionClick,
@@ -418,6 +418,12 @@ function renderRecurring() {
   </div>`;
 }
 
+function isVoucherExpired(v) {
+  if (!v || !v.expiresAt) return false;
+  const target = new Date(v.expiresAt).getTime();
+  return !Number.isNaN(target) && target <= Date.now();
+}
+
 function formatVoucherCountdown(expiresAt) {
   if (!expiresAt) return '';
   const now = Date.now();
@@ -442,8 +448,9 @@ function renderVouchers() {
   }
   const srcLabel = { wheel: 'Vòng quay ưu đãi', promo: 'Trang ưu đãi', system: 'Hệ thống' };
   st.voucherTab = st.voucherTab || 'all';
-  const availableVouchers = st.vouchers.filter((v) => v.status !== 'used');
+  const availableVouchers = st.vouchers.filter((v) => v.status !== 'used' && !isVoucherExpired(v));
   const usedVouchers = st.vouchers.filter((v) => v.status === 'used');
+  const expiredVouchers = st.vouchers.filter((v) => v.status !== 'used' && isVoucherExpired(v));
   const displayedVouchers = st.voucherTab === 'used'
     ? usedVouchers
     : st.voucherTab === 'available'
@@ -458,35 +465,47 @@ function renderVouchers() {
         <a href="${url('/uu-dai')}" class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-background-300 px-3.5 py-2 text-xs font-semibold text-foreground-800 hover:border-primary-400">Săn ưu đãi</a>
       </div>
     </div>
-    <div class="flex flex-wrap gap-2">
-      <button type="button" data-voucher-tab="all" class="cursor-pointer rounded-full px-3.5 py-1 text-xs font-semibold ${st.voucherTab === 'all' ? 'bg-primary-500 text-white shadow-xs' : 'bg-background-200 text-foreground-700 hover:bg-background-300'}">Tất cả (${st.vouchers.length})</button>
-      <button type="button" data-voucher-tab="available" class="cursor-pointer rounded-full px-3.5 py-1 text-xs font-semibold ${st.voucherTab === 'available' ? 'bg-primary-500 text-white shadow-xs' : 'bg-background-200 text-foreground-700 hover:bg-background-300'}">Khả dụng (${availableVouchers.length})</button>
-      <button type="button" data-voucher-tab="used" class="cursor-pointer rounded-full px-3.5 py-1 text-xs font-semibold ${st.voucherTab === 'used' ? 'bg-primary-500 text-white shadow-xs' : 'bg-background-200 text-foreground-700 hover:bg-background-300'}">Đã được sử dụng (${usedVouchers.length})</button>
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div class="flex flex-wrap gap-2">
+        <button type="button" data-voucher-tab="all" class="cursor-pointer rounded-full px-3.5 py-1 text-xs font-semibold ${st.voucherTab === 'all' ? 'bg-primary-500 text-white shadow-xs' : 'bg-background-200 text-foreground-700 hover:bg-background-300'}">Tất cả (${st.vouchers.length})</button>
+        <button type="button" data-voucher-tab="available" class="cursor-pointer rounded-full px-3.5 py-1 text-xs font-semibold ${st.voucherTab === 'available' ? 'bg-primary-500 text-white shadow-xs' : 'bg-background-200 text-foreground-700 hover:bg-background-300'}">Khả dụng (${availableVouchers.length})</button>
+        <button type="button" data-voucher-tab="used" class="cursor-pointer rounded-full px-3.5 py-1 text-xs font-semibold ${st.voucherTab === 'used' ? 'bg-primary-500 text-white shadow-xs' : 'bg-background-200 text-foreground-700 hover:bg-background-300'}">Đã được sử dụng (${usedVouchers.length})</button>
+      </div>
+      ${expiredVouchers.length ? `<button type="button" data-clear-expired-vouchers class="cursor-pointer inline-flex items-center gap-1.5 rounded-md border border-background-300 px-3 py-1.5 text-xs font-semibold text-foreground-700 hover:border-accent-400 hover:text-accent-700"><i class="ri-delete-bin-6-line"></i>Xóa voucher hết hạn (${expiredVouchers.length})</button>` : ''}
     </div>
     ${displayedVouchers.length ? `<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">${displayedVouchers.map((v) => {
       const isUsed = v.status === 'used';
-      return `<article class="flex flex-col rounded-lg border border-background-200 ${isUsed ? 'bg-background-50 opacity-80' : 'bg-white'} p-4">
+      const isExpired = !isUsed && isVoucherExpired(v);
+      const isInactive = isUsed || isExpired;
+      return `<article class="flex flex-col rounded-lg border border-background-200 ${isInactive ? 'bg-background-50 opacity-80' : 'bg-white'} p-4">
       <div class="flex items-start justify-between gap-2">
-        <span class="rounded ${isUsed ? 'bg-background-200 text-foreground-600 border-background-300' : 'bg-primary-50 text-primary-700 border-primary-200'} px-2 py-0.5 font-mono text-xs font-extrabold border">${esc(v.code)}</span>
+        <span class="rounded ${isInactive ? 'bg-background-200 text-foreground-600 border-background-300' : 'bg-primary-50 text-primary-700 border-primary-200'} px-2 py-0.5 font-mono text-xs font-extrabold border">${esc(v.code)}</span>
         <div class="flex items-center gap-1.5">
-          ${isUsed ? `<span class="rounded-full bg-accent-100 px-2 py-0.5 text-[10px] font-bold text-accent-800">Đã được sử dụng</span>` : ''}
+          ${isUsed ? `<span class="rounded-full bg-accent-100 px-2 py-0.5 text-[10px] font-bold text-accent-800">Đã được sử dụng</span>` : isExpired ? `<span class="rounded-full bg-background-200 px-2 py-0.5 text-[10px] font-bold text-foreground-600">Đã hết hạn</span>` : ''}
           <span class="rounded-full bg-background-100 px-2 py-0.5 text-[10px] font-semibold text-foreground-600">${srcLabel[v.source] || 'Ưu đãi'}</span>
         </div>
       </div>
       <h3 class="mt-2.5 font-heading text-sm font-bold text-foreground-950">${esc(v.title)}</h3>
       <p class="mt-1 text-xs text-foreground-600">${esc(v.description || '')}</p>
-      ${!isUsed && v.expiresAt ? `
+      ${!isInactive && v.expiresAt ? `
         <div class="mt-2.5 flex items-center justify-between rounded-md border border-accent-200 bg-accent-50/80 px-2.5 py-1.5 text-xs text-accent-900">
           <span class="flex items-center gap-1.5 font-bold"><i class="ri-timer-flash-line animate-pulse text-accent-600"></i>Hiệu lực còn lại:</span>
           <span data-voucher-countdown="${v.expiresAt}" class="font-mono text-xs font-extrabold text-accent-700">${formatVoucherCountdown(v.expiresAt)}</span>
+        </div>
+      ` : isExpired ? `
+        <div class="mt-2.5 flex items-center justify-between rounded-md border border-background-200 bg-background-100 px-2.5 py-1.5 text-xs text-foreground-600">
+          <span class="flex items-center gap-1.5 font-semibold"><i class="ri-time-line text-foreground-500"></i>Trạng thái:</span>
+          <span class="font-mono text-xs font-bold text-foreground-600">Đã hết hạn</span>
         </div>
       ` : !isUsed ? `<p class="mt-2 text-[11px] text-foreground-500">Không giới hạn hạn dùng</p>` : ''}
       <p class="mt-1.5 text-[11px] text-foreground-500">${v.expiresAt ? `Hạn sử dụng: ${formatShortDate(String(v.expiresAt).slice(0, 10))}` : ''}${v.minOrder ? `${v.expiresAt ? ' · ' : ''}Đơn từ ${formatVnd(v.minOrder)}` : ''}</p>
       <div class="mt-auto flex gap-2 pt-3">
         ${isUsed
           ? `<span class="w-full text-center rounded-md bg-background-200 px-3 py-2 text-xs font-semibold text-foreground-400 cursor-not-allowed">Đã được sử dụng</span>`
-          : `<button type="button" data-copy-voucher="${esc(v.code)}" class="flex-1 cursor-pointer rounded-md border border-background-300 px-3 py-2 text-xs font-semibold text-foreground-800 hover:border-primary-400"><i class="ri-file-copy-line mr-1"></i>Sao chép</button>
-             <a href="${url(`/dat-san?promo=${encodeURIComponent(v.code)}`)}" class="flex-1 text-center rounded-md bg-primary-500 px-3 py-2 text-xs font-bold text-white hover:bg-primary-600">Dùng ngay</a>`
+          : isExpired
+            ? `<button type="button" data-delete-voucher="${esc(v.id)}" class="w-full cursor-pointer rounded-md border border-accent-300 bg-accent-50 px-3 py-2 text-xs font-semibold text-accent-800 transition-colors hover:bg-accent-100"><i class="ri-delete-bin-6-line mr-1"></i>Xóa voucher hết hạn</button>`
+            : `<button type="button" data-copy-voucher="${esc(v.code)}" class="flex-1 cursor-pointer rounded-md border border-background-300 px-3 py-2 text-xs font-semibold text-foreground-800 hover:border-primary-400"><i class="ri-file-copy-line mr-1"></i>Sao chép</button>
+               <a href="${url(`/dat-san?promo=${encodeURIComponent(v.code)}`)}" class="flex-1 text-center rounded-md bg-primary-500 px-3 py-2 text-xs font-bold text-white hover:bg-primary-600">Dùng ngay</a>`
         }
       </div>
     </article>`;
@@ -679,16 +698,21 @@ function tickCountdowns() {
     el.textContent = formatCountdown(sec);
     if (sec <= 0) hasExpired = true;
   });
+  let voucherExpired = false;
   voucherNodes.forEach((el) => {
     const exp = el.getAttribute('data-voucher-countdown');
     if (exp) {
       el.textContent = formatVoucherCountdown(exp);
+      const t = new Date(exp).getTime();
+      if (!Number.isNaN(t) && t <= Date.now()) voucherExpired = true;
     }
   });
   if (hasExpired) {
     clearInterval(countdownInterval);
     countdownInterval = null;
     load();
+  } else if (voucherExpired) {
+    render();
   }
 }
 
@@ -1081,6 +1105,43 @@ document.addEventListener('click', (e) => {
     copyText(cv.dataset.copyVoucher).then((ok) => ok && toast(`Đã sao chép mã ${cv.dataset.copyVoucher}`));
     return;
   }
+  const dv = t.closest('[data-delete-voucher]');
+  if (dv) {
+    const v = (st.vouchers || []).find((x) => String(x.id) === String(dv.dataset.deleteVoucher));
+    if (!v) return;
+    confirmBox({
+      title: `Xóa voucher ${esc(v.code)}?`,
+      message: 'Voucher đã hết hạn này sẽ bị xóa khỏi Ví voucher của bạn.',
+      confirmText: 'Xóa voucher',
+      danger: true,
+      icon: 'ri-delete-bin-6-line',
+    }).then((ok) => {
+      if (!ok) return;
+      api('account', 'voucher_delete', { id: v.id }).then(() => {
+        st.vouchers = (st.vouchers || []).filter((x) => String(x.id) !== String(v.id));
+        toast(`Đã xóa voucher ${v.code}.`);
+        render();
+      }).catch((err) => toast(err.message, 'error'));
+    });
+    return;
+  }
+  if (t.closest('[data-clear-expired-vouchers]')) {
+    confirmBox({
+      title: 'Xóa toàn bộ voucher đã hết hạn?',
+      message: 'Tất cả voucher đã hết hạn trong Ví voucher sẽ bị xóa và không thể khôi phục.',
+      confirmText: 'Xóa tất cả',
+      danger: true,
+      icon: 'ri-delete-bin-6-line',
+    }).then((ok) => {
+      if (!ok) return;
+      api('account', 'voucher_clear_expired').then(() => {
+        st.vouchers = (st.vouchers || []).filter((v) => v.status === 'used' || !isVoucherExpired(v));
+        toast('Đã xóa toàn bộ voucher hết hạn.');
+        render();
+      }).catch((err) => toast(err.message, 'error'));
+    });
+    return;
+  }
   const nr = t.closest('[data-nt-read]');
   if (nr) {
     markNotificationRead(nr.dataset.ntRead, st.notifScope).catch((err) => toast(err.message, 'error'));
@@ -1109,7 +1170,16 @@ document.addEventListener('click', (e) => {
     return render();
   }
   if (t.closest('[data-nt-clear-read]')) {
-    clearReadNotifications(st.notifScope).then(() => toast('Đã dọn sạch thông báo đã đọc.'));
+    confirmBox({
+      title: 'Xóa toàn bộ thông báo đã đọc?',
+      message: 'Tất cả thông báo đã đọc sẽ bị xóa vĩnh viễn và không thể khôi phục.',
+      confirmText: 'Xóa đã đọc',
+      danger: true,
+      icon: 'ri-delete-bin-6-line',
+    }).then((ok) => {
+      if (!ok) return;
+      clearReadNotifications(st.notifScope).then(() => toast('Đã dọn sạch thông báo đã đọc.'));
+    });
     return;
   }
   if (t.closest('[data-nt-prefs-toggle]')) {

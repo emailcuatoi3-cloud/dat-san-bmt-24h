@@ -157,7 +157,6 @@ function () use ($active, $upcoming, $best, $cooldownHours, $cooldownLabel, $whe
       .promo-cd-sep { font-size: 18px; font-weight: 800; opacity: 0.55; padding-bottom: 12px; }
     </style>
     <section id="vong-quay" class="scroll-mt-24 mt-10 rounded-lg border border-accent-200 bg-white p-5 md:p-7">
-<<<<<<< HEAD
       <div class="flex flex-wrap items-start justify-between gap-3">
         <div>
           <div class="flex flex-wrap items-center gap-2">
@@ -166,17 +165,9 @@ function () use ($active, $upcoming, $best, $cooldownHours, $cooldownLabel, $whe
           </div>
           <h2 class="mt-2.5 font-heading text-xl font-extrabold text-foreground-950 md:text-2xl">Quay may mắn nhận voucher giảm giá vào ví</h2>
           <p class="mt-1.5 max-w-4xl text-sm leading-relaxed text-foreground-600">Bạn nhận 1 lượt quay miễn phí sau mỗi <b><?= e($cooldownLabel) ?></b>. Phần thưởng được lưu vào <b>Tài khoản → Ví voucher</b> khi đăng nhập.</p>
-=======
-      <div class="flex flex-wrap items-center justify-between gap-3">
-        <div class="flex flex-wrap items-center gap-2">
-          <span class="inline-flex items-center gap-1.5 rounded-full bg-accent-50 px-3 py-1 text-xs font-bold uppercase tracking-wider text-accent-800"><i class="ri-gift-line" aria-hidden="true"></i>Vòng quay ưu đãi</span>
-          <span id="promo-wheel-status" class="inline-flex items-center gap-1.5 rounded-full bg-primary-50 px-3 py-1 text-xs font-bold text-primary-700"><i class="ri-time-line" aria-hidden="true"></i>1 lượt quay / tuần</span>
->>>>>>> f3c5ac2942cf4757d2fba157cfce51ba7dcdc161
         </div>
         <a href="<?= url('/tai-khoan?tab=vouchers') ?>" class="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-primary-300 bg-primary-50 px-3.5 py-2 text-xs font-bold text-primary-700 hover:bg-primary-100"><i class="ri-wallet-3-line"></i>Xem ví voucher</a>
       </div>
-      <h2 class="mt-2.5 font-heading text-xl font-extrabold text-foreground-950 md:text-2xl">Quay may mắn nhận voucher giảm giá vào ví</h2>
-      <p class="mt-1.5 text-sm leading-relaxed text-foreground-600">Mỗi <b>tuần (1 lượt / 7 ngày)</b> bạn nhận 1 lượt quay miễn phí để trúng mã giảm 10%, 15%, 20.000đ, 50.000đ hoặc tặng nước uống. Nếu đã đăng nhập, phần thưởng tự động lưu vào <b>Tài khoản → Ví voucher</b>.</p>
       <div class="mt-7 flex flex-col items-center gap-8 lg:flex-row lg:items-center lg:gap-10">
         <div class="flex flex-col items-center gap-4 shrink-0">
           <div id="promo-wheel-stage" class="promo-wheel-stage">

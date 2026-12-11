@@ -2098,8 +2098,12 @@ async function openVoucherModal() {
     let reason = '';
     let discountAmount = 0;
 
-    // 1. Kiểm tra giới hạn chủ sân
-    if (p.ownerId && c?.ownerId && Number(p.ownerId) !== Number(c.ownerId)) {
+    // 1. Kiểm tra hạn sử dụng cá nhân & giới hạn chủ sân
+    const expTs = p.expiresAt ? new Date(p.expiresAt).getTime() : NaN;
+    if (!Number.isNaN(expTs) && expTs <= Date.now()) {
+      eligible = false;
+      reason = 'Mã voucher này đã hết hạn sử dụng.';
+    } else if (p.ownerId && c?.ownerId && Number(p.ownerId) !== Number(c.ownerId)) {
       eligible = false;
       reason = `Chỉ áp dụng cho các sân thuộc cơ sở "${p.ownerName || 'Chủ sân khác'}"`;
     } else if (!currentSlot) {
@@ -2220,7 +2224,7 @@ async function openVoucherModal() {
                   ${item.isUserVoucher && item.expiresAt ? `
                     <span class="flex items-center gap-1 font-bold text-accent-700 bg-accent-50 px-2 py-0.5 rounded border border-accent-200">
                       <i class="ri-timer-flash-line animate-pulse"></i>
-                      Còn <span data-voucher-countdown="${item.expiresAt}">${formatVoucherCountdown(item.expiresAt)}</span>
+                      <span data-voucher-countdown="${item.expiresAt}">${(() => { const t = formatVoucherCountdown(item.expiresAt); return t === 'Đã hết hạn' ? t : `Còn ${t}`; })()}</span>
                     </span>
                   ` : ''}
                   ${shownDiscount > 0 ? `<span class="font-bold text-emerald-700 flex items-center gap-0.5"><i class="ri-checkbox-circle-fill"></i>${isSelected ? 'Đang giảm' : 'Ước tính giảm'}: -${formatVnd(shownDiscount)}</span>` : ''}

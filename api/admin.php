@@ -1252,6 +1252,32 @@ run_api([
         return true;
     },
 
+    'promotion_extend' => function () {
+        need('promotions');
+        $p = q_one('SELECT * FROM promotions WHERE id = ?', [in_str('id')]) ?: fail('Không tìm thấy mã.');
+        $today = date('Y-m-d');
+        $endDate = trim(in_str('endDate'));
+        $days = in_int('days', 0);
+        if ($days > 0) {
+            $base = (!empty($p['end_date']) && $p['end_date'] >= $today) ? $p['end_date'] : $today;
+            $endDate = date('Y-m-d', strtotime($base . " + {$days} days"));
+        }
+        if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $endDate) || $endDate < $today) {
+            fail('Ngày kết thúc mới phải từ hôm nay trở đi.');
+        }
+        q("UPDATE promotions SET end_date = ?, status = 'active' WHERE id = ?", [$endDate, $p['id']]);
+        audit('promotions', 'Mở thêm ngày mã giảm giá', $p['code'], "Gia hạn đến {$endDate}", 'info');
+        return ['ok' => true, 'endDate' => $endDate];
+    },
+
+    'promotion_delete' => function () {
+        need('promotions');
+        $p = q_one('SELECT * FROM promotions WHERE id = ?', [in_str('id')]) ?: fail('Không tìm thấy mã.');
+        q('DELETE FROM promotions WHERE id = ?', [$p['id']]);
+        audit('promotions', 'Xóa mã giảm giá', $p['code'], '', 'danger');
+        return true;
+    },
+
     'wheel_management' => function () {
         need('content');
         $config = wheel_config(true);

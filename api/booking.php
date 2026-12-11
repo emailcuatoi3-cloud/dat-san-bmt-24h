@@ -114,35 +114,47 @@ if (!function_exists('taken_slots')) {
 
 function find_active_promo(string $code): ?array
 {
-    $row = q_one("SELECT * FROM promotions WHERE code = ? AND status = 'active'", [strtoupper($code)]);
-    if ($row) return map_promotion($row);
-
+    $upperCode = strtoupper($code);
+    $row = q_one("SELECT * FROM promotions WHERE code = ? AND status = 'active'", [$upperCode]);
     $u = current_user();
-    if ($u) {
-        $uv = q_one("SELECT * FROM user_vouchers WHERE user_id = ? AND UPPER(code) = ? AND status = 'available' AND (expires_at IS NULL OR expires_at >= NOW())", [$u['id'], strtoupper($code)]);
+    $uv = $u ? q_one("SELECT * FROM user_vouchers WHERE user_id = ? AND UPPER(code) = ?", [$u['id'], $upperCode]) : null;
+
+    if ($row) {
+        $p = map_promotion($row);
         if ($uv) {
-            return [
-                'id' => $uv['id'],
-                'ownerId' => null,
-                'ownerName' => 'Ví cá nhân',
-                'code' => strtoupper($uv['code']),
-                'title' => $uv['title'],
-                'description' => $uv['description'],
-                'discountType' => $uv['discount_type'],
-                'discountValue' => (int) $uv['discount_value'],
-                'maxDiscount' => null,
-                'minOrder' => (int) $uv['min_order'],
-                'startDate' => substr($uv['created_at'], 0, 10),
-                'endDate' => $uv['expires_at'] ? substr($uv['expires_at'], 0, 10) : '2099-12-31',
-                'expiresAt' => $uv['expires_at'] ? iso($uv['expires_at']) : null,
-                'weekdays' => [],
-                'startTime' => '',
-                'endTime' => '',
-                'usageLimit' => 1,
-                'status' => 'active',
-                'isUserVoucher' => true,
-            ];
+            if ($uv['status'] === 'used') {
+                $p['status'] = 'used';
+            }
+            if ($uv['expires_at']) {
+                $p['expiresAt'] = iso($uv['expires_at']);
+            }
+            $p['isUserVoucher'] = true;
         }
+        return $p;
+    }
+
+    if ($uv) {
+        return [
+            'id' => $uv['id'],
+            'ownerId' => null,
+            'ownerName' => 'Ví cá nhân',
+            'code' => strtoupper($uv['code']),
+            'title' => $uv['title'],
+            'description' => $uv['description'],
+            'discountType' => $uv['discount_type'],
+            'discountValue' => (int) $uv['discount_value'],
+            'maxDiscount' => null,
+            'minOrder' => (int) $uv['min_order'],
+            'startDate' => substr($uv['created_at'], 0, 10),
+            'endDate' => $uv['expires_at'] ? substr($uv['expires_at'], 0, 10) : '2099-12-31',
+            'expiresAt' => $uv['expires_at'] ? iso($uv['expires_at']) : null,
+            'weekdays' => [],
+            'startTime' => '',
+            'endTime' => '',
+            'usageLimit' => 1,
+            'status' => $uv['status'] === 'used' ? 'used' : 'active',
+            'isUserVoucher' => true,
+        ];
     }
     return null;
 }
@@ -255,10 +267,35 @@ run_api([
         }, q_all("SELECT * FROM promotions WHERE status = 'active' AND end_date >= CURDATE() ORDER BY discount_value DESC, updated_at DESC"));
         $u = current_user();
         if ($u) {
-            $uvs = q_all("SELECT * FROM user_vouchers WHERE user_id = ? AND status = 'available' AND (expires_at IS NULL OR expires_at >= NOW())", [$u['id']]);
-            $existingCodes = array_map(fn($p) => strtoupper($p['code']), $promos);
-            foreach ($uvs as $uv) {
-                $c = strtoupper($uv['code']);
+            $uvRows = q_all("SELECT * FROM user_vouchers WHERE user_id = ?", [$u['id']]);
+            $uvMap = [];
+            foreach ($uvRows as $uv) {
+                $uvMap[strtoupper($uv['code'])] = $uv;
+            }
+            $nowTs = time();
+            $filteredPromos = [];
+            $existingCodes = [];
+            foreach ($promos as $p) {
+                $c = strtoupper($p['code']);
+                if (isset($uvMap[$c])) {
+                    $uv = $uvMap[$c];
+                    $isUvExpired = $uv['expires_at'] && strtotime($uv['expires_at']) <= $nowTs;
+                    if ($uv['status'] !== 'available' || $isUvExpired) {
+                        continue;
+                    }
+                    $p['expiresAt'] = $uv['expires_at'] ? iso($uv['expires_at']) : null;
+                    $p['isUserVoucher'] = true;
+                }
+                $filteredPromos[] = $p;
+                $existingCodes[] = $c;
+            }
+            $promos = $filteredPromos;
+
+            foreach ($uvMap as $c => $uv) {
+                $isUvExpired = $uv['expires_at'] && strtotime($uv['expires_at']) <= $nowTs;
+                if ($uv['status'] !== 'available' || $isUvExpired) {
+                    continue;
+                }
                 if (!in_array($c, $existingCodes, true)) {
                     $promos[] = [
                         'id' => $uv['id'],
@@ -648,9 +685,9 @@ run_api([
             }
         }
         // Đánh dấu voucher trong ví cá nhân là đã sử dụng
-        if ($u && !empty($evalPromo['codes'])) {
-            foreach ($evalPromo['codes'] as $usedCode) {
-                q("UPDATE user_vouchers SET status = 'used' WHERE user_id = ? AND UPPER(code) = ? AND status = 'available'", [$u['id'], $usedCode]);
+        if ($u && !empty($appliedCodes)) {
+            foreach ($appliedCodes as $usedCode) {
+                q("UPDATE user_vouchers SET status = 'used' WHERE user_id = ? AND UPPER(code) = ? AND status = 'available'", [$u['id'], strtoupper($usedCode)]);
             }
         }
         $created = booking_by_code($bookingCode);

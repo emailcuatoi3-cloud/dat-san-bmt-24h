@@ -917,7 +917,7 @@ export async function renderPromotions() {
         <div class="rounded-md bg-background-100 py-2"><p class="font-bold text-sm">${money(s.discount)}</p><span class="text-[11px] font-medium text-foreground-600">Đã giảm</span></div>
         <div class="rounded-md bg-background-100 py-2"><p class="font-bold text-sm">${money(s.revenue)}</p><span class="text-[11px] font-medium text-foreground-600">Doanh thu</span></div>
       </div>
-      <div class="mt-3 flex flex-wrap gap-1.5"><button type="button" data-edit="${p.id}" class="${BTN_SM}"><i class="ri-edit-line"></i>Sửa</button><button type="button" data-pause="${p.id}" class="${BTN_SM}">${p.status === 'paused' ? '<i class="ri-play-line"></i>Chạy lại' : '<i class="ri-pause-line"></i>Tạm dừng'}</button><button type="button" data-del="${p.id}" class="${BTN_SM_DANGER}"><i class="ri-delete-bin-line"></i>Xóa</button></div>
+      <div class="mt-3 flex flex-wrap gap-1.5"><button type="button" data-edit="${p.id}" class="${BTN_SM}"><i class="ri-edit-line"></i>Sửa</button><button type="button" data-extend="${p.id}" class="${BTN_SM}"><i class="ri-calendar-event-line"></i>Mở thêm ngày</button><button type="button" data-pause="${p.id}" class="${BTN_SM}">${p.status === 'paused' ? '<i class="ri-play-line"></i>Chạy lại' : '<i class="ri-pause-line"></i>Tạm dừng'}</button><button type="button" data-del="${p.id}" class="${BTN_SM_DANGER}"><i class="ri-delete-bin-line"></i>Xóa</button></div>
     </article>`;
   }).join('')}</div>` : emptyState('ri-coupon-3-line', pm.filter === 'used' ? 'Chưa có mã nào được sử dụng' : 'Chưa có mã khuyến mãi', pm.filter === 'used' ? 'Khi khách hàng đặt sân và áp dụng mã thành công, các mã đã sử dụng sẽ hiển thị tại đây.' : 'Tạo mã giảm giá để thu hút khách vào khung giờ vắng.')}
   <section class="${CARD} mt-6 overflow-hidden">${sectionTitle('Mục mã đã được sử dụng gần đây')}${redemptions.length ? table(['Mã', 'Đơn', 'Khách', 'Sân · ngày', '>Đã giảm', '>Khách trả', 'Trạng thái'], redemptions.slice(0, 20).map((r) => `<tr><td class="px-4 py-3 font-mono text-xs font-bold text-primary-700">${esc(r.code)}</td><td class="px-4 py-3 font-mono text-xs">${esc(r.bookingCode)}</td><td class="px-4 py-3">${esc(r.customerName)}</td><td class="px-4 py-3 text-xs">${esc(r.courtName)}<br>${dateText(r.bookingDate)}</td><td class="px-4 py-3 text-right text-accent-700">-${money(r.discount)}</td><td class="px-4 py-3 text-right font-semibold">${money(r.paidTotal)}</td><td class="px-4 py-3">${statusBadge(r.status)}</td></tr>`).join(''), 820) : '<p class="px-4 py-5 text-sm text-foreground-500">Chưa có khách nào dùng mã của bạn.</p>'}</section>`;
@@ -926,6 +926,43 @@ export async function renderPromotions() {
   const find = (id) => promotions.find((p) => p.id === id);
   on(root, 'click', '[data-pf]', (e, el) => { pm.filter = el.dataset.pf; renderPromotions(); });
   on(root, 'click', '[data-edit]', (e, el) => promoForm(find(el.dataset.edit)));
+  on(root, 'click', '[data-extend]', (e, el) => {
+    const p = find(el.dataset.extend);
+    if (!p) return;
+    const base = p.endDate && p.endDate >= TODAY ? p.endDate : TODAY;
+    const addDays = (n) => {
+      const dt = new Date(`${base}T00:00:00`);
+      dt.setDate(dt.getDate() + n);
+      return dt.toISOString().slice(0, 10);
+    };
+    const m = modal(`Mở thêm ngày · ${esc(p.code)}`, `
+      <form class="space-y-3">
+        <p class="text-xs text-foreground-600">Hạn hiện tại: <b>${esc(p.endDate || '—')}</b>. Chọn nhanh số ngày mở thêm hoặc chọn ngày kết thúc mới.</p>
+        <div class="flex flex-wrap gap-2">
+          ${[7, 14, 30].map((d) => `<button type="button" data-quick-days="${d}" class="${BTN_SM}">+${d} ngày</button>`).join('')}
+        </div>
+        <div><label class="${LABEL}">Ngày kết thúc mới</label><input type="date" name="endDate" min="${TODAY}" value="${addDays(7)}" required class="${INPUT}"></div>
+      </form>
+    `, 'Lưu gia hạn');
+    m.el.querySelectorAll('[data-quick-days]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        m.el.querySelector('[name="endDate"]').value = addDays(Number(btn.dataset.quickDays));
+      });
+    });
+    m.el.querySelector('[data-ok]').addEventListener('click', async (ev) => {
+      const endDate = m.el.querySelector('[name="endDate"]').value;
+      if (!endDate || endDate < TODAY) return toast('Ngày kết thúc mới phải từ hôm nay trở đi.', 'error');
+      const btn = ev.currentTarget;
+      setBusy(btn, true, 'Đang lưu...');
+      try {
+        await api('owner', 'promotion_extend', { id: p.id, endDate });
+        pm.data = null;
+        m.close();
+        toast(`Đã mở thêm ngày mã ${p.code} đến ${endDate}.`);
+        renderPromotions();
+      } catch (err) { setBusy(btn, false); toast(err.message, 'error'); }
+    });
+  });
   on(root, 'click', '[data-pause]', async (e, el) => {
     const p = find(el.dataset.pause);
     await api('owner', 'promotion_status', { id: p.id, status: p.status === 'paused' ? 'active' : 'paused' }).catch((err) => toast(err.message, 'error'));

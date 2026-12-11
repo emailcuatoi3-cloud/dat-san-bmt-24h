@@ -109,6 +109,7 @@ function card(p) {
   const isUrgent = remaining !== null && remaining > 0 && remaining <= 5;
   const remainPct = p.usageLimit ? Math.max(0, Math.min(100, Math.round((remaining / p.usageLimit) * 100))) : 100;
   const savedExp = (savedMap.get(p.code) && savedMap.get(p.code).expiresAt) || '';
+  const isSavedExpired = Boolean(saved && savedExp && new Date(savedExp).getTime() <= Date.now());
   const hoursValid = p.countdownHours || 24;
   const heroTone = isSoldOut || state !== 'active'
     ? (state === 'upcoming' ? 'promo-hero-std opacity-90' : 'promo-hero-muted')
@@ -204,9 +205,9 @@ function card(p) {
               ? `<a href="${url('/tai-khoan?tab=vouchers')}" class="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-primary-300 bg-primary-50 px-3 py-2 text-xs font-semibold text-primary-800 transition-colors hover:bg-primary-100"><i class="ri-coupon-3-line" aria-hidden="true"></i>Xem voucher</a>`
               : `<button type="button" data-save-voucher="${esc(p.code)}" class="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-background-300 bg-white px-3 py-2 text-xs font-semibold text-foreground-800 transition-colors hover:border-primary-400 hover:text-primary-700"><i class="ri-wallet-3-line" aria-hidden="true"></i>Lưu ví</button>`
           }
-          ${state === 'active' && !isSoldOut
+          ${state === 'active' && !isSoldOut && !isSavedExpired
             ? `<a href="${url(`/dat-san?promo=${encodeURIComponent(p.code)}`)}" class="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-amber-400 px-3 py-2 text-xs font-bold text-[#422006] transition-colors hover:bg-amber-500">Đặt sân ngay<i class="ri-arrow-right-line" aria-hidden="true"></i></a>`
-            : `<span class="inline-flex flex-1 cursor-not-allowed items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-background-200 px-3 py-2 text-xs font-bold text-foreground-500">${isSoldOut ? 'Hết số lượng' : state === 'upcoming' ? 'Chưa tới ngày' : 'Tạm dừng'}</span>`
+            : `<span class="inline-flex flex-1 cursor-not-allowed items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-background-200 px-3 py-2 text-xs font-bold text-foreground-500">${isSavedExpired ? 'Đã hết hạn' : isSoldOut ? 'Hết số lượng' : state === 'upcoming' ? 'Chưa tới ngày' : 'Tạm dừng'}</span>`
           }
         </div>
       </div>
@@ -811,10 +812,10 @@ function renderCheckResult(promo, state, message) {
     <div class="rounded-lg border border-primary-300 bg-background-50 p-4 sm:p-5 shadow-sm transition-all duration-300">
       <div class="flex flex-wrap items-center justify-between gap-2 border-b border-background-200 pb-3">
         <div class="flex items-center gap-2">
-          <span class="flex h-6 w-6 items-center justify-center rounded-full ${isExhausted ? 'bg-accent-500 text-white' : 'bg-primary-500 text-white'} text-xs">
-            <i class="${isExhausted ? 'ri-error-warning-line' : 'ri-check-line'} font-bold"></i>
+          <span class="flex h-6 w-6 items-center justify-center rounded-full ${isExhausted || isExpired ? 'bg-accent-500 text-white' : 'bg-primary-500 text-white'} text-xs">
+            <i class="${isExhausted || isExpired ? 'ri-error-warning-line' : 'ri-check-line'} font-bold"></i>
           </span>
-          <span class="text-xs font-bold uppercase tracking-wider ${isExhausted ? 'text-accent-800' : 'text-primary-800'}">${isExhausted ? 'Mã ưu đãi đã hết lượt dùng' : 'Mã ưu đãi hợp lệ'}</span>
+          <span class="text-xs font-bold uppercase tracking-wider ${isExhausted || isExpired ? 'text-accent-800' : 'text-primary-800'}">${isExhausted ? 'Mã ưu đãi đã hết lượt dùng' : isExpired ? 'Mã ưu đãi đã hết hạn' : 'Mã ưu đãi hợp lệ'}</span>
         </div>
         <span class="inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${badgeCls}">
           <span class="h-1.5 w-1.5 rounded-full ${isActive ? 'bg-primary-500' : isUpcoming ? 'bg-secondary-500' : 'bg-accent-500'}"></span>
@@ -868,12 +869,14 @@ function renderCheckResult(promo, state, message) {
             ? `<a href="${url('/tai-khoan?tab=vouchers')}" class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-primary-300 bg-primary-50 px-3.5 py-2 text-xs font-semibold text-primary-800 transition-colors hover:bg-primary-100">
                 <i class="ri-coupon-3-line text-sm"></i><span>Xem voucher</span>
               </a>`
-            : `<button type="button" data-save-voucher="${esc(promo.code)}" class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-background-300 bg-white px-3.5 py-2 text-xs font-semibold text-foreground-800 transition-colors hover:border-primary-400">
-                <i class="ri-wallet-3-line text-sm"></i><span>Lưu vào ví</span>
-              </button>`}
+            : !isExpired && !isExhausted
+              ? `<button type="button" data-save-voucher="${esc(promo.code)}" class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-background-300 bg-white px-3.5 py-2 text-xs font-semibold text-foreground-800 transition-colors hover:border-primary-400">
+                  <i class="ri-wallet-3-line text-sm"></i><span>Lưu vào ví</span>
+                </button>`
+              : ''}
           ${isActive ? `<a href="${url(`/dat-san?promo=${encodeURIComponent(promo.code)}`)}" class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md bg-primary-500 px-3.5 py-2 text-xs font-bold text-white shadow-sm transition-colors hover:bg-primary-600">
             <i class="ri-calendar-check-line text-sm"></i><span>Đặt sân dùng ngay</span>
-          </a>` : isExhausted ? `<span class="inline-flex cursor-not-allowed items-center justify-center gap-1.5 rounded-md bg-background-200 px-3.5 py-2 text-xs font-semibold text-foreground-500"><i class="ri-forbid-2-line"></i><span>Đã hết lượt dùng</span></span>` : ''}
+          </a>` : isExhausted || isExpired ? `<span class="inline-flex cursor-not-allowed items-center justify-center gap-1.5 rounded-md bg-background-200 px-3.5 py-2 text-xs font-semibold text-foreground-500"><i class="ri-forbid-2-line"></i><span>${isExpired ? 'Đã hết hạn' : 'Đã hết lượt dùng'}</span></span>` : ''}
         </div>
       </div>
     </div>

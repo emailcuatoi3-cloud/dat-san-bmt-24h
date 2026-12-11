@@ -271,11 +271,10 @@ if (mobileBtn) {
 }
 
 // Đăng xuất
-document.addEventListener('click', async (event) => {
+document.addEventListener('click', (event) => {
   const btn = event.target.closest('[data-logout]');
   if (!btn) return;
   btn.disabled = true;
-  btn.lastChild.textContent = 'Đang đăng xuất...';
   try {
     // Đóng cửa sổ chat và làm sạch phiên chat của khách vãng lai khi đăng xuất
     localStorage.removeItem('bmt24h_chatbot_sessions_guest');
@@ -285,12 +284,7 @@ document.addEventListener('click', async (event) => {
       if (k.includes('_open')) localStorage.removeItem(k);
     });
   } catch (e) { }
-  try {
-    await api('auth', 'logout', {});
-  } catch {
-    /* vẫn đưa về trang chủ */
-  }
-  window.location.href = url('/');
+  window.location.href = url('/dang-xuat');
 });
 
 // Nút "Quay lại"

@@ -316,6 +316,7 @@ const ADMIN_MODULES = [
     ['key' => 'moderation', 'label' => 'Đánh giá & khiếu nại', 'description' => 'Kiểm duyệt đánh giá và xử lý khiếu nại vi phạm.', 'icon' => 'ri-shield-check-line', 'danger' => true],
     ['key' => 'content', 'label' => 'Quản lý nội dung', 'description' => 'Quản lý banner, tin tức, FAQ và chính sách.', 'icon' => 'ri-article-line'],
     ['key' => 'promotions', 'label' => 'Mã giảm giá', 'description' => 'Quản lý mã giảm giá và theo dõi hiệu quả khuyến mãi toàn hệ thống.', 'icon' => 'ri-coupon-3-line'],
+    ['key' => 'wheel', 'label' => 'Vòng quay ưu đãi', 'description' => 'Bật/tắt vòng quay, cấu hình phần thưởng, tỷ lệ trúng và lịch sử quay.', 'icon' => 'ri-dice-line'],
     ['key' => 'categories', 'label' => 'Danh mục', 'description' => 'Quản lý loại sân, tiện ích và khu vực.', 'icon' => 'ri-price-tag-3-line'],
     ['key' => 'reports', 'label' => 'Báo cáo', 'description' => 'Thống kê doanh thu toàn hệ thống và xuất Excel.', 'icon' => 'ri-bar-chart-2-line'],
     ['key' => 'ai', 'label' => 'Quản lý AI', 'description' => 'Cấu hình trợ lý chatbot AI và kịch bản trả lời tự động.', 'icon' => 'ri-robot-2-line'],

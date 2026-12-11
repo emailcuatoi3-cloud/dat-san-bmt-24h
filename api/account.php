@@ -334,6 +334,24 @@ run_api([
         ], $rows);
     },
 
+    'voucher_delete' => function () {
+        $u = api_require_login();
+        $id = in_str('id');
+        if (!$id) fail('Thiếu mã voucher cần xóa.');
+        $row = q_one('SELECT * FROM user_vouchers WHERE id = ? AND user_id = ?', [$id, $u['id']]) ?: fail('Không tìm thấy voucher trong ví.');
+        if (empty($row['expires_at']) || strtotime($row['expires_at']) > time()) {
+            fail('Chỉ có thể xóa voucher đã hết hạn.');
+        }
+        q('DELETE FROM user_vouchers WHERE id = ? AND user_id = ?', [$id, $u['id']]);
+        return true;
+    },
+
+    'voucher_clear_expired' => function () {
+        $u = api_require_login();
+        q('DELETE FROM user_vouchers WHERE user_id = ? AND expires_at IS NOT NULL AND expires_at <= NOW()', [$u['id']]);
+        return true;
+    },
+
     'voucher_save' => function () {
         $u = api_require_login();
         ensure_sitemap_schema();
