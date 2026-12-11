@@ -1279,7 +1279,7 @@ run_api([
     },
 
     'wheel_management' => function () {
-        need('content');
+        need('wheel', 'content');
         $config = wheel_config(true);
         $activeWeight = array_sum(array_map(
             fn($prize) => !empty($prize['active']) ? (int) $prize['weight'] : 0,
@@ -1318,7 +1318,7 @@ run_api([
     },
 
     'wheel_save' => function () {
-        need('content');
+        need('wheel', 'content');
         $in = input();
         $cooldownHours = filter_var($in['cooldownHours'] ?? null, FILTER_VALIDATE_INT);
         if ($cooldownHours === false || $cooldownHours < 1 || $cooldownHours > 8760) {
