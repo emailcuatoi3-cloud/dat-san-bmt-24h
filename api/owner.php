@@ -1778,6 +1778,26 @@ run_api([
         return true;
     },
 
+    'promotion_extend' => function () {
+        global $OWNER;
+        staff_need('promotions');
+        $pId = in_str('id');
+        $p = q_one('SELECT * FROM promotions WHERE id = ? AND owner_id = ?', [$pId, $OWNER['id']]) ?: fail('Không tìm thấy mã khuyến mãi.');
+        $today = date('Y-m-d');
+        $endDate = trim(in_str('endDate'));
+        $days = in_int('days', 0);
+        if ($days > 0) {
+            $base = (!empty($p['end_date']) && $p['end_date'] >= $today) ? $p['end_date'] : $today;
+            $endDate = date('Y-m-d', strtotime($base . " + {$days} days"));
+        }
+        if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $endDate) || $endDate < $today) {
+            fail('Ngày kết thúc mới phải từ hôm nay trở đi.');
+        }
+        q("UPDATE promotions SET end_date = ?, status = 'active' WHERE id = ? AND owner_id = ?", [$endDate, $pId, $OWNER['id']]);
+        owner_log_activity('promotions', 'Mở thêm ngày mã khuyến mãi', $p['code'], "Gia hạn đến {$endDate}", 'success', $pId);
+        return ['ok' => true, 'endDate' => $endDate];
+    },
+
     // ---------------- Lịch cố định ----------------
     'recurring_list' => function () {
         $ids = my_court_ids();

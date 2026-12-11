@@ -12,12 +12,9 @@ $meta = [
     'bookings' => ['Quản lý đơn đặt sân', 'Theo dõi toàn bộ đơn đặt sân của khách, duyệt hoặc từ chối đơn còn chờ xử lý.'],
     'payments' => ['Thanh toán & đối soát', 'Giao dịch toàn hệ thống, đối soát & chuyển tiền chủ sân và xử lý yêu cầu hoàn tiền.'],
     'moderation' => ['Đánh giá, khiếu nại & liên hệ', 'Kiểm duyệt đánh giá công khai, xử lý khiếu nại vi phạm và phản hồi đơn liên hệ từ khách hàng.'],
-<<<<<<< HEAD
-    'content' => ['Nội dung & khuyến mãi', 'Biên tập banner, tin tức, FAQ, chính sách, mã giảm giá và vòng quay ưu đãi toàn hệ thống.'],
-=======
     'content' => ['Quản lý nội dung', 'Biên tập banner, tin tức, câu hỏi thường gặp (FAQ) và chính sách hiển thị trên toàn hệ thống.'],
     'promotions' => ['Quản lý mã giảm giá', 'Quản lý mã giảm giá toàn hệ thống, theo dõi lượt sử dụng, ngân sách đã giảm và doanh thu mang lại.'],
->>>>>>> f3c5ac2942cf4757d2fba157cfce51ba7dcdc161
+    'wheel' => ['Quản lý vòng quay', 'Bật/tắt vòng quay ưu đãi, chọn mã giảm giá, tỷ lệ trúng và theo dõi lịch sử lượt quay.'],
     'categories' => ['Danh mục', 'Quản lý loại sân (môn thể thao), tiện ích sân và khu vực hiển thị.'],
     'reports' => ['Báo cáo doanh thu', 'Thống kê doanh thu toàn hệ thống theo thời gian, chủ sân, sân và bộ môn; xuất Excel.'],
     'ai' => ['Quản lý AI · Cấu hình chatbot', 'Thiết lập trợ lý AI tư vấn khách hàng, lời chào, gợi ý nhanh và kịch bản hỏi – đáp tự động.'],
@@ -35,6 +32,10 @@ if ($rawTab === 'content' && $subTab === 'promotions') {
     $rawTab = 'promotions';
     $subTab = '';
 }
+if ($rawTab === 'content' && $subTab === 'wheel') {
+    $rawTab = 'wheel';
+    $subTab = '';
+}
 if (isset($tabAliases[$rawTab])) {
     [$tab, $subTab] = $tabAliases[$rawTab];
 } else {
@@ -50,7 +51,7 @@ foreach (ADMIN_MODULES as $m) {
 }
 $adminGroupsRaw = [
     ['Vận hành', ['overview', 'accounts', 'courts', 'bookings', 'payments']],
-    ['Kiểm duyệt & nội dung', ['moderation', 'content', 'promotions', 'categories']],
+    ['Kiểm duyệt & nội dung', ['moderation', 'content', 'promotions', 'wheel', 'categories']],
     ['Hệ thống & báo cáo', ['reports', 'ai', 'settings']],
 ];
 $adminGroups = [];

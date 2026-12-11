@@ -1907,11 +1907,12 @@ const KIND = {banner: ['Banner', 'ri-image-line'], news: ['Tin tức', 'ri-newsp
                   <button type="submit" style="flex:0 0 auto;padding:10px 16px" class="${BTN_SM_PRI} text-xs">Lọc</button>
                 </form>
                 ${pagedReports.length ? table(
-                  ['Mã', 'Người khiếu nại', 'Sân / Đối tượng', 'Loại', 'Nội dung', 'Ngày gửi', 'Trạng thái', 'Thao tác'],
-                  pagedReports.map((r) => {
+                  ['STT', 'Người khiếu nại', 'Sân / Đối tượng', 'Loại', 'Nội dung', 'Ngày gửi', 'Trạng thái', 'Thao tác'],
+                  pagedReports.map((r, idx) => {
                     const st = RSTATUS[r.status] || RSTATUS.open;
+                    const rowNum = (f.pPage - 1) * PAGE_SIZE + idx + 1;
                     return `<tr>
-                      ${td(`<span class="font-mono text-xs font-semibold text-foreground-700">${esc(r.id)}</span>`)}
+                      ${td(`<span class="text-xs font-semibold text-foreground-500">${rowNum}</span>`)}
                       ${td(`<p class="font-semibold text-foreground-950">${esc(r.reporterName)}</p>${r.reporterContact ? `<p class="text-[11px] text-foreground-400">${esc(r.reporterContact)}</p>` : ''}`)}
                       ${td(`<span class="text-xs font-medium text-foreground-800">${esc(r.targetLabel)}</span>`)}
                       ${td(`<span class="whitespace-nowrap text-xs text-foreground-600">${esc(TTYPE[r.targetType] || r.targetType)}</span>`)}
@@ -2124,11 +2125,47 @@ const KIND = {banner: ['Banner', 'ri-image-line'], news: ['Tin tức', 'ri-newsp
   const totalRev = valid.reduce((s, r) => s + r.paidTotal, 0);
           main().innerHTML = `
           <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">${statCard('ri-coupon-3-line', 'Mã đang chạy', rows.filter((r) => r.st === 'active').length, `${rows.length} mã trên hệ thống`)}${statCard('ri-shopping-bag-3-line', 'Lượt sử dụng', valid.length, '', 'secondary')}${statCard('ri-price-tag-3-line', 'Ngân sách đã giảm', money(totalDisc), '', 'accent')}${statCard('ri-money-dollar-circle-line', 'Doanh thu mang lại', money(totalRev), totalDisc ? `ROI ≈ ${(totalRev / totalDisc).toFixed(1)} lần` : '', 'neutral')}</div>
-          <section class="${CARD} mt-5 overflow-hidden">${sectionTitle('Xếp hạng hiệu quả mã giảm giá')}${rows.length ? table(['#', 'Mã · chương trình', 'Đơn vị phát hành', 'Điều kiện', '>Lượt dùng', '>Đã giảm', '>Doanh thu', 'Trạng thái', ''], rows.map((r, i) => `<tr>${td(`<b>${i + 1}</b>`)}${td(`<p class="font-mono font-bold text-primary-700">${esc(r.p.code)}</p><p class="text-xs">${esc(r.p.title)}</p>`)}${td(`<span class="text-xs">${esc(r.p.ownerName || 'Hệ thống')}</span>`)}${td(`<p class="text-xs font-semibold text-accent-700">${esc(describeDiscount(r.p))}</p><p class="text-[11px] text-foreground-500">${esc(describeConditions(r.p))}</p>`)}${td(`${r.uses}${r.p.usageLimit ? `/${r.p.usageLimit}` : ''}`, 'text-right')}${td(money(r.discount), 'text-right')}${td(money(r.revenue), 'text-right font-semibold')}${td(`<span class="rounded-full px-2 py-1 text-[11px] font-semibold ${PSTATE[r.st][1]}">${PSTATE[r.st][0]}</span>`)}${td(`<button type="button" data-toggle="${r.p.id}" class="${BTN_SM}">${r.p.status === 'paused' ? 'Mở lại' : 'Tạm dừng'}</button>`, 'text-right')}</tr>`).join(''), 1060) : `<div class="p-4">${emptyState('ri-coupon-3-line', 'Chưa có mã giảm giá')}</div>`}</section>
+          <section class="${CARD} mt-5 overflow-hidden">${sectionTitle('Xếp hạng hiệu quả mã giảm giá')}${rows.length ? table(['#', 'Mã · chương trình', 'Đơn vị phát hành', 'Điều kiện', '>Lượt dùng', '>Đã giảm', '>Doanh thu', 'Trạng thái', ''], rows.map((r, i) => `<tr>${td(`<b>${i + 1}</b>`)}${td(`<p class="font-mono font-bold text-primary-700">${esc(r.p.code)}</p><p class="text-xs">${esc(r.p.title)}</p>`)}${td(`<span class="text-xs">${esc(r.p.ownerName || 'Hệ thống')}</span>`)}${td(`<p class="text-xs font-semibold text-accent-700">${esc(describeDiscount(r.p))}</p><p class="text-[11px] text-foreground-500">${esc(describeConditions(r.p))}</p>`)}${td(`${r.uses}${r.p.usageLimit ? `/${r.p.usageLimit}` : ''}`, 'text-right')}${td(money(r.discount), 'text-right')}${td(money(r.revenue), 'text-right font-semibold')}${td(`<span class="rounded-full px-2 py-1 text-[11px] font-semibold ${PSTATE[r.st][1]}">${PSTATE[r.st][0]}</span>`)}${td(`<div class="inline-flex flex-wrap justify-end gap-1.5"><button type="button" data-extend-promo="${r.p.id}" class="${BTN_SM}">Mở thêm ngày</button><button type="button" data-toggle="${r.p.id}" class="${BTN_SM}">${r.p.status === 'paused' ? 'Mở lại' : 'Tạm dừng'}</button><button type="button" data-del-promo="${r.p.id}" class="${BTN_SM_DANGER}">Xóa</button></div>`, 'text-right')}</tr>`).join(''), 1180) : `<div class="p-4">${emptyState('ri-coupon-3-line', 'Chưa có mã giảm giá')}</div>`}</section>
           <section class="${CARD} mt-5 overflow-hidden">${sectionTitle('Lượt dùng mã gần đây')}${d.redemptions.length ? table(['Mã', 'Đơn', 'Khách', 'Sân · ngày', '>Đã giảm', '>Khách trả', 'Trạng thái'], d.redemptions.slice(0, 20).map((r) => `<tr>${td(`<span class="font-mono text-xs font-bold text-primary-700">${esc(r.code)}</span>`)}${td(`<span class="font-mono text-xs">${esc(r.bookingCode)}</span>`)}${td(esc(r.customerName))}${td(`<span class="text-xs">${esc(r.courtName)}<br>${dateText(r.bookingDate)}</span>`)}${td(`-${money(r.discount)}`, 'text-right text-accent-700')}${td(money(r.paidTotal), 'text-right font-semibold')}${td(statusBadge(r.status))}</tr>`).join(''), 820) : '<p class="px-4 py-5 text-sm text-foreground-500">Chưa có lượt dùng mã.</p>'}</section>`;
   on(main(), 'click', '[data-toggle]', (e, el) => {
     const p = d.promotions.find((x) => x.id === el.dataset.toggle);
           run(api('admin', 'promotion_status', {id: p.id, status: p.status === 'paused' ? 'active' : 'paused' }), 'Đã cập nhật mã.', 'promotions');
+  });
+  on(main(), 'click', '[data-extend-promo]', (e, el) => {
+    const p = d.promotions.find((x) => x.id === el.dataset.extendPromo);
+    if (!p) return;
+    const base = p.endDate && p.endDate >= TODAY ? p.endDate : TODAY;
+    const addDays = (n) => {
+      const dt = new Date(`${base}T00:00:00`);
+      dt.setDate(dt.getDate() + n);
+      return dt.toISOString().slice(0, 10);
+    };
+    const m = modal(`Mở thêm ngày · ${esc(p.code)}`, `
+      <form class="space-y-3">
+        <p class="text-xs text-foreground-600">Hạn hiện tại: <b>${esc(p.endDate || '—')}</b>. Chọn nhanh số ngày mở thêm hoặc chọn ngày kết thúc mới.</p>
+        <div class="flex flex-wrap gap-2">
+          ${[7, 14, 30].map((days) => `<button type="button" data-quick-days="${days}" class="${BTN_SM}">+${days} ngày</button>`).join('')}
+        </div>
+        <div><label class="${LABEL}">Ngày kết thúc mới</label><input type="date" name="endDate" min="${TODAY}" value="${addDays(7)}" required class="${INPUT}"></div>
+      </form>
+    `, 'Lưu gia hạn');
+    m.el.querySelectorAll('[data-quick-days]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        m.el.querySelector('[name="endDate"]').value = addDays(Number(btn.dataset.quickDays));
+      });
+    });
+    m.el.querySelector('[data-ok]').addEventListener('click', async () => {
+      const endDate = m.el.querySelector('[name="endDate"]').value;
+      if (!endDate || endDate < TODAY) return toast('Ngày kết thúc mới phải từ hôm nay trở đi.', 'error');
+      const ok = await run(api('admin', 'promotion_extend', { id: p.id, endDate }), `Đã mở thêm ngày mã ${p.code} đến ${endDate}.`, 'promotions');
+      if (ok) m.close();
+    });
+  });
+  on(main(), 'click', '[data-del-promo]', async (e, el) => {
+    const p = d.promotions.find((x) => x.id === el.dataset.delPromo);
+    if (!p) return;
+    if (!(await confirmBox({ title: `Xóa mã ${esc(p.code)}?`, message: 'Mã giảm giá này sẽ bị xóa khỏi hệ thống. Lịch sử đơn đã dùng mã vẫn được giữ.', confirmText: 'Xóa mã', danger: true }))) return;
+    await run(api('admin', 'promotion_delete', { id: p.id }), `Đã xóa mã ${p.code}.`, 'promotions');
   });
 }
 
@@ -2692,29 +2729,25 @@ const getAdminSub = (tab, def) => {
           );
 }
 
-<<<<<<< HEAD
-          async function renderSitemapContent() {
+async function renderSitemapContent() {
   const sub = getAdminSub('content', 'contents');
-                    if (sub === 'promotions') {
-                      await renderPromotions();
-            } else if (sub === 'wheel') {
-              await renderWheelManagement();
+  if (sub === 'promotions') {
+    await renderPromotions();
+  } else if (sub === 'wheel') {
+    await renderWheelManagement();
   } else {
-            await renderContent();
+    await renderContent();
   }
-          mountAdminSubBar(
-          'content',
-          [
-          ['contents', 'Banner, Tin tức, FAQ & Chính sách', 'ri-article-line'],
-          ['promotions', 'Mã giảm giá', 'ri-coupon-3-line'],
-          ['wheel', 'Vòng quay ưu đãi', 'ri-dice-line'],
-          ],
-          sub,
-          );
+  mountAdminSubBar(
+    'content',
+    [
+      ['contents', 'Banner, Tin tức, FAQ & Chính sách', 'ri-article-line'],
+      ['promotions', 'Mã giảm giá', 'ri-coupon-3-line'],
+      ['wheel', 'Vòng quay ưu đãi', 'ri-dice-line'],
+    ],
+    sub,
+  );
 }
-
-=======
->>>>>>> f3c5ac2942cf4757d2fba157cfce51ba7dcdc161
 async function renderSitemapReports() {
   await mountStatsDashboard({
     hostEl: main(),
@@ -3160,6 +3193,7 @@ async function renderSitemapReports() {
           content: renderContent,
           moderation: renderModeration,
           promotions: renderPromotions,
+          wheel: renderWheelManagement,
           reports: renderSitemapReports,
           ai: renderSitemapAi,
           settings: renderSitemapSettings,

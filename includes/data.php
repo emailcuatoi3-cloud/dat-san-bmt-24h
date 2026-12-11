@@ -1431,6 +1431,8 @@ function promo_check(array $p, string $date, string $startSlot, int $total): str
     $today = date('Y-m-d');
     $vn = fn($d) => implode('/', array_reverse(explode('-', $d)));
     if ($p['status'] === 'paused') return 'Mã này đang tạm dừng, chưa dùng được.';
+    if ($p['status'] === 'used') return 'Mã voucher này đã được sử dụng trước đó.';
+    if (!empty($p['expiresAt']) && strtotime($p['expiresAt']) <= time()) return 'Mã voucher này đã hết hạn sử dụng.';
     if ($today < $p['startDate']) return 'Mã chưa tới ngày áp dụng (từ ' . $vn($p['startDate']) . ').';
     if ($today > $p['endDate']) return 'Mã đã hết hạn từ ' . $vn($p['endDate']) . '.';
     if ($date < $p['startDate'] || $date > $p['endDate']) return 'Ngày chơi bạn chọn nằm ngoài thời gian áp dụng của mã.';

@@ -68,6 +68,13 @@ const checkPromotion = (promotion, context) => {
   const todayIso = toIsoDate(/* @__PURE__ */ new Date());
   const state = promotionState(promotion, todayIso);
   if (state === "paused") return { ok: false, message: "Mã này đang tạm dừng, chưa dùng được." };
+  if (promotion.status === "used") return { ok: false, message: "Mã voucher này đã được sử dụng trước đó." };
+  if (promotion.expiresAt) {
+    const expTs = new Date(promotion.expiresAt).getTime();
+    if (!Number.isNaN(expTs) && expTs <= Date.now()) {
+      return { ok: false, message: "Mã voucher này đã hết hạn sử dụng." };
+    }
+  }
   if (state === "upcoming") {
     return { ok: false, message: `Mã chưa tới ngày áp dụng (từ ${promotion.startDate.split("-").reverse().join("/")}).` };
   }
