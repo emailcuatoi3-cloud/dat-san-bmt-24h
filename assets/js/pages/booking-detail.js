@@ -58,8 +58,8 @@ if (b) {
 
   // ---- Vé QR hoặc Khối thanh toán cọc ----
   $('#ticket-card').innerHTML = `<section class="rounded-lg border border-primary-200 bg-white p-5 md:p-6">
-    <div class="flex flex-wrap items-start justify-between gap-3">
-      <div class="min-w-0">
+    <div class="flex flex-col items-start justify-between gap-3 sm:flex-row">
+      <div class="min-w-0 flex-1">
         <h2 class="flex items-center gap-2 font-heading text-lg font-bold text-foreground-950">
           <i class="${confirmed ? 'ri-qr-code-line text-primary-600' : isCancelled ? 'ri-close-circle-line text-rose-700' : isApprovedWaitingDeposit ? 'ri-bank-card-line text-accent-600' : 'ri-time-line text-accent-600'}" aria-hidden="true"></i>
           ${confirmed ? 'Vé QR của bạn' : isCancelled ? 'Đơn đặt sân đã bị hủy' : isApprovedWaitingDeposit ? 'Chủ sân đã duyệt — Chuyển khoản cọc' : 'Yêu cầu đặt sân'}
@@ -74,7 +74,7 @@ if (b) {
                 : 'Yêu cầu đặt sân đang chờ chủ sân duyệt. Khi chủ sân duyệt, hệ thống sẽ mở mã VietQR để bạn chuyển cọc.'}
         </p>
       </div>
-      <span class="inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-semibold ${confirmed ? 'border-primary-200 bg-primary-50 text-primary-700' : isCancelled ? 'st-cancelled' : isApprovedWaitingDeposit ? 'border-accent-300 bg-accent-50 text-accent-900 animate-pulse' : 'border-accent-300 bg-accent-50 text-accent-900'}">
+      <span class="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-[11px] font-semibold ${confirmed ? 'border-primary-200 bg-primary-50 text-primary-700' : isCancelled ? 'st-cancelled' : isApprovedWaitingDeposit ? 'border-accent-300 bg-accent-50 text-accent-900 animate-pulse' : 'border-accent-300 bg-accent-50 text-accent-900'}">
         <i class="${confirmed ? 'ri-checkbox-circle-fill' : isCancelled ? 'ri-close-circle-fill' : isApprovedWaitingDeposit ? 'ri-time-fill' : 'ri-time-line animate-pulse'}" aria-hidden="true"></i>
         ${confirmed ? 'Chủ sân đã duyệt – Sân đã giữ' : isCancelled ? esc(cancelActorText) : isApprovedWaitingDeposit ? (expired ? 'Đã hết giờ chuyển cọc' : `Chờ cọc (<span data-countdown="${esc(b.holdExpiresAt || '')}">${formatCountdown(secondsLeft)}</span>)`) : 'Chờ chủ sân duyệt đơn'}
       </span>

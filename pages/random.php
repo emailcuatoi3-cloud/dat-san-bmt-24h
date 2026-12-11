@@ -25,14 +25,12 @@ function () {
 
     <!-- CHIA ĐỘI -->
     <section id="chia-doi" class="rounded-lg border border-background-200 bg-background-100 p-5 md:p-6">
-      <div class="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <span class="inline-flex items-center gap-1.5 rounded-full bg-secondary-50 px-2.5 py-1 text-[11px] font-bold uppercase tracking-wide text-secondary-900"><i class="ri-group-line" aria-hidden="true"></i>Chia đội ngẫu nhiên</span>
-          <h2 class="mt-2.5 font-heading text-lg font-bold text-foreground-950">Chia đội bóng &amp; ghép cặp cầu lông</h2>
-          <p class="mt-1.5 text-sm leading-relaxed text-foreground-600">Dán danh sách thành viên, chọn kiểu chia và bấm chia đội. Kết quả xáo trộn hoàn toàn ngẫu nhiên, không trùng người.</p>
-        </div>
-        <span id="player-count" class="rounded-md bg-background-50 px-2.5 py-1.5 text-[11px] font-semibold text-foreground-600"></span>
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <span class="inline-flex items-center gap-1.5 rounded-full bg-secondary-50 px-2.5 py-1 text-[11px] font-bold uppercase tracking-wide text-secondary-900"><i class="ri-group-line" aria-hidden="true"></i>Chia đội ngẫu nhiên</span>
+        <span id="player-count" class="shrink-0 whitespace-nowrap rounded-md bg-background-50 px-2.5 py-1.5 text-[11px] font-semibold text-foreground-600"></span>
       </div>
+      <h2 class="mt-2.5 font-heading text-lg font-bold text-foreground-950">Chia đội bóng &amp; ghép cặp cầu lông</h2>
+      <p class="mt-1.5 text-sm leading-relaxed text-foreground-600">Dán danh sách thành viên, chọn kiểu chia và bấm chia đội. Kết quả xáo trộn hoàn toàn ngẫu nhiên, không trùng người.</p>
       <div class="mt-4 inline-flex items-center gap-1 rounded-full bg-background-50 p-1" id="split-modes"></div>
       <div class="mt-4 flex flex-wrap items-center justify-between gap-2">
         <label for="team-names" class="text-xs font-semibold uppercase tracking-wide text-foreground-500">Danh sách thành viên (mỗi dòng hoặc cách nhau bằng dấu phẩy)</label>
@@ -79,14 +77,12 @@ function () {
 
     <!-- GHÉP ĐỘI & BẮT CẶP ĐỐI THỦ NGẪU NHIÊN (THỬ NGHIỆM) -->
     <section id="ghep-doi" class="rounded-lg border border-primary-200 bg-background-100 p-5 md:p-6 shadow-sm">
-      <div class="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <span class="inline-flex items-center gap-1.5 rounded-full bg-primary-50 px-2.5 py-1 text-[11px] font-bold uppercase tracking-wide text-primary-700"><i class="ri-sword-line" aria-hidden="true"></i>Ghép đội &amp; Bắt cặp đối thủ (Thử nghiệm)</span>
-          <h2 class="mt-2.5 font-heading text-lg font-bold text-foreground-950">Bắt cặp giao lưu ngẫu nhiên giữa các đội</h2>
-          <p class="mt-1.5 text-sm leading-relaxed text-foreground-600">Đội bạn đang thiếu đối thủ cọ xát? Nhập tên đội và số lượng thành viên, hệ thống sẽ tự động ghép cặp ngẫu nhiên với một đội đối thủ phù hợp tại Buôn Ma Thuột.</p>
-        </div>
-        <span class="inline-flex items-center gap-1 rounded-md bg-accent-50 px-2.5 py-1 text-xs font-semibold text-accent-800"><i class="ri-flask-line" aria-hidden="true"></i>Tính năng thử nghiệm</span>
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <span class="inline-flex items-center gap-1.5 rounded-full bg-primary-50 px-2.5 py-1 text-[11px] font-bold uppercase tracking-wide text-primary-700"><i class="ri-sword-line" aria-hidden="true"></i>Ghép đội &amp; Bắt cặp đối thủ (Thử nghiệm)</span>
+        <span class="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md bg-accent-50 px-2.5 py-1 text-xs font-semibold text-accent-800"><i class="ri-flask-line" aria-hidden="true"></i>Tính năng thử nghiệm</span>
       </div>
+      <h2 class="mt-2.5 font-heading text-lg font-bold text-foreground-950">Bắt cặp giao lưu ngẫu nhiên giữa các đội</h2>
+      <p class="mt-1.5 text-sm leading-relaxed text-foreground-600">Đội bạn đang thiếu đối thủ cọ xát? Nhập tên đội và số lượng thành viên, hệ thống sẽ tự động ghép cặp ngẫu nhiên với một đội đối thủ phù hợp tại Buôn Ma Thuột.</p>
 
       <form id="match-form" class="mt-5 space-y-4" novalidate>
         <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -168,8 +164,8 @@ function () {
     </section>
 
     <div class="flex flex-col items-start justify-between gap-3 rounded-lg border border-background-200 bg-background-100 p-5 sm:flex-row sm:items-center">
-      <div><p class="font-heading text-base font-bold text-foreground-950">Đã chọn được sân ưng ý?</p><p class="mt-1 text-sm text-foreground-600">Giữ chỗ ngay trong 3 bước, không cần tạo tài khoản, khung giờ được tạm giữ 10 phút.</p></div>
-      <div class="flex flex-wrap gap-2">
+      <div class="min-w-0 flex-1"><p class="font-heading text-base font-bold text-foreground-950">Đã chọn được sân ưng ý?</p><p class="mt-1 text-sm text-foreground-600">Giữ chỗ ngay trong 3 bước, không cần tạo tài khoản, khung giờ được tạm giữ 10 phút.</p></div>
+      <div class="flex shrink-0 flex-wrap gap-2">
         <a href="<?= url('/dat-san') ?>" class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-primary-500 px-4 py-2.5 text-sm font-bold text-white transition-colors hover:bg-primary-600"><i class="ri-calendar-check-line" aria-hidden="true"></i>Đặt sân ngay</a>
         <a href="<?= url('/ban-do') ?>" class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-background-300 bg-background-200 px-4 py-2.5 text-sm font-semibold text-foreground-950 transition-colors hover:border-primary-400 hover:text-primary-800"><i class="ri-map-2-line" aria-hidden="true"></i>Xem bản đồ sân</a>
       </div>

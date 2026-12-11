@@ -1234,7 +1234,7 @@ run_api([
 
     // ---------------- Khuyến mãi ----------------
     'promotions' => function () {
-        need('content', 'promotions');
+        need('promotions');
         $uses = q_all("SELECT code, promo_code, discount_amount, total_price, customer_name, court_name, booking_date, status, created_at FROM bookings WHERE promo_code IS NOT NULL ORDER BY created_at DESC");
         return [
             'promotions' => array_map('map_promotion', q_all('SELECT * FROM promotions ORDER BY updated_at DESC')),
@@ -1244,7 +1244,7 @@ run_api([
     },
 
     'promotion_status' => function () {
-        need('content', 'promotions');
+        need('promotions');
         $p = q_one('SELECT * FROM promotions WHERE id = ?', [in_str('id')]) ?: fail('Không tìm thấy mã.');
         $status = in_str('status') === 'paused' ? 'paused' : 'active';
         q('UPDATE promotions SET status = ? WHERE id = ?', [$status, $p['id']]);

@@ -12,7 +12,12 @@ $meta = [
     'bookings' => ['Quản lý đơn đặt sân', 'Theo dõi toàn bộ đơn đặt sân của khách, duyệt hoặc từ chối đơn còn chờ xử lý.'],
     'payments' => ['Thanh toán & đối soát', 'Giao dịch toàn hệ thống, đối soát & chuyển tiền chủ sân và xử lý yêu cầu hoàn tiền.'],
     'moderation' => ['Đánh giá, khiếu nại & liên hệ', 'Kiểm duyệt đánh giá công khai, xử lý khiếu nại vi phạm và phản hồi đơn liên hệ từ khách hàng.'],
+<<<<<<< HEAD
     'content' => ['Nội dung & khuyến mãi', 'Biên tập banner, tin tức, FAQ, chính sách, mã giảm giá và vòng quay ưu đãi toàn hệ thống.'],
+=======
+    'content' => ['Quản lý nội dung', 'Biên tập banner, tin tức, câu hỏi thường gặp (FAQ) và chính sách hiển thị trên toàn hệ thống.'],
+    'promotions' => ['Quản lý mã giảm giá', 'Quản lý mã giảm giá toàn hệ thống, theo dõi lượt sử dụng, ngân sách đã giảm và doanh thu mang lại.'],
+>>>>>>> f3c5ac2942cf4757d2fba157cfce51ba7dcdc161
     'categories' => ['Danh mục', 'Quản lý loại sân (môn thể thao), tiện ích sân và khu vực hiển thị.'],
     'reports' => ['Báo cáo doanh thu', 'Thống kê doanh thu toàn hệ thống theo thời gian, chủ sân, sân và bộ môn; xuất Excel.'],
     'ai' => ['Quản lý AI · Cấu hình chatbot', 'Thiết lập trợ lý AI tư vấn khách hàng, lời chào, gợi ý nhanh và kịch bản hỏi – đáp tự động.'],
@@ -21,12 +26,15 @@ $meta = [
 $tabAliases = [
     'owners' => ['accounts', 'owners'],
     'invoices' => ['payments', 'transactions'],
-    'promotions' => ['content', 'promotions'],
     'audit' => ['settings', 'audit'],
 ];
 $allowed = $access['allowed'];
 $rawTab = $_GET['tab'] ?? 'overview';
 $subTab = $_GET['sub'] ?? '';
+if ($rawTab === 'content' && $subTab === 'promotions') {
+    $rawTab = 'promotions';
+    $subTab = '';
+}
 if (isset($tabAliases[$rawTab])) {
     [$tab, $subTab] = $tabAliases[$rawTab];
 } else {
@@ -42,7 +50,7 @@ foreach (ADMIN_MODULES as $m) {
 }
 $adminGroupsRaw = [
     ['Vận hành', ['overview', 'accounts', 'courts', 'bookings', 'payments']],
-    ['Kiểm duyệt & nội dung', ['moderation', 'content', 'categories']],
+    ['Kiểm duyệt & nội dung', ['moderation', 'content', 'promotions', 'categories']],
     ['Hệ thống & báo cáo', ['reports', 'ai', 'settings']],
 ];
 $adminGroups = [];
@@ -96,8 +104,7 @@ render_page([
           <p class="truncate text-xs" style="color:#6ee7b7"><?= e($access['roleName']) ?></p>
         </div>
       </div>
-      <a href="<?= url('/chu-san') ?>" class="mt-3 flex items-center gap-2 text-xs font-semibold" style="color:rgba(167,243,208,0.85)"><i class="ri-store-2-line" aria-hidden="true"></i>Kênh chủ sân</a>
-      <a href="<?= url('/') ?>" class="mt-2 flex items-center gap-2 text-xs font-semibold" style="color:rgba(167,243,208,0.75)"><i class="ri-arrow-left-line" aria-hidden="true"></i>Về trang khách hàng</a>
+      <a href="<?= url('/') ?>" class="mt-3 flex items-center gap-2 text-xs font-semibold" style="color:rgba(167,243,208,0.75)"><i class="ri-arrow-left-line" aria-hidden="true"></i>Về trang khách hàng</a>
     </div>
   </aside>
 
@@ -144,7 +151,6 @@ render_page([
             </div>
           </div>
         </div>
-        <a href="<?= url('/chu-san') ?>" class="hidden items-center gap-1.5 rounded-md border border-primary-300 bg-primary-50 px-3 py-2 text-sm font-semibold text-primary-800 hover:border-primary-400 hover:bg-primary-100 md:inline-flex"><i class="ri-store-2-line" aria-hidden="true"></i>Kênh chủ sân</a>
         <a href="<?= url('/') ?>" target="_blank" class="hidden items-center gap-1.5 rounded-md border border-background-300 bg-background-100 px-3 py-2 text-sm font-semibold text-foreground-800 hover:border-primary-400 hover:bg-background-200 hover:text-primary-700 md:inline-flex"><i class="ri-external-link-line" aria-hidden="true"></i>Xem website</a>
         <button type="button" data-logout class="flex h-9 w-9 items-center justify-center rounded-md border border-background-300 bg-background-100 text-foreground-700 hover:border-accent-400 hover:bg-accent-50/20 hover:text-accent-600" aria-label="Đăng xuất" title="Đăng xuất"><i class="ri-logout-box-r-line text-lg" aria-hidden="true"></i></button>
       </div>
@@ -154,12 +160,12 @@ render_page([
       <?php if ($denied): ?>
         <div class="mb-5 flex items-start gap-2 rounded-lg border border-accent-300 bg-accent-50 px-4 py-3 text-sm text-accent-800"><i class="ri-lock-line mt-0.5" aria-hidden="true"></i>Bộ quyền "<?= e($access['roleName']) ?>" chưa được cấp quyền cho mục bạn vừa mở. Đã chuyển về mục được phép.</div>
       <?php endif; ?>
-      <div class="mb-5 flex flex-wrap items-end justify-between gap-3">
-        <div>
+      <div class="mb-5 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <div class="min-w-0 flex-1">
           <h1 class="font-heading text-2xl font-extrabold text-foreground-950 md:text-3xl"><?= $meta[$tab][0] ?></h1>
-          <p class="mt-1.5 max-w-2xl text-sm leading-relaxed text-foreground-600"><?= $meta[$tab][1] ?></p>
+          <p class="mt-1.5 text-sm leading-relaxed text-foreground-600"><?= $meta[$tab][1] ?></p>
         </div>
-        <div id="owner-actions" class="flex flex-wrap items-center gap-2"></div>
+        <div id="owner-actions" class="flex shrink-0 flex-wrap items-center gap-2"></div>
       </div>
       <div id="owner-main"></div>
     </main>

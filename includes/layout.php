@@ -752,7 +752,7 @@ function section_heading(string $title, string $eyebrow = '', string $descriptio
     $center = $align === 'center';
     ?>
 <div class="flex flex-col gap-4 <?= $center ? 'items-center text-center' : 'md:flex-row md:items-end md:justify-between' ?>">
-  <div class="max-w-2xl">
+  <div class="min-w-0<?= $center ? '' : ' flex-1' ?>">
     <?php if ($eyebrow): ?><span class="inline-flex items-center gap-2 rounded-full bg-primary-50 px-3 py-1 text-xs font-semibold uppercase tracking-wide text-primary-700 mb-3"><span class="w-1.5 h-1.5 rounded-full bg-primary-500"></span><?= e($eyebrow) ?></span><?php endif; ?>
     <h2 class="text-2xl md:text-3xl font-bold text-foreground-950"><?= e($title) ?></h2>
     <?php if ($description): ?><p class="mt-3 text-sm md:text-base text-foreground-600 leading-relaxed"><?= e($description) ?></p><?php endif; ?>

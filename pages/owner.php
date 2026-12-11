@@ -200,17 +200,17 @@ render_page([
     </header>
 
     <main class="mx-auto w-full max-w-[1180px] px-4 py-6 md:px-6 md:py-8">
-      <div class="mb-5 flex flex-wrap items-end justify-between gap-3">
-        <div>
+      <div class="mb-5 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <div class="min-w-0 flex-1">
           <?php if ($tab === 'overview' && $subTab === 'reports'): ?>
             <h1 class="flex items-center gap-2.5 font-heading text-2xl font-extrabold text-foreground-950 md:text-3xl"><i class="ri-bar-chart-box-fill text-primary-500" aria-hidden="true"></i>Thống kê &amp; Báo cáo</h1>
             <p class="mt-1 text-sm text-foreground-600">Tổng quan hiệu quả kinh doanh</p>
           <?php else: ?>
             <h1 class="font-heading text-2xl font-extrabold text-foreground-950 md:text-3xl"><?= $meta[$tab][0] ?></h1>
-            <p class="mt-1.5 max-w-2xl text-sm leading-relaxed text-foreground-600"><?= $meta[$tab][1] ?></p>
+            <p class="mt-1.5 text-sm leading-relaxed text-foreground-600"><?= $meta[$tab][1] ?></p>
           <?php endif; ?>
         </div>
-        <div id="owner-actions" class="flex flex-wrap items-center gap-2"></div>
+        <div id="owner-actions" class="flex shrink-0 flex-wrap items-center gap-2"></div>
       </div>
       <div id="owner-main"><?= '' ?></div>
     </main>

@@ -138,12 +138,12 @@ function renderReviews() {
   const headerAction = rv.loading
     ? ''
     : canReview
-      ? `<button type="button" data-write-review class="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md bg-primary-500 px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-primary-600"><i class="ri-star-smile-line" aria-hidden="true"></i>Viết đánh giá</button>`
+      ? `<button type="button" data-write-review class="inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md bg-primary-500 px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-primary-600"><i class="ri-star-smile-line" aria-hidden="true"></i>Viết đánh giá</button>`
       : elg?.alreadyReviewed
-        ? `<span class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-primary-200 bg-primary-50 px-3.5 py-2 text-xs font-semibold text-primary-800"><i class="ri-checkbox-circle-line" aria-hidden="true"></i>Bạn đã đánh giá sân này</span>`
+        ? `<span class="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-primary-200 bg-primary-50 px-3.5 py-2 text-xs font-semibold text-primary-800"><i class="ri-checkbox-circle-line" aria-hidden="true"></i>Bạn đã đánh giá sân này</span>`
         : elg?.hasUpcoming
-          ? `<span class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-secondary-200 bg-secondary-50 px-3.5 py-2 text-xs font-medium text-secondary-900"><i class="ri-time-line" aria-hidden="true"></i>Mở đánh giá sau giờ chơi</span>`
-          : `<span class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-background-300 bg-background-50 px-3.5 py-2 text-xs font-medium text-foreground-600"><i class="ri-lock-line" aria-hidden="true"></i>Cần trải nghiệm sân để đánh giá</span>`;
+          ? `<span class="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-secondary-200 bg-secondary-50 px-3.5 py-2 text-xs font-medium text-secondary-900"><i class="ri-time-line" aria-hidden="true"></i>Mở đánh giá sau giờ chơi</span>`
+          : `<span class="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-background-300 bg-background-50 px-3.5 py-2 text-xs font-medium text-foreground-600"><i class="ri-lock-line" aria-hidden="true"></i>Cần trải nghiệm sân để đánh giá</span>`;
 
   const viewerNotice = !rv.loading && elg && !canReview
     ? elg.alreadyReviewed
@@ -156,8 +156,8 @@ function renderReviews() {
     : '';
 
   $('#reviews').innerHTML = `
-    <div class="flex flex-wrap items-start justify-between gap-3">
-      <div class="min-w-0">
+    <div class="flex flex-col items-start justify-between gap-3 sm:flex-row">
+      <div class="min-w-0 flex-1">
         <h2 class="font-heading text-base font-bold text-foreground-950">Đánh giá từ khách hàng</h2>
         <p class="mt-1.5 text-xs leading-relaxed text-foreground-500">Chỉ khách hàng đã đặt sân và hoàn thành lượt chơi tại ${esc(court.name)} mới có thể gửi đánh giá. Mọi người đều có thể xem toàn bộ nhận xét thực tế bên dưới.</p>
       </div>
@@ -217,11 +217,11 @@ function renderReviews() {
       : ''
     }
     ${!rv.loading && !has && !rv.error
-      ? `<div class="mt-4 rounded-md border border-dashed border-background-300 bg-background-50 px-4 py-6 text-center"><span class="mx-auto flex h-11 w-11 items-center justify-center rounded-full bg-white text-foreground-400"><i class="ri-chat-3-line text-xl" aria-hidden="true"></i></span><p class="mt-2.5 text-sm font-semibold text-foreground-900">Sân này chưa có đánh giá nào</p><p class="mx-auto mt-1 max-w-md text-xs leading-relaxed text-foreground-500">${canReview ? `Bạn đã trải nghiệm tại ${esc(court.name)}! Hãy là người đầu tiên chia sẻ cảm nhận về sân cho cộng đồng cùng xem.` : `Chỉ khách hàng đã đặt sân và hoàn thành lượt chơi tại ${esc(court.name)} mới có thể gửi đánh giá đầu tiên.`}</p>${canReview ? `<button type="button" data-write-review class="mt-3 inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-primary-300 bg-white px-3.5 py-2 text-xs font-semibold text-primary-700 transition-colors hover:bg-primary-50"><i class="ri-edit-2-line" aria-hidden="true"></i>Đánh giá sân này</button>` : `<a href="${url(`/dat-san/${court.slug}`)}" class="mt-3 inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-primary-500 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-primary-600"><i class="ri-calendar-check-line" aria-hidden="true"></i>Đặt sân để trải nghiệm</a>`}</div>`
+      ? `<div class="mt-4 rounded-md border border-dashed border-background-300 bg-background-50 px-4 py-6 text-center"><span class="mx-auto flex h-11 w-11 items-center justify-center rounded-full bg-white text-foreground-400"><i class="ri-chat-3-line text-xl" aria-hidden="true"></i></span><p class="mt-2.5 text-sm font-semibold text-foreground-900">Sân này chưa có đánh giá nào</p><p class="mx-auto mt-1 text-xs leading-relaxed text-foreground-500">${canReview ? `Bạn đã trải nghiệm tại ${esc(court.name)}! Hãy là người đầu tiên chia sẻ cảm nhận về sân cho cộng đồng cùng xem.` : `Chỉ khách hàng đã đặt sân và hoàn thành lượt chơi tại ${esc(court.name)} mới có thể gửi đánh giá đầu tiên.`}</p>${canReview ? `<button type="button" data-write-review class="mt-3 inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-primary-300 bg-white px-3.5 py-2 text-xs font-semibold text-primary-700 transition-colors hover:bg-primary-50"><i class="ri-edit-2-line" aria-hidden="true"></i>Đánh giá sân này</button>` : `<a href="${url(`/dat-san/${court.slug}`)}" class="mt-3 inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-primary-500 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-primary-600"><i class="ri-calendar-check-line" aria-hidden="true"></i>Đặt sân để trải nghiệm</a>`}</div>`
       : ''
     }
     ${!rv.loading && has && filtered.length === 0
-      ? `<div class="mt-4 rounded-md border border-dashed border-background-300 bg-background-50 px-4 py-5 text-center"><span class="mx-auto flex h-10 w-10 items-center justify-center rounded-full bg-white text-foreground-400"><i class="ri-filter-off-line text-lg" aria-hidden="true"></i></span><p class="mt-2 text-sm font-semibold text-foreground-900">Chưa có đánh giá nào khớp bộ lọc</p><p class="mx-auto mt-1 max-w-md text-xs leading-relaxed text-foreground-500">Thử chọn số sao khác hoặc bỏ bớt tiêu chí để xem thêm cảm nhận của khách tại ${esc(court.name)}.</p><button type="button" data-reset-filter class="mt-3 inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-primary-300 bg-white px-3.5 py-2 text-xs font-semibold text-primary-700 transition-colors hover:bg-primary-50"><i class="ri-refresh-line" aria-hidden="true"></i>Xem tất cả đánh giá</button></div>`
+      ? `<div class="mt-4 rounded-md border border-dashed border-background-300 bg-background-50 px-4 py-5 text-center"><span class="mx-auto flex h-10 w-10 items-center justify-center rounded-full bg-white text-foreground-400"><i class="ri-filter-off-line text-lg" aria-hidden="true"></i></span><p class="mt-2 text-sm font-semibold text-foreground-900">Chưa có đánh giá nào khớp bộ lọc</p><p class="mx-auto mt-1 text-xs leading-relaxed text-foreground-500">Thử chọn số sao khác hoặc bỏ bớt tiêu chí để xem thêm cảm nhận của khách tại ${esc(court.name)}.</p><button type="button" data-reset-filter class="mt-3 inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-primary-300 bg-white px-3.5 py-2 text-xs font-semibold text-primary-700 transition-colors hover:bg-primary-50"><i class="ri-refresh-line" aria-hidden="true"></i>Xem tất cả đánh giá</button></div>`
       : ''
     }
     ${!rv.loading && visible.length
