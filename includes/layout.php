@@ -82,7 +82,8 @@ function render_head(array $opt): void
   <link rel="stylesheet" href="<?= asset('vendor/remixicon/remixicon.css') ?>">
   <link rel="stylesheet" href="<?= asset('css/app.css') ?>">
   <style>
-    .hdr-desktop-nav { display: none; }
+    .hdr-desktop-nav { display: none; overflow-x: auto; scrollbar-width: none; }
+    .hdr-desktop-nav::-webkit-scrollbar { display: none; }
     .hdr-desktop-actions { display: none; }
     .hdr-mobile-actions { display: flex; }
     .hdr-mobile-cta { display: none; }
@@ -92,7 +93,7 @@ function render_head(array $opt): void
     .hdr-search-icon { display: flex; }
     .hdr-wide-only { display: none; }
     .hdr-compact-only { display: inline; }
-    .hdr-search-input { width: 92px; }
+    .hdr-search-input { width: 96px; }
     @media (min-width: 400px) {
       .hdr-mobile-notif { display: flex; }
     }
@@ -102,32 +103,48 @@ function render_head(array $opt): void
     }
     @media (min-width: 1240px) {
       .hdr-desktop-nav { display: flex; }
-      .hdr-desktop-actions { display: flex; }
+      .hdr-desktop-actions { display: flex; gap: 0.25rem; }
       .hdr-mobile-actions { display: none; }
       .hdr-brand-sub { display: none; }
       #mobile-menu { display: none !important; }
-      #site-header nav { justify-content: flex-start; gap: 0.125rem; }
-      #site-header nav > a, #site-header nav > button { padding-left: 0.45rem; padding-right: 0.45rem; font-size: 0.8125rem; }
+      #site-header .hdr-inner { padding-left: 0.75rem; padding-right: 0.75rem; gap: 0.5rem; }
+      #site-header .hdr-brand { gap: 0.5rem; }
+      #site-header .hdr-brand-logo { width: 2.25rem; height: 2.25rem; }
+      #site-header .hdr-brand-title { font-size: 0.875rem; }
+      #site-header nav.hdr-desktop-nav { justify-content: flex-start; gap: 0.0625rem; }
+      #site-header nav.hdr-desktop-nav > a, #site-header nav.hdr-desktop-nav > button { padding: 0.375rem 0.375rem; font-size: 0.8125rem; }
+      #site-header .hdr-role-chip { padding: 0.3rem 0.55rem; font-size: 0.75rem; }
+      #site-header .hdr-login-btn { padding: 0.3rem 0.45rem; gap: 0.375rem; font-size: 0.8125rem; }
+      #site-header .hdr-cta-btn { padding: 0.4rem 0.65rem; font-size: 0.8125rem; }
     }
     @media (min-width: 1380px) {
-      #site-header nav { justify-content: flex-start; justify-content: safe center; gap: 0.125rem; }
-      #site-header nav > a, #site-header nav > button { padding-left: 0.5rem; padding-right: 0.5rem; font-size: 0.8125rem; }
+      #site-header .hdr-inner { padding-left: 1rem; padding-right: 1rem; gap: 0.625rem; }
+      #site-header .hdr-brand { gap: 0.625rem; }
+      #site-header .hdr-brand-logo { width: 2.75rem; height: 2.75rem; }
+      #site-header .hdr-brand-title { font-size: 1rem; }
+      #site-header nav.hdr-desktop-nav { justify-content: flex-start; justify-content: safe center; gap: 0.125rem; }
+      #site-header nav.hdr-desktop-nav > a, #site-header nav.hdr-desktop-nav > button { padding: 0.5rem 0.5rem; font-size: 0.8125rem; }
+      #site-header .hdr-role-chip { padding: 0.375rem 0.625rem; font-size: 0.75rem; }
+      #site-header .hdr-login-btn { padding: 0.375rem 0.625rem; gap: 0.5rem; font-size: 0.875rem; }
+      #site-header .hdr-cta-btn { padding: 0.5rem 0.875rem; font-size: 0.875rem; }
     }
-    @media (min-width: 1420px) {
+    @media (min-width: 1480px) {
       .hdr-search-form { display: block; }
       .hdr-search-icon { display: none; }
-      .hdr-search-input { width: 96px; }
+      .hdr-search-input { width: 110px; }
     }
-    @media (min-width: 1520px) {
+    @media (min-width: 1560px) {
       .hdr-wide-only { display: inline-block; }
       .hdr-compact-only { display: none; }
-      .hdr-search-input { width: 108px; }
+      .hdr-search-input { width: 124px; }
     }
-    @media (min-width: 1660px) {
+    @media (min-width: 1680px) {
       .hdr-brand-sub { display: block; }
+      #site-header .hdr-brand-logo { width: 3rem; height: 3rem; }
+      #site-header .hdr-brand-title { font-size: 1.125rem; }
       .hdr-search-input { width: 156px; }
-      #site-header nav { justify-content: flex-start; justify-content: safe center; gap: 0.25rem; }
-      #site-header nav > a, #site-header nav > button { padding-left: 0.625rem; padding-right: 0.625rem; font-size: 0.875rem; }
+      #site-header nav.hdr-desktop-nav { justify-content: flex-start; justify-content: safe center; gap: 0.25rem; }
+      #site-header nav.hdr-desktop-nav > a, #site-header nav.hdr-desktop-nav > button { padding-left: 0.625rem; padding-right: 0.625rem; font-size: 0.875rem; }
     }
   </style>
   <script>
@@ -319,14 +336,14 @@ function render_site_header(bool $tr): void
     $contactActive = strpos($path, '/lien-he') === 0;
     ?>
 <header id="site-header" <?= tcls($tr, 'bg-transparent border-b border-white/10', 'bg-background-50/80 backdrop-blur-md border-b border-background-200', 'fixed left-0 right-0 z-50 transition-all duration-300') ?> style="<?= $imp ? 'top: var(--ghost-banner-height, 44px);' : 'top: 0;' ?>" <?= $tr ? 'data-transparent="1"' : '' ?>>
-  <div class="w-full px-3 xl:px-4 h-[72px] flex items-center justify-between gap-2">
-    <a href="<?= url('/') ?>" class="flex items-center gap-2.5 sm:gap-3 shrink-0 group py-1" aria-label="Đặt Sân BMT 24H - Trang chủ">
+  <div class="hdr-inner w-full px-3 xl:px-4 h-[72px] flex items-center justify-between gap-2">
+    <a href="<?= url('/') ?>" class="hdr-brand flex items-center gap-2.5 sm:gap-3 shrink-0 group py-1" aria-label="Đặt Sân BMT 24H - Trang chủ">
       <div class="relative flex items-center justify-center shrink-0">
-        <img src="<?= site_logo() ?>" alt="Logo Đặt Sân BMT 24H" class="w-11 h-11 md:w-12 md:h-12 rounded-xl object-contain drop-shadow-md transition-all duration-300 group-hover:scale-105 group-hover:drop-shadow-lg">
+        <img src="<?= site_logo() ?>" alt="Logo Đặt Sân BMT 24H" class="hdr-brand-logo w-11 h-11 md:w-12 md:h-12 rounded-xl object-contain drop-shadow-md transition-all duration-300 group-hover:scale-105 group-hover:drop-shadow-lg">
       </div>
       <div class="flex flex-col justify-center leading-tight">
         <div class="flex items-center gap-1.5">
-          <span data-i18n-en="BMT BOOKING" <?= tcls($tr, 'text-white', 'text-foreground-950', 'font-heading text-sm sm:text-base md:text-lg font-black tracking-tight leading-none whitespace-nowrap group-hover:text-primary-400 transition-colors') ?>>ĐẶT SÂN BMT</span>
+          <span data-i18n-en="BMT BOOKING" <?= tcls($tr, 'text-white', 'text-foreground-950', 'hdr-brand-title font-heading text-sm sm:text-base md:text-lg font-black tracking-tight leading-none whitespace-nowrap group-hover:text-primary-400 transition-colors') ?>>ĐẶT SÂN BMT</span>
           <span class="inline-flex items-center justify-center rounded-md bg-gradient-to-r from-primary-500 to-emerald-500 px-1.5 py-0.5 text-[10px] md:text-xs font-black tracking-wider text-white shadow-sm ring-1 ring-white/20">24H</span>
         </div>
         <span data-i18n-en="BUON MA THUOT SPORTS BOOKING" class="hdr-brand-sub mt-0.5 text-[10px] md:text-[11px] font-semibold text-primary-400 tracking-wider whitespace-nowrap">ĐẶT SÂN THỂ THAO BUÔN MA THUỘT</span>
@@ -368,7 +385,7 @@ function render_site_header(bool $tr): void
     <?php endforeach; ?>
 
     <div class="hdr-desktop-actions items-center gap-1 shrink-0">
-      <?php $chip = 'flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1.5 text-xs font-semibold transition-colors'; ?>
+      <?php $chip = 'hdr-role-chip flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1.5 text-xs font-semibold transition-colors'; ?>
       <?php if ($isAdmin): ?>
         <a href="<?= url($imp ? '/thoat-gia-lap' : '/quan-tri') ?>" title="Quản trị hệ thống" <?= tcls($tr, 'border-white/40 text-white hover:border-white hover:bg-white/15', 'border-accent-300 bg-accent-50 text-accent-800 hover:border-accent-400 hover:bg-accent-100', $chip) ?>>
           <i class="ri-shield-user-line text-sm" aria-hidden="true"></i>
@@ -472,12 +489,12 @@ function render_site_header(bool $tr): void
         $curFull = !in_array($curPath, $authPages, true) ? $curPath . (!empty($_SERVER['QUERY_STRING']) ? '?' . $_SERVER['QUERY_STRING'] : '') : '';
         $headerLoginUrl = url('/dang-nhap' . ($curFull && $curFull !== '/' ? '?redirect=' . urlencode($curFull) : ''));
         ?>
-        <a href="<?= $headerLoginUrl ?>" <?= tcls($tr, 'text-white hover:bg-white/15', 'text-foreground-800 hover:bg-background-100', 'flex items-center gap-2 rounded-md py-1.5 px-2.5 transition-colors') ?>>
+        <a href="<?= $headerLoginUrl ?>" <?= tcls($tr, 'text-white hover:bg-white/15', 'text-foreground-800 hover:bg-background-100', 'hdr-login-btn flex items-center gap-2 rounded-md py-1.5 px-2.5 transition-colors') ?>>
           <span class="flex h-7 w-7 items-center justify-center rounded-full bg-secondary-500 text-background-950"><i class="ri-user-line text-sm" aria-hidden="true"></i></span>
-          <span class="whitespace-nowrap text-sm font-semibold">Đăng nhập</span>
+          <span class="whitespace-nowrap font-semibold">Đăng nhập</span>
         </a>
       <?php endif; ?>
-      <a href="<?= url('/dat-san') ?>" class="whitespace-nowrap rounded-md bg-primary-500 px-3.5 py-2 text-sm font-semibold text-white transition-colors hover:bg-primary-600">Đặt sân</a>
+      <a href="<?= url('/dat-san') ?>" class="hdr-cta-btn whitespace-nowrap rounded-md bg-primary-500 px-3.5 py-2 text-sm font-semibold text-white transition-colors hover:bg-primary-600">Đặt sân</a>
     </div>
 
     <div class="hdr-mobile-actions items-center gap-1.5 shrink-0">

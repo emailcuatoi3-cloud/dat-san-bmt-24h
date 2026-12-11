@@ -2334,12 +2334,20 @@ async function renderWheelManagement() {
                   return `<tr>
                     <td class="px-3 py-2.5 text-xs text-foreground-500">${index + 1}</td>
                     <td class="px-3 py-2.5"><span class="inline-flex items-center gap-1.5 rounded px-2 py-0.5 font-mono text-[11px] font-bold text-white" style="background:linear-gradient(135deg,${esc(prize.color)},${esc(prize.colorDark)})">${esc(prize.code)}</span></td>
-                    <td class="px-3 py-2.5 text-xs font-medium text-foreground-900">${esc(prize.title)}</td>
+                    <td class="px-3 py-2.5 text-xs font-medium text-foreground-900">
+                      <p class="font-semibold text-foreground-950">${esc(prize.title)}</p>
+                      <p class="mt-0.5 text-[11px] text-foreground-500">${esc(prize.type === 'percent' ? `Giảm ${prize.value}%` : prize.type === 'amount' ? `Giảm ${money(prize.value)}` : 'Quà tặng')}${prize.minOrder > 0 ? ` · Đơn từ ${money(prize.minOrder)}` : ''}${prize.desc ? ` · ${esc(prize.desc)}` : ''}</p>
+                    </td>
                     <td class="px-3 py-2.5"><input data-prize-index="${index}" data-field="short" type="text" maxlength="18" required value="${esc(prize.short)}" style="width:150px" class="${INPUT.replace('w-full', '')} !py-1.5 text-xs"></td>
                     <td class="px-3 py-2.5"><input data-prize-index="${index}" data-field="weight" type="number" min="0" max="10000" step="1" required value="${prize.weight}" style="width:100px" class="${INPUT.replace('w-full', '')} !py-1.5 text-xs"></td>
                     <td class="px-3 py-2.5 text-xs font-semibold text-foreground-900 whitespace-nowrap" data-wheel-pct="${index}">${pct}%</td>
                     <td class="px-3 py-2.5"><input data-prize-index="${index}" data-field="active" type="checkbox" class="h-4 w-4 cursor-pointer accent-emerald-600" ${prize.active ? 'checked' : ''}></td>
-                    <td class="px-3 py-2.5"><button type="button" data-wheel-remove="${index}" class="cursor-pointer rounded border border-red-300 bg-white px-2.5 py-1 text-xs font-semibold text-red-600">Gỡ</button></td>
+                    <td class="px-3 py-2.5">
+                      <div class="inline-flex items-center gap-1.5">
+                        <button type="button" data-wheel-edit="${index}" class="${BTN_SM}">Sửa</button>
+                        <button type="button" data-wheel-remove="${index}" class="cursor-pointer rounded border border-red-300 bg-white px-2.5 py-1 text-xs font-semibold text-red-600">Gỡ</button>
+                      </div>
+                    </td>
                   </tr>`;
                 }).join('')}
               </tbody>
@@ -2445,6 +2453,147 @@ async function renderWheelManagement() {
       } else if (fieldKey === 'short') {
         draft.prizes[idx].short = el.value;
       }
+    });
+  });
+
+  on(root, 'click', '[data-wheel-edit]', (e, el) => {
+    const idx = Number(el.dataset.wheelEdit);
+    const prize = draft.prizes[idx];
+    if (!prize) return;
+    const m = modal(`Sửa phần thưởng · ${esc(prize.code)}`, `
+      <form class="space-y-3">
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div>
+            <label class="${LABEL}">Mã phần thưởng</label>
+            <input name="code" type="text" maxlength="32" required value="${esc(prize.code)}" class="${INPUT} font-mono uppercase">
+          </div>
+          <div>
+            <label class="${LABEL}">Tên phần thưởng</label>
+            <input name="title" type="text" maxlength="160" required value="${esc(prize.title)}" class="${INPUT}">
+          </div>
+        </div>
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div>
+            <label class="${LABEL}">Nhãn trên vòng quay</label>
+            <input name="short" type="text" maxlength="18" required value="${esc(prize.short)}" class="${INPUT}">
+          </div>
+          <div>
+            <label class="${LABEL}">Nhãn phụ (tùy chọn)</label>
+            <input name="sub" type="text" maxlength="18" value="${esc(prize.sub || '')}" class="${INPUT}" placeholder="VD: Tiền sân, Voucher, Quà tặng">
+          </div>
+        </div>
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div>
+            <label class="${LABEL}">Loại ưu đãi</label>
+            <select name="type" class="${INPUT}">
+              <option value="percent" ${prize.type === 'percent' ? 'selected' : ''}>Giảm %</option>
+              <option value="amount" ${prize.type === 'amount' ? 'selected' : ''}>Giảm tiền (đ)</option>
+              <option value="gift" ${prize.type === 'gift' ? 'selected' : ''}>Quà tặng</option>
+            </select>
+          </div>
+          <div>
+            <label class="${LABEL}">Giá trị giảm</label>
+            <input name="value" type="number" min="0" max="5000000" step="1" value="${Number(prize.value) || 0}" class="${INPUT}">
+          </div>
+          <div>
+            <label class="${LABEL}">Đơn tối thiểu (đ)</label>
+            <input name="minOrder" type="number" min="0" max="50000000" step="1000" value="${Number(prize.minOrder) || 0}" class="${INPUT}">
+          </div>
+        </div>
+        <div>
+          <label class="${LABEL}">Mô tả điều kiện</label>
+          <textarea name="desc" rows="2" maxlength="290" class="${INPUT}" placeholder="Mô tả ngắn hiển thị khi khách trúng quà...">${esc(prize.desc || '')}</textarea>
+        </div>
+        <div class="grid grid-cols-2 gap-3 sm:grid-cols-3 items-end">
+          <div>
+            <label class="${LABEL}">Trọng số</label>
+            <input name="weight" type="number" min="0" max="10000" step="1" required value="${Number(prize.weight) || 0}" class="${INPUT}">
+          </div>
+          <div>
+            <label class="${LABEL}">Màu chính</label>
+            <input name="color" type="color" value="${esc(prize.color || '#15803d')}" class="h-10 w-full cursor-pointer rounded-md border border-background-300 bg-transparent p-1">
+          </div>
+          <div>
+            <label class="${LABEL}">Màu đậm</label>
+            <input name="colorDark" type="color" value="${esc(prize.colorDark || '#166534')}" class="h-10 w-full cursor-pointer rounded-md border border-background-300 bg-transparent p-1">
+          </div>
+        </div>
+        <label class="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-foreground-800">
+          <input name="active" type="checkbox" class="h-4 w-4 accent-emerald-600" ${prize.active ? 'checked' : ''}>
+          Đang bật trong vòng quay
+        </label>
+      </form>
+    `, 'Lưu thông tin');
+
+    const form = m.el.querySelector('form');
+    const typeSel = form.querySelector('[name="type"]');
+    const valInput = form.querySelector('[name="value"]');
+    const syncType = () => {
+      const t = typeSel.value;
+      if (t === 'gift') {
+        valInput.value = '0';
+        valInput.disabled = true;
+      } else {
+        valInput.disabled = false;
+        valInput.max = t === 'percent' ? '100' : '5000000';
+        if (t === 'percent' && Number(valInput.value) > 100) valInput.value = '10';
+        if (Number(valInput.value) < 1) valInput.value = t === 'percent' ? '10' : '20000';
+      }
+    };
+    typeSel.addEventListener('change', syncType);
+    syncType();
+
+    m.el.querySelector('[data-ok]').addEventListener('click', async () => {
+      const code = String(form.code.value || '').trim().toUpperCase();
+      const title = String(form.title.value || '').trim();
+      const short = String(form.short.value || '').trim();
+      const sub = String(form.sub.value || '').trim();
+      const desc = String(form.desc.value || '').trim();
+      const type = typeSel.value;
+      const value = type === 'gift' ? 0 : Math.round(Number(form.value.value) || 0);
+      const minOrder = Math.max(0, Math.round(Number(form.minOrder.value) || 0));
+      const weight = Math.max(0, Math.round(Number(form.weight.value) || 0));
+      const color = String(form.color.value || '#15803d').toUpperCase();
+      const colorDark = String(form.colorDark.value || '#166534').toUpperCase();
+      const active = Boolean(form.active.checked);
+
+      if (!/^[A-Z0-9_-]{2,32}$/.test(code)) {
+        return toast('Mã phần thưởng cần 2–32 ký tự (chữ hoa, số, _, -).', 'error');
+      }
+      if (draft.prizes.some((other, i) => i !== idx && String(other.code || '').toUpperCase() === code)) {
+        return toast(`Mã ${code} đã tồn tại trong vòng quay.`, 'error');
+      }
+      if (title.length < 3 || title.length > 160) {
+        return toast('Tên phần thưởng cần từ 3 đến 160 ký tự.', 'error');
+      }
+      if (short.length < 1 || short.length > 18) {
+        return toast('Nhãn trên vòng quay cần từ 1 đến 18 ký tự.', 'error');
+      }
+      if (type === 'percent' && (value < 1 || value > 100)) {
+        return toast('Mức giảm % phải từ 1 đến 100.', 'error');
+      }
+      if (type === 'amount' && (value < 1 || value > 5000000)) {
+        return toast('Số tiền giảm phải từ 1 đến 5.000.000đ.', 'error');
+      }
+
+      draft.prizes[idx] = {
+        ...prize,
+        code,
+        title,
+        short,
+        sub,
+        badge: short.slice(0, 12) || code.slice(0, 12),
+        desc,
+        type,
+        value,
+        minOrder,
+        weight,
+        color,
+        colorDark,
+        active,
+      };
+      m.close();
+      await saveWheel();
     });
   });
 
