@@ -64,12 +64,12 @@ if ($path === '/thoat-gia-lap') {
     redirect('/quan-tri?tab=accounts');
 }
 
-// ---- Đăng nhập mạng xã hội (Google / Facebook OAuth 2.0) ----
-if (preg_match('#^/auth/(google|facebook)$#', $path, $m)) {
-    oauth_handle_start($m[1]);
+// ---- Đăng nhập mạng xã hội (Google OAuth 2.0) ----
+if ($path === '/auth/google') {
+    oauth_handle_start('google');
 }
-if (preg_match('#^/auth/(google|facebook)/callback$#', $path, $m)) {
-    oauth_handle_callback($m[1]);
+if ($path === '/auth/google/callback') {
+    oauth_handle_callback('google');
 }
 
 $page = 'not-found';

@@ -94,12 +94,26 @@ function render_head(array $opt): void
     .hdr-wide-only { display: none; }
     .hdr-compact-only { display: inline; }
     .hdr-search-input { width: 96px; }
-    @media (min-width: 400px) {
+    @media (max-width: 419px) {
+      #site-header .hdr-inner { padding-left: 0.5rem; padding-right: 0.5rem; gap: 0.375rem; }
+      #site-header .hdr-brand { gap: 0.5rem; }
+      #site-header .hdr-brand-logo { width: 2.25rem; height: 2.25rem; }
+      #site-header .hdr-brand-title { font-size: 0.8125rem; }
+      .hdr-mobile-actions { gap: 0.25rem; }
+      .hdr-mobile-lang { height: 2rem; }
+      .hdr-mobile-lang button { width: 1.5rem; font-size: 0.6875rem; }
+      .hdr-mobile-theme { width: 2rem; height: 2rem; }
+      .hdr-mobile-theme i { font-size: 1rem; }
+      .hdr-mobile-menu-btn { width: 2.25rem; height: 2.25rem; }
+    }
+    @media (min-width: 440px) {
       .hdr-mobile-notif { display: flex; }
     }
-    @media (min-width: 480px) {
-      .hdr-brand-sub { display: block; }
+    @media (min-width: 520px) {
       .hdr-mobile-cta { display: inline-flex; }
+    }
+    @media (min-width: 600px) {
+      .hdr-brand-sub { display: block; }
     }
     @media (min-width: 1240px) {
       .hdr-desktop-nav { display: flex; }
@@ -504,8 +518,10 @@ function render_site_header(bool $tr): void
         <span data-notif-count data-notif-scope="all" class="notif-badge-red absolute right-0 top-0 <?= $unreadNotif ? 'flex' : 'hidden' ?> h-[18px] min-w-[18px] items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-extrabold text-white ring-2 ring-white"><?= $unreadNotif > 9 ? '9+' : $unreadNotif ?></span>
       </button>
       <?php endif; ?>
+      <?php render_language_toggle($tr, 'hdr-mobile-lang'); ?>
+      <?php render_theme_toggle($tr, 'hdr-mobile-theme'); ?>
       <a href="<?= url('/dat-san') ?>" class="hdr-mobile-cta whitespace-nowrap rounded-md bg-primary-500 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-primary-600">Đặt sân</a>
-      <button type="button" data-mobile-toggle aria-label="Mở menu" aria-expanded="false" <?= tcls($tr, 'text-white hover:bg-white/15', 'text-foreground-800 hover:bg-background-100', 'w-10 h-10 flex items-center justify-center rounded-md transition-colors') ?>>
+      <button type="button" data-mobile-toggle aria-label="Mở menu" aria-expanded="false" <?= tcls($tr, 'text-white hover:bg-white/15', 'text-foreground-800 hover:bg-background-100', 'hdr-mobile-menu-btn w-10 h-10 flex items-center justify-center rounded-md transition-colors') ?>>
         <i class="ri-menu-line text-2xl" aria-hidden="true"></i>
       </button>
     </div>

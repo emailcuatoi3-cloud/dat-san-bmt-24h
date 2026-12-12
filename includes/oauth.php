@@ -1,6 +1,6 @@
 <?php
 /**
- * Xác thực OAuth 2.0 cho Google và Facebook.
+ * Xác thực OAuth 2.0 cho Google.
  * Đọc cấu hình từ .env (qua database/config.php), xử lý chuyển hướng đăng nhập,
  * callback đổi mã lấy token, lấy thông tin người dùng và tạo/liên kết tài khoản.
  */
@@ -22,21 +22,6 @@ function oauth_provider_config(string $provider): ?array
         ];
     }
 
-    if ($provider === 'facebook') {
-        $graphVer = defined('FACEBOOK_GRAPH_VERSION') && FACEBOOK_GRAPH_VERSION !== '' ? FACEBOOK_GRAPH_VERSION : 'v19.0';
-        return [
-            'id' => 'facebook',
-            'label' => 'Facebook',
-            'client_id' => defined('FACEBOOK_APP_ID') ? FACEBOOK_APP_ID : '',
-            'client_secret' => defined('FACEBOOK_APP_SECRET') ? FACEBOOK_APP_SECRET : '',
-            'redirect_uri' => oauth_redirect_uri('facebook'),
-            'auth_url' => "https://www.facebook.com/{$graphVer}/dialog/oauth",
-            'token_url' => "https://graph.facebook.com/{$graphVer}/oauth/access_token",
-            'userinfo_url' => "https://graph.facebook.com/{$graphVer}/me",
-            'scope' => 'email,public_profile',
-        ];
-    }
-
     return null;
 }
 
@@ -50,7 +35,6 @@ function oauth_providers_status(): array
 {
     return [
         'google' => oauth_is_configured('google'),
-        'facebook' => oauth_is_configured('facebook'),
     ];
 }
 
@@ -73,9 +57,6 @@ function oauth_redirect_uri(string $provider): string
     if ($provider === 'google' && defined('GOOGLE_REDIRECT_URI') && GOOGLE_REDIRECT_URI !== '') {
         return GOOGLE_REDIRECT_URI;
     }
-    if ($provider === 'facebook' && defined('FACEBOOK_REDIRECT_URI') && FACEBOOK_REDIRECT_URI !== '') {
-        return FACEBOOK_REDIRECT_URI;
-    }
     return oauth_app_origin() . '/auth/' . $provider . '/callback';
 }
 
@@ -92,12 +73,9 @@ function oauth_authorize_url(string $provider, string $state): string
         'response_type' => 'code',
         'scope' => $cfg['scope'],
         'state' => $state,
+        'access_type' => 'online',
+        'prompt' => 'select_account',
     ];
-
-    if ($cfg['id'] === 'google') {
-        $params['access_type'] = 'online';
-        $params['prompt'] = 'select_account';
-    }
 
     return $cfg['auth_url'] . '?' . http_build_query($params, '', '&', PHP_QUERY_RFC3986);
 }
@@ -162,16 +140,12 @@ function oauth_exchange_code(string $provider, string $code): string
         'client_secret' => $cfg['client_secret'],
         'redirect_uri' => $cfg['redirect_uri'],
         'code' => $code,
+        'grant_type' => 'authorization_code',
     ];
 
-    if ($cfg['id'] === 'google') {
-        $params['grant_type'] = 'authorization_code';
-        $res = oauth_http_request($cfg['token_url'], 'POST', $params, [
-            'Content-Type: application/x-www-form-urlencoded',
-        ]);
-    } else {
-        $res = oauth_http_request($cfg['token_url'], 'GET', $params);
-    }
+    $res = oauth_http_request($cfg['token_url'], 'POST', $params, [
+        'Content-Type: application/x-www-form-urlencoded',
+    ]);
 
     $token = (string) ($res['data']['access_token'] ?? '');
     if ($res['status'] < 200 || $res['status'] >= 300 || $token === '') {
@@ -190,42 +164,21 @@ function oauth_fetch_profile(string $provider, string $accessToken): array
         throw new RuntimeException('Nhà cung cấp đăng nhập không hợp lệ.');
     }
 
-    if ($cfg['id'] === 'google') {
-        $res = oauth_http_request($cfg['userinfo_url'], 'GET', [], [
-            'Authorization: Bearer ' . $accessToken,
-        ]);
-        $data = $res['data'];
-        if ($res['status'] < 200 || $res['status'] >= 300 || empty($data['sub'])) {
-            error_log('Google userinfo failed: HTTP ' . $res['status']);
-            throw new RuntimeException('Không lấy được thông tin tài khoản từ Google.');
-        }
-
-        return [
-            'id' => (string) $data['sub'],
-            'email' => mb_strtolower(trim((string) ($data['email'] ?? ''))),
-            'name' => trim((string) ($data['name'] ?? '')),
-            'avatar' => trim((string) ($data['picture'] ?? '')),
-            'email_verified' => !empty($data['email_verified']),
-        ];
-    }
-
-    $res = oauth_http_request($cfg['userinfo_url'], 'GET', [
-        'fields' => 'id,name,email,picture.type(large)',
-        'access_token' => $accessToken,
-        'appsecret_proof' => hash_hmac('sha256', $accessToken, $cfg['client_secret']),
+    $res = oauth_http_request($cfg['userinfo_url'], 'GET', [], [
+        'Authorization: Bearer ' . $accessToken,
     ]);
     $data = $res['data'];
-    if ($res['status'] < 200 || $res['status'] >= 300 || empty($data['id'])) {
-        error_log('Facebook userinfo failed: HTTP ' . $res['status']);
-        throw new RuntimeException('Không lấy được thông tin tài khoản từ Facebook.');
+    if ($res['status'] < 200 || $res['status'] >= 300 || empty($data['sub'])) {
+        error_log('Google userinfo failed: HTTP ' . $res['status']);
+        throw new RuntimeException('Không lấy được thông tin tài khoản từ Google.');
     }
 
     return [
-        'id' => (string) $data['id'],
+        'id' => (string) $data['sub'],
         'email' => mb_strtolower(trim((string) ($data['email'] ?? ''))),
         'name' => trim((string) ($data['name'] ?? '')),
-        'avatar' => trim((string) ($data['picture']['data']['url'] ?? '')),
-        'email_verified' => !empty($data['email']),
+        'avatar' => trim((string) ($data['picture'] ?? '')),
+        'email_verified' => !empty($data['email_verified']),
     ];
 }
 
@@ -341,10 +294,7 @@ function oauth_handle_start(string $provider): void
     }
 
     if (!oauth_is_configured($provider)) {
-        $envHint = $cfg['id'] === 'google'
-            ? 'GOOGLE_CLIENT_ID và GOOGLE_CLIENT_SECRET'
-            : 'FACEBOOK_APP_ID và FACEBOOK_APP_SECRET';
-        oauth_flash_error("Đăng nhập bằng {$cfg['label']} chưa được kích hoạt. Vui lòng cấu hình {$envHint} trong file .env.", $source);
+        oauth_flash_error("Đăng nhập bằng {$cfg['label']} chưa được kích hoạt. Vui lòng cấu hình GOOGLE_CLIENT_ID và GOOGLE_CLIENT_SECRET trong file .env.", $source);
     }
 
     $state = bin2hex(random_bytes(24));

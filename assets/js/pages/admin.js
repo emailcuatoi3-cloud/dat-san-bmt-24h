@@ -4,7 +4,7 @@
 import { api, esc, toast, confirmBox, setBusy, formData, on, statusBadge, emptyState, loadingBlock, errorBlock, formatDateTime, downloadCsv, url } from '../core/ui.js?v=20261123_04';
 import { mountDashboardNotificationBell } from '../core/notificationCenter.js?v=20261208_09';
 import { openInvoiceModal, invoiceBadge, filterByDate, exportInvoices } from '../core/invoice.js';
-import { mountStatsDashboard } from '../core/statsDashboard.js?v=20261208_06';
+import { mountStatsDashboard } from '../core/statsDashboard.js?v=20261212_01';
 import { describeDiscount, describeConditions, promotionState } from '../lib/promotions.js';
 import {
   PAGE, TODAY, main, actions, BTN, BTN_OUT, BTN_SM, BTN_SM_PRI, BTN_SM_DANGER, INPUT, LABEL, CARD,
@@ -2715,8 +2715,25 @@ const getAdminSub = (tab, def) => {
           return adminSub[tab];
 };
 
-          function mountAdminSubBar(tab, items, active) {
+function getAdminSubBarHost() {
   const host = main();
+  let wrap = document.getElementById('owner-subbar');
+  if (!wrap && host && host.parentNode) {
+    wrap = document.createElement('div');
+    wrap.id = 'owner-subbar';
+    host.parentNode.insertBefore(wrap, host);
+  }
+  return wrap;
+}
+
+function clearAdminSubBar() {
+  const wrap = document.getElementById('owner-subbar');
+  if (wrap) wrap.innerHTML = '';
+}
+
+          function mountAdminSubBar(tab, items, active) {
+  const wrap = getAdminSubBarHost();
+  if (!wrap) return;
           const bar = document.createElement('div');
           bar.className = 'mb-5 flex flex-wrap items-center gap-1.5 rounded-lg border border-background-200 bg-white p-1.5';
           bar.innerHTML = items
@@ -2726,7 +2743,8 @@ const getAdminSub = (tab, def) => {
       }"><i class="${icon} text-sm" aria-hidden="true"></i>${label}</button>`,
           )
           .join('');
-          host.prepend(bar);
+          wrap.innerHTML = '';
+          wrap.appendChild(bar);
   bar.addEventListener('click', (e) => {
     const b = e.target.closest('[data-ad-sub]');
           if (!b || b.dataset.adSub === active) return;
@@ -3351,6 +3369,9 @@ async function renderSitemapReports() {
 
           async function render() {
             actions().innerHTML = '';
+            clearAdminSubBar();
+            const host = main();
+            if (host) host.__sdToken = (host.__sdToken || 0) + 1;
           const fn = RENDER[PAGE.tab] || renderOverview;
           const first = !Object.keys(C).length;
           if (first) main().innerHTML = loadingBlock();

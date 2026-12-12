@@ -155,13 +155,13 @@ render_page([
           <p class="truncate font-heading text-sm font-bold text-foreground-950"><?= e($staff ? ($staff['roleName'] . $courtSub . ' · ' . $business) : $business) ?></p>
         </div>
       </div>
-      <div class="flex items-center gap-2">
+      <div class="flex shrink-0 items-center gap-1.5">
         <?php if ($imp): ?>
           <a href="<?= url('/thoat-gia-lap') ?>" class="inline-flex items-center gap-1.5 rounded-md border border-accent-300 bg-accent-50 px-2.5 py-1.5 text-xs font-bold text-accent-800 hover:bg-accent-100" title="Thoát giả lập và trở lại Quản trị">
             <i class="ri-shield-user-line" aria-hidden="true"></i><span class="hidden sm:inline">Về Quản trị</span>
           </a>
         <?php endif; ?>
-        <?php render_language_toggle(false, 'hidden sm:flex'); ?>
+        <?php render_language_toggle(false); ?>
         <?php render_theme_toggle(false); ?>
         <?php
         $ssrOwnerBell = $u ? (int) q_val("SELECT COUNT(*) FROM notifications WHERE user_id = ? AND is_read = 0 AND (role_scope = 'owner' OR (role_scope = 'all' AND link LIKE '/chu-san%'))", [$u['id']]) : 0;
@@ -200,8 +200,8 @@ render_page([
     </header>
 
     <main class="mx-auto w-full max-w-[1180px] px-4 py-6 md:px-6 md:py-8">
-      <div class="mb-5 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-        <div class="min-w-0 flex-1">
+      <div class="mb-5 flex flex-wrap items-end justify-between gap-3">
+        <div class="min-w-0" style="flex: 1 1 280px;">
           <?php if ($tab === 'overview' && $subTab === 'reports'): ?>
             <h1 class="flex items-center gap-2.5 font-heading text-2xl font-extrabold text-foreground-950 md:text-3xl"><i class="ri-bar-chart-box-fill text-primary-500" aria-hidden="true"></i>Thống kê &amp; Báo cáo</h1>
             <p class="mt-1 text-sm text-foreground-600">Tổng quan hiệu quả kinh doanh</p>
@@ -210,8 +210,9 @@ render_page([
             <p class="mt-1.5 text-sm leading-relaxed text-foreground-600"><?= $meta[$tab][1] ?></p>
           <?php endif; ?>
         </div>
-        <div id="owner-actions" class="flex shrink-0 flex-wrap items-center gap-2"></div>
+        <div id="owner-actions" class="flex max-w-full flex-wrap items-center gap-2"></div>
       </div>
+      <div id="owner-subbar"></div>
       <div id="owner-main"><?= '' ?></div>
     </main>
   </div>

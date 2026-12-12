@@ -118,8 +118,8 @@ render_page([
           <p class="flex items-center gap-1.5 truncate font-heading text-sm font-bold text-foreground-950"><i class="ri-shield-user-line text-primary-600" aria-hidden="true"></i><?= e($access['roleName']) ?></p>
         </div>
       </div>
-      <div class="flex items-center gap-2">
-        <?php render_language_toggle(false, 'hidden sm:flex'); ?>
+      <div class="flex shrink-0 items-center gap-1.5">
+        <?php render_language_toggle(false); ?>
         <?php render_theme_toggle(false); ?>
         <?php
         $ssrAdminBell = $u ? (int) q_val("SELECT COUNT(*) FROM notifications WHERE user_id = ? AND is_read = 0 AND (role_scope = 'admin' OR (role_scope = 'all' AND link LIKE '/quan-tri%'))", [$u['id']]) : 0;
@@ -161,13 +161,14 @@ render_page([
       <?php if ($denied): ?>
         <div class="mb-5 flex items-start gap-2 rounded-lg border border-accent-300 bg-accent-50 px-4 py-3 text-sm text-accent-800"><i class="ri-lock-line mt-0.5" aria-hidden="true"></i>Bộ quyền "<?= e($access['roleName']) ?>" chưa được cấp quyền cho mục bạn vừa mở. Đã chuyển về mục được phép.</div>
       <?php endif; ?>
-      <div class="mb-5 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-        <div class="min-w-0 flex-1">
+      <div class="mb-5 flex flex-wrap items-end justify-between gap-3">
+        <div class="min-w-0" style="flex: 1 1 280px;">
           <h1 class="font-heading text-2xl font-extrabold text-foreground-950 md:text-3xl"><?= $meta[$tab][0] ?></h1>
           <p class="mt-1.5 text-sm leading-relaxed text-foreground-600"><?= $meta[$tab][1] ?></p>
         </div>
-        <div id="owner-actions" class="flex shrink-0 flex-wrap items-center gap-2"></div>
+        <div id="owner-actions" class="flex max-w-full flex-wrap items-center gap-2"></div>
       </div>
+      <div id="owner-subbar"></div>
       <div id="owner-main"></div>
     </main>
   </div>

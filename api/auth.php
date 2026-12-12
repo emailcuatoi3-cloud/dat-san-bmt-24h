@@ -100,7 +100,6 @@ run_api([
         return [
             'providers' => oauth_providers_status(),
             'googleUrl' => url('/auth/google'),
-            'facebookUrl' => url('/auth/facebook'),
         ];
     },
 

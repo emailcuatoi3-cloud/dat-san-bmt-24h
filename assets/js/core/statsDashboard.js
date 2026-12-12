@@ -364,6 +364,7 @@ export async function mountStatsDashboard({
   bookingsUrl = '?tab=bookings',
 }) {
   ensureStatsStyles();
+  const mountToken = (hostEl.__sdToken = (hostEl.__sdToken || 0) + 1);
   const state = hostEl.__sdState || {
     preset: '30d',
     from: '',
@@ -375,8 +376,11 @@ export async function mountStatsDashboard({
     showAllCourts: false,
   };
   hostEl.__sdState = state;
+  let reqSeq = 0;
 
   async function loadAndRender() {
+    if (hostEl.__sdToken !== mountToken) return;
+    const myReq = ++reqSeq;
     hostEl.innerHTML = loadingBlock('Đang tổng hợp dữ liệu thống kê...');
     try {
       const data = await api(apiSource, 'reports_analytics', {
@@ -387,8 +391,10 @@ export async function mountStatsDashboard({
         courtId: state.courtId,
         sport: state.sport,
       });
+      if (hostEl.__sdToken !== mountToken || myReq !== reqSeq) return;
       render(data);
     } catch (e) {
+      if (hostEl.__sdToken !== mountToken || myReq !== reqSeq) return;
       hostEl.innerHTML = errorBlock(e.message || 'Không tải được dữ liệu thống kê.');
     }
   }
