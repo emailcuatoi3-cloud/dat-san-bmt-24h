@@ -75,7 +75,7 @@ function resolveAuthRedirect() {
   return targetRedirect || '';
 }
 
-// Nút Google / Facebook OAuth 2.0
+// Nút Google OAuth 2.0
 let oauthResetTimer = 0;
 
 function resetAuthBusyButtons() {
@@ -111,12 +111,8 @@ $$('[data-social]').forEach((wrap) => {
       const oauthUrl = btn.dataset.oauthUrl;
 
       if (!configured || !oauthUrl) {
-        const providerKey = btn.dataset.oauthKey || '';
-        const envHint = providerKey === 'google'
-          ? 'GOOGLE_CLIENT_ID và GOOGLE_CLIENT_SECRET'
-          : 'FACEBOOK_APP_ID và FACEBOOK_APP_SECRET';
         const verb = action === 'login' ? 'Đăng nhập' : 'Đăng ký';
-        $('p', notice).textContent = `${verb} bằng ${btn.dataset.provider} chưa được cấu hình. Vui lòng điền ${envHint} trong file .env.`;
+        $('p', notice).textContent = `${verb} bằng ${btn.dataset.provider} chưa được cấu hình. Vui lòng điền GOOGLE_CLIENT_ID và GOOGLE_CLIENT_SECRET trong file .env.`;
         notice.classList.remove('hidden');
         notice.classList.add('flex');
         return;

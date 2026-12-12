@@ -212,7 +212,7 @@ function activate_sudo(int $seconds = 900): void
  */
 function get_auth_redirect_target(?string $explicit = null, ?string $role = null): string
 {
-    $authPages = ['/dang-nhap', '/dang-ky', '/dang-ky-chu-san', '/quen-mat-khau', '/dat-lai-mat-khau', '/dang-xuat', '/auth/google', '/auth/google/callback', '/auth/facebook', '/auth/facebook/callback'];
+    $authPages = ['/dang-nhap', '/dang-ky', '/dang-ky-chu-san', '/quen-mat-khau', '/dat-lai-mat-khau', '/dang-xuat', '/auth/google', '/auth/google/callback'];
     $cleanPath = function (?string $target) use ($authPages): ?string {
         if (!$target) return null;
         $target = trim(rawurldecode($target));

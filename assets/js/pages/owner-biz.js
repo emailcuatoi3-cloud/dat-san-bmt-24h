@@ -2,7 +2,7 @@
  * Kênh chủ sân — nhóm KINH DOANH: báo cáo, khách hàng, dịch vụ bán kèm, khuyến mãi, tiền cọc.
  */
 import { api, esc, toast, confirmBox, setBusy, formData, on, statusBadge, emptyState, loadingBlock, errorBlock, formatDateTime, downloadCsv } from '../core/ui.js?v=20261123_04';
-import { mountStatsDashboard } from '../core/statsDashboard.js?v=20261208_06';
+import { mountStatsDashboard } from '../core/statsDashboard.js?v=20261212_01';
 import { describeDiscount, describeConditions, promotionState, WEEKDAY_SHORT } from '../lib/promotions.js';
 import { hoursForDate, toMinutes } from '../lib/openingHours.js';
 import {

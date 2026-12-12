@@ -1,6 +1,6 @@
 <?php
 /**
- * TEST SUITE: KIỂM THỬ CẤU HÌNH VÀ XỬ LÝ ĐĂNG NHẬP GOOGLE / FACEBOOK (OAUTH 2.0)
+ * TEST SUITE: KIỂM THỬ CẤU HÌNH VÀ XỬ LÝ ĐĂNG NHẬP GOOGLE (OAUTH 2.0)
  */
 require_once __DIR__ . '/../includes/bootstrap.php';
 
@@ -20,7 +20,7 @@ function assert_oauth(string $name, bool $condition, string $detail = ''): void
 }
 
 echo "====================================================================\n";
-echo "   KIỂM THỬ OAUTH GOOGLE & FACEBOOK + SCHEMA TÀI KHOẢN\n";
+echo "   KIỂM THỬ OAUTH GOOGLE + SCHEMA TÀI KHOẢN\n";
 echo "====================================================================\n\n";
 
 // [1] Kiểm tra hằng số cấu hình từ .env / config.php
@@ -28,37 +28,26 @@ echo "[1] KIỂM TRA CẤU HÌNH .ENV & CONFIG...\n";
 assert_oauth('Hằng số APP_URL đã được định nghĩa', defined('APP_URL'));
 assert_oauth('Hằng số GOOGLE_CLIENT_ID & GOOGLE_CLIENT_SECRET & GOOGLE_REDIRECT_URI tồn tại',
     defined('GOOGLE_CLIENT_ID') && defined('GOOGLE_CLIENT_SECRET') && defined('GOOGLE_REDIRECT_URI'));
-assert_oauth('Hằng số FACEBOOK_APP_ID & FACEBOOK_APP_SECRET & FACEBOOK_REDIRECT_URI tồn tại',
-    defined('FACEBOOK_APP_ID') && defined('FACEBOOK_APP_SECRET') && defined('FACEBOOK_REDIRECT_URI'));
 
 $envExample = file_get_contents(__DIR__ . '/../.env.example');
 $envFile = file_get_contents(__DIR__ . '/../.env');
-assert_oauth('.env.example có đủ biến Google & Facebook OAuth',
+assert_oauth('.env.example có đủ biến Google OAuth',
     str_contains($envExample, 'GOOGLE_CLIENT_ID=')
     && str_contains($envExample, 'GOOGLE_CLIENT_SECRET=')
-    && str_contains($envExample, 'GOOGLE_REDIRECT_URI=')
-    && str_contains($envExample, 'FACEBOOK_APP_ID=')
-    && str_contains($envExample, 'FACEBOOK_APP_SECRET=')
-    && str_contains($envExample, 'FACEBOOK_REDIRECT_URI='));
-assert_oauth('.env có đủ biến Google & Facebook OAuth',
+    && str_contains($envExample, 'GOOGLE_REDIRECT_URI='));
+assert_oauth('.env có đủ biến Google OAuth',
     str_contains($envFile, 'GOOGLE_CLIENT_ID=')
     && str_contains($envFile, 'GOOGLE_CLIENT_SECRET=')
-    && str_contains($envFile, 'GOOGLE_REDIRECT_URI=')
-    && str_contains($envFile, 'FACEBOOK_APP_ID=')
-    && str_contains($envFile, 'FACEBOOK_APP_SECRET=')
-    && str_contains($envFile, 'FACEBOOK_REDIRECT_URI='));
+    && str_contains($envFile, 'GOOGLE_REDIRECT_URI='));
 
 // [2] Kiểm tra Redirect URI & Provider config
 echo "\n[2] KIỂM TRA REDIRECT URI & PROVIDER CONFIG...\n";
 $gCfg = oauth_provider_config('google');
-$fCfg = oauth_provider_config('facebook');
 assert_oauth('oauth_provider_config(google) hợp lệ', $gCfg !== null && $gCfg['id'] === 'google');
-assert_oauth('oauth_provider_config(facebook) hợp lệ', $fCfg !== null && $fCfg['id'] === 'facebook');
+assert_oauth('oauth_provider_config(facebook) trả về null (đã gỡ bỏ)', oauth_provider_config('facebook') === null);
 assert_oauth('oauth_provider_config(unknown) trả về null', oauth_provider_config('twitter') === null);
 assert_oauth('Google redirect URI kết thúc bằng /auth/google/callback (khi chưa ép riêng)',
     GOOGLE_REDIRECT_URI !== '' || str_ends_with(oauth_redirect_uri('google'), '/auth/google/callback'));
-assert_oauth('Facebook redirect URI kết thúc bằng /auth/facebook/callback (khi chưa ép riêng)',
-    FACEBOOK_REDIRECT_URI !== '' || str_ends_with(oauth_redirect_uri('facebook'), '/auth/facebook/callback'));
 
 // [3] Kiểm tra schema CSDL (cột oauth_provider, oauth_id, avatar trên users)
 echo "\n[3] KIỂM TRA SCHEMA CSDL...\n";
@@ -97,24 +86,14 @@ try {
     ]);
     assert_oauth('Đăng nhập lại khớp đúng user ID đã tạo', (int) $foundAgain['id'] === (int) $created['id']);
 
-    // 4c. Đăng nhập bằng Facebook có cùng email -> tự động gộp vào tài khoản hiện có
-    $linkedFb = oauth_find_or_create_user('facebook', [
-        'id' => 'fb-' . $uniq,
-        'email' => $testEmail,
-        'name' => 'Người Chơi Facebook',
-        'avatar' => 'https://example.com/avatar-fb.png',
-    ]);
-    assert_oauth('Liên kết cùng email từ Facebook vào tài khoản hiện có',
-        (int) $linkedFb['id'] === (int) $created['id'] && $linkedFb['oauth_provider'] === 'facebook');
-
-    // 4d. Tài khoản bị khóa -> từ chối đăng nhập
+    // 4c. Tài khoản bị khóa -> từ chối đăng nhập
     q("UPDATE users SET status = 'suspended' WHERE id = ?", [$created['id']]);
     $blocked = false;
     try {
-        oauth_find_or_create_user('facebook', [
-            'id' => 'fb-' . $uniq,
+        oauth_find_or_create_user('google', [
+            'id' => 'gg-' . $uniq,
             'email' => $testEmail,
-            'name' => 'Người Chơi Facebook',
+            'name' => 'Người Chơi Google',
             'avatar' => '',
         ]);
     } catch (RuntimeException $ex) {
@@ -122,11 +101,11 @@ try {
     }
     assert_oauth('Chặn đăng nhập OAuth nếu tài khoản đang bị tạm khóa', $blocked);
 
-    // 4e. Thiếu email khi tạo tài khoản mới -> báo lỗi rõ ràng
+    // 4d. Thiếu email khi tạo tài khoản mới -> báo lỗi rõ ràng
     $missingEmailRejected = false;
     try {
-        oauth_find_or_create_user('facebook', [
-            'id' => 'fb-noemail-' . $uniq,
+        oauth_find_or_create_user('google', [
+            'id' => 'gg-noemail-' . $uniq,
             'email' => '',
             'name' => 'No Email',
             'avatar' => '',
@@ -136,7 +115,7 @@ try {
     }
     assert_oauth('Từ chối tạo tài khoản mới nếu nhà cung cấp không trả về email', $missingEmailRejected);
 
-    // 4f. Kiểm tra điều hướng sau đăng nhập theo role
+    // 4e. Kiểm tra điều hướng sau đăng nhập theo role
     $_SESSION['auth_redirect'] = '/quan-tri';
     $customerRedirect = oauth_resolve_post_login_redirect(['role' => 'customer']);
     assert_oauth('Khách hàng không bị chuyển nhầm sang /quan-tri', $customerRedirect === '/tai-khoan');

@@ -67,12 +67,10 @@ function social_auth_buttons(string $action = 'login'): void
     $noticeIconCls = $flashMsg !== '' ? 'ri-error-warning-line mt-0.5 text-accent-700' : 'ri-information-line mt-0.5 text-primary-600';
     $noticeTextCls = $flashMsg !== '' ? 'text-xs leading-relaxed text-accent-900' : 'text-xs leading-relaxed text-primary-800';
     $googleReady = oauth_is_configured('google') ? '1' : '0';
-    $facebookReady = oauth_is_configured('facebook') ? '1' : '0';
     ?>
 <div data-social="<?= e($action) ?>">
   <div class="flex flex-col gap-3">
     <button type="button" data-provider="Google" data-oauth-key="google" data-oauth-configured="<?= $googleReady ?>" data-oauth-url="<?= e(url('/auth/google')) ?>" class="<?= $btn ?>"><span class="flex h-5 w-5 items-center justify-center text-accent-600"><i class="ri-google-fill text-base" aria-hidden="true"></i></span><?= $verb ?> Google</button>
-    <button type="button" data-provider="Facebook" data-oauth-key="facebook" data-oauth-configured="<?= $facebookReady ?>" data-oauth-url="<?= e(url('/auth/facebook')) ?>" class="<?= $btn ?>"><span class="flex h-5 w-5 items-center justify-center text-primary-600"><i class="ri-facebook-circle-fill text-base" aria-hidden="true"></i></span><?= $verb ?> Facebook</button>
   </div>
   <div data-social-notice class="<?= $noticeCls ?>"><i class="<?= $noticeIconCls ?>" aria-hidden="true"></i><p class="<?= $noticeTextCls ?>"><?= e($flashMsg) ?></p></div>
 </div>

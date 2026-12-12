@@ -6,6 +6,7 @@ import { mountDashboardNotificationBell, playNotifTone, triggerBrowserPush, fetc
 import { PAGE, S, main, loadData, dateText, slotText, money } from './owner-shared.js?v=20261204_01';
 import { openCounterBooking, openBookingDetail, approveBooking, resetInvoices } from './owner-ops.js?v=20261209_01';
 import {
+  clearSubBar,
   renderSitemapOverview,
   renderSitemapCourts,
   renderSitemapBookings,
@@ -17,7 +18,7 @@ import {
   renderSitemapSettings,
   renderSitemapAccount,
   renderSitemapLogs,
-} from './owner-sitemap.js?v=20261209_01';
+} from './owner-sitemap.js?v=20261212_01';
 
 const RENDER = {
   overview: renderSitemapOverview,
@@ -36,6 +37,9 @@ const RENDER = {
 let ownerBellCtrl = null;
 const render = () => {
   resetInvoices();
+  clearSubBar();
+  const host = main();
+  if (host) host.__sdToken = (host.__sdToken || 0) + 1;
   (RENDER[PAGE.tab] || renderSitemapOverview)();
   ownerBellCtrl?.refresh();
 };

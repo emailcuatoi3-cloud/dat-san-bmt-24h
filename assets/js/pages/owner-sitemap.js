@@ -18,7 +18,7 @@ import {
   chip, statCard, sectionTitle, modal, slotText, dateText, money, isActive, courtById,
 } from './owner-shared.js?v=20261204_01';
 import { renderOverview, renderBookings, renderInvoices, renderCourts, renderSchedule, renderBlockedSlotsManager, openQuickBlockModal, renderReviews, openCounterBooking, openBookingDetail } from './owner-ops.js?v=20261209_01';
-import { renderReports, renderCustomers, renderServices, renderPromotions, renderDeposits } from './owner-biz.js?v=20261208_08';
+import { renderReports, renderCustomers, renderServices, renderPromotions, renderDeposits } from './owner-biz.js?v=20261212_01';
 
 const subState = {};
 const getSub = (tab, def) => {
@@ -26,8 +26,25 @@ const getSub = (tab, def) => {
   return subState[tab];
 };
 
-function mountSubBar(tab, items, active, onPick) {
+function getSubBarHost() {
   const host = main();
+  let wrap = document.getElementById('owner-subbar');
+  if (!wrap && host && host.parentNode) {
+    wrap = document.createElement('div');
+    wrap.id = 'owner-subbar';
+    host.parentNode.insertBefore(wrap, host);
+  }
+  return wrap;
+}
+
+export function clearSubBar() {
+  const wrap = document.getElementById('owner-subbar');
+  if (wrap) wrap.innerHTML = '';
+}
+
+function mountSubBar(tab, items, active, onPick) {
+  const wrap = getSubBarHost();
+  if (!wrap) return;
   const bar = document.createElement('div');
   bar.className = 'mb-5 flex flex-wrap items-center gap-1.5 rounded-lg border border-background-200 bg-white p-1.5';
   bar.innerHTML = items
@@ -37,7 +54,8 @@ function mountSubBar(tab, items, active, onPick) {
       }"><i class="${icon} text-sm" aria-hidden="true"></i>${label}</button>`,
     )
     .join('');
-  host.prepend(bar);
+  wrap.innerHTML = '';
+  wrap.appendChild(bar);
   bar.addEventListener('click', (e) => {
     const b = e.target.closest('[data-ow-sub]');
     if (!b || b.dataset.owSub === active) return;
@@ -52,13 +70,6 @@ function mountSubBar(tab, items, active, onPick) {
 export function renderSitemapOverview() {
   const sub = getSub('overview', 'dashboard');
   actions().innerHTML = '';
-  if (sub === 'dashboard') {
-    renderOverview();
-  } else if (sub === 'slots') {
-    renderSlotStats();
-  } else {
-    renderReports();
-  }
   mountSubBar(
     'overview',
     [
@@ -69,6 +80,15 @@ export function renderSitemapOverview() {
     sub,
     renderSitemapOverview,
   );
+  const host = main();
+  if (host) host.__sdToken = (host.__sdToken || 0) + 1;
+  if (sub === 'dashboard') {
+    renderOverview();
+  } else if (sub === 'slots') {
+    renderSlotStats();
+  } else {
+    renderReports();
+  }
 }
 
 function renderSlotStats() {
@@ -143,13 +163,6 @@ export function renderSitemapCourts() {
 export async function renderSitemapBookings() {
   const sub = getSub('bookings', 'list');
   actions().innerHTML = '';
-  if (sub === 'list') {
-    renderBookings();
-  } else if (sub === 'calendar') {
-    renderBookingCalendar();
-  } else {
-    await renderOwnerRecurring();
-  }
   mountSubBar(
     'bookings',
     [
@@ -160,6 +173,13 @@ export async function renderSitemapBookings() {
     sub,
     renderSitemapBookings,
   );
+  if (sub === 'list') {
+    renderBookings();
+  } else if (sub === 'calendar') {
+    renderBookingCalendar();
+  } else {
+    await renderOwnerRecurring();
+  }
 }
 
 let calDate = TODAY;
@@ -297,11 +317,6 @@ function openOwnerRecurringModal() {
 export async function renderSitemapPayments() {
   const sub = getSub('payments', 'invoices');
   actions().innerHTML = '';
-  if (sub === 'invoices') {
-    await renderInvoices();
-  } else {
-    await renderDeposits();
-  }
   mountSubBar(
     'payments',
     [
@@ -311,6 +326,11 @@ export async function renderSitemapPayments() {
     sub,
     renderSitemapPayments,
   );
+  if (sub === 'invoices') {
+    await renderInvoices();
+  } else {
+    await renderDeposits();
+  }
 }
 
 // =====================================================================
@@ -319,11 +339,6 @@ export async function renderSitemapPayments() {
 export async function renderSitemapServices() {
   const sub = getSub('services', 'manage');
   actions().innerHTML = '';
-  if (sub === 'manage') {
-    await renderServices();
-  } else {
-    await renderInventoryView(sub);
-  }
   mountSubBar(
     'services',
     [
@@ -334,6 +349,11 @@ export async function renderSitemapServices() {
     sub,
     renderSitemapServices,
   );
+  if (sub === 'manage') {
+    await renderServices();
+  } else {
+    await renderInventoryView(sub);
+  }
 }
 
 async function renderInventoryView(mode) {
@@ -446,6 +466,15 @@ async function renderInventoryView(mode) {
 export async function renderSitemapPromotions() {
   const sub = getSub('promotions', 'codes');
   actions().innerHTML = '';
+  mountSubBar(
+    'promotions',
+    [
+      ['codes', 'Mã giảm giá', 'ri-coupon-3-line'],
+      ['golden', 'Ưu đãi giờ vàng', 'ri-sun-line'],
+    ],
+    sub,
+    renderSitemapPromotions,
+  );
   if (sub === 'codes') {
     await renderPromotions();
   } else {
@@ -488,15 +517,6 @@ export async function renderSitemapPromotions() {
       </div>`).join('')}</div>` : `<div class="p-6">${emptyState('ri-sun-line', 'Chưa có ưu đãi giờ vàng', 'Bấm "Tạo ưu đãi giờ vàng" để kích cầu các khung giờ thấp điểm 08:00 – 15:00.')}</div>`}
     </section>`;
   }
-  mountSubBar(
-    'promotions',
-    [
-      ['codes', 'Mã giảm giá', 'ri-coupon-3-line'],
-      ['golden', 'Ưu đãi giờ vàng', 'ri-sun-line'],
-    ],
-    sub,
-    renderSitemapPromotions,
-  );
 }
 
 // =====================================================================
@@ -505,6 +525,16 @@ export async function renderSitemapPromotions() {
 export async function renderSitemapCustomers() {
   const sub = getSub('customers', 'list');
   actions().innerHTML = '';
+  mountSubBar(
+    'customers',
+    [
+      ['list', 'Danh sách khách hàng', 'ri-group-line'],
+      ['reviews', 'Đánh giá của khách', 'ri-star-smile-line'],
+      ['complaints', 'Khiếu nại', 'ri-feedback-line'],
+    ],
+    sub,
+    renderSitemapCustomers,
+  );
   if (sub === 'list') {
     renderCustomers();
   } else if (sub === 'reviews') {
@@ -540,16 +570,6 @@ export async function renderSitemapCustomers() {
       };
     });
   }
-  mountSubBar(
-    'customers',
-    [
-      ['list', 'Danh sách khách hàng', 'ri-group-line'],
-      ['reviews', 'Đánh giá của khách', 'ri-star-smile-line'],
-      ['complaints', 'Khiếu nại', 'ri-feedback-line'],
-    ],
-    sub,
-    renderSitemapCustomers,
-  );
 }
 
 // =====================================================================
@@ -558,6 +578,15 @@ export async function renderSitemapCustomers() {
 export async function renderSitemapSettings() {
   const sub = getSub('settings', 'policy');
   actions().innerHTML = '';
+  mountSubBar(
+    'settings',
+    [
+      ['policy', 'Chính sách đặt, cọc, hủy', 'ri-shield-check-line'],
+      ['notifications', 'Cấu hình thông báo', 'ri-notification-3-line'],
+    ],
+    sub,
+    renderSitemapSettings,
+  );
   main().innerHTML = loadingBlock('Đang tải cài đặt cơ sở...');
   if (sub === 'policy') {
     const cfg = await api('owner', 'settings_get').catch(() => ({ depositRate: 30, cancelCutoffHours: 4, holdMinutes: 15, autoApprove: false, policyNote: '' }));
@@ -601,15 +630,6 @@ export async function renderSitemapSettings() {
       toast('Đã lưu cấu hình thông báo.');
     };
   }
-  mountSubBar(
-    'settings',
-    [
-      ['policy', 'Chính sách đặt, cọc, hủy', 'ri-shield-check-line'],
-      ['notifications', 'Cấu hình thông báo', 'ri-notification-3-line'],
-    ],
-    sub,
-    renderSitemapSettings,
-  );
 }
 
 // =====================================================================
@@ -1090,6 +1110,16 @@ export async function renderSitemapStaff() {
 export async function renderSitemapAccount() {
   const sub = getSub('account', 'profile');
   actions().innerHTML = `<button type="button" data-logout class="${BTN_OUT} !border-accent-300 !text-accent-700 hover:!bg-accent-50"><i class="ri-logout-box-r-line"></i>Đăng xuất</button>`;
+  mountSubBar(
+    'account',
+    [
+      ['profile', 'Hồ sơ chủ sân', 'ri-user-line'],
+      ['bank', 'Tài khoản nhận tiền', 'ri-bank-line'],
+      ['password', 'Đổi mật khẩu', 'ri-lock-password-line'],
+    ],
+    sub,
+    renderSitemapAccount,
+  );
   const u = APP.user || {};
   if (sub === 'profile') {
     main().innerHTML = `<form id="ow-acc-profile" class="${CARD} p-6 space-y-4 max-w-2xl">
@@ -1148,16 +1178,6 @@ export async function renderSitemapAccount() {
       } catch (err) { toast(err.message, 'error'); }
     };
   }
-  mountSubBar(
-    'account',
-    [
-      ['profile', 'Hồ sơ chủ sân', 'ri-user-line'],
-      ['bank', 'Tài khoản nhận tiền', 'ri-bank-line'],
-      ['password', 'Đổi mật khẩu', 'ri-lock-password-line'],
-    ],
-    sub,
-    renderSitemapAccount,
-  );
 }
 
 // =====================================================================
