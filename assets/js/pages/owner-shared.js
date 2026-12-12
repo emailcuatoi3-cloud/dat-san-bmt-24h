@@ -72,7 +72,14 @@ export function modal(title, body, footer = '', size = 'max-w-lg', onClose = nul
   });
 }
 
-export const slotText = (b) => (b.slots && b.slots.length ? `${b.slots[0]} - ${slotEndTime(b.slots[b.slots.length - 1])}` : b.startSlot || '');
+export const slotText = (b) => {
+  if (b.startSlot && b.durationMinutes) {
+    const [h, m = 0] = String(b.startSlot).split(':').map(Number);
+    const end = h * 60 + m + Number(b.durationMinutes);
+    return `${b.startSlot} - ${String(Math.floor(end / 60) % 24).padStart(2, '0')}:${String(end % 60).padStart(2, '0')}`;
+  }
+  return b.slots && b.slots.length ? `${b.slots[0]} - ${slotEndTime(b.slots[b.slots.length - 1])}` : b.startSlot || '';
+};
 export const dateText = (iso) => (iso ? iso.split('-').reverse().join('/') : '');
 export const longDate = formatLongDate;
 export const money = formatVnd;

@@ -43,6 +43,10 @@ function app_config(): array
         'autoConfirmSeconds' => AUTO_CONFIRM_SECONDS,
         'cancelCutoffHours' => max(1, (int) ($cfg['cancel_cutoff_hours'] ?: CANCEL_CUTOFF_HOURS)),
         'paymentTestMode' => defined('PAYMENT_TEST_MODE') && PAYMENT_TEST_MODE,
+        'ws' => [
+            'port' => defined('WS_PORT') ? (int) WS_PORT : 8089,
+            'url' => defined('WS_URL') ? (string) WS_URL : '',
+        ],
         'today' => date('Y-m-d'),
         'ai' => [
             'enabled' => ($cfg['ai_enabled'] ?? '1') === '1',

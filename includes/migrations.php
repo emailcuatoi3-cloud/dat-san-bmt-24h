@@ -186,6 +186,19 @@ function ensure_sitemap_schema(): void
         }
     } catch (Throwable $e) {}
 
+    // Bổ sung sân con (Sân 1, Sân 2, Sân 3...) cho courts, bookings và recurring_bookings
+    try {
+        if (!$pdo->query("SHOW COLUMNS FROM courts LIKE 'sub_courts'")->fetchColumn()) {
+            $pdo->exec("ALTER TABLE courts ADD COLUMN sub_courts TEXT NULL AFTER field_types");
+        }
+        if (!$pdo->query("SHOW COLUMNS FROM bookings LIKE 'sub_court'")->fetchColumn()) {
+            $pdo->exec("ALTER TABLE bookings ADD COLUMN sub_court VARCHAR(80) NULL DEFAULT NULL AFTER court_name, ADD KEY idx_bk_sub (court_id, booking_date, sub_court)");
+        }
+        if (!$pdo->query("SHOW COLUMNS FROM recurring_bookings LIKE 'sub_court'")->fetchColumn()) {
+            $pdo->exec("ALTER TABLE recurring_bookings ADD COLUMN sub_court VARCHAR(80) NULL DEFAULT NULL AFTER court_name");
+        }
+    } catch (Throwable $e) {}
+
     // Bổ sung password_hash cho owner_staff (tài khoản nhân viên cơ sở)
     try {
         $hasStaffPwd = $pdo->query("SHOW COLUMNS FROM owner_staff LIKE 'password_hash'")->fetchColumn();
@@ -667,6 +680,19 @@ function ensure_sitemap_schema(): void
         if (!$hasStaffCourt) {
             $pdo->exec("ALTER TABLE owner_staff ADD COLUMN court_id VARCHAR(40) NULL DEFAULT NULL AFTER owner_id");
             $pdo->exec("ALTER TABLE owner_staff ADD KEY idx_staff_court (court_id)");
+        }
+    } catch (Throwable $e) {}
+
+    // Bổ sung sân con (Sân 1, Sân 2, Sân 3...) cho courts, bookings và recurring_bookings
+    try {
+        if (!$pdo->query("SHOW COLUMNS FROM courts LIKE 'sub_courts'")->fetchColumn()) {
+            $pdo->exec("ALTER TABLE courts ADD COLUMN sub_courts TEXT NULL AFTER field_types");
+        }
+        if (!$pdo->query("SHOW COLUMNS FROM bookings LIKE 'sub_court'")->fetchColumn()) {
+            $pdo->exec("ALTER TABLE bookings ADD COLUMN sub_court VARCHAR(80) NULL DEFAULT NULL AFTER court_name, ADD KEY idx_bk_sub (court_id, booking_date, sub_court)");
+        }
+        if (!$pdo->query("SHOW COLUMNS FROM recurring_bookings LIKE 'sub_court'")->fetchColumn()) {
+            $pdo->exec("ALTER TABLE recurring_bookings ADD COLUMN sub_court VARCHAR(80) NULL DEFAULT NULL AFTER court_name");
         }
     } catch (Throwable $e) {}
 

@@ -78,4 +78,8 @@ define('SMTP_USER', trim((string)(getenv('SMTP_USER') ?: getenv('MAIL_USER') ?: 
 define('SMTP_PASS', preg_replace('/\s+/', '', (string)(getenv('SMTP_PASS') ?: getenv('MAIL_PASS') ?: '')));
 define('SMTP_FROM_NAME', trim((string)(getenv('SMTP_FROM_NAME') ?: getenv('MAIL_FROM_NAME') ?: SITE_NAME)));
 
+// ---- WebSocket Realtime Server ----
+define('WS_PORT', (int) (getenv('WS_PORT') ?: 8089));
+define('WS_URL', trim((string) (getenv('WS_URL') ?: '')));
+
 date_default_timezone_set('Asia/Ho_Chi_Minh');

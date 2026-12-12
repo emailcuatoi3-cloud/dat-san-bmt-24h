@@ -5,6 +5,7 @@
  *   âm thanh thông báo, Web Push Notification và lưu tùy chọn nhận thông báo.
  */
 import { $, $$, APP, api, esc, toast, url } from './ui.js';
+import { subscribeSlots } from './realtime.js';
 import { formatCountdown, remainingHoldSeconds } from '../lib/booking.js?v=20261203_04';
 
 export const NOTIF_TYPE_META = {
@@ -46,6 +47,10 @@ export const ntStore = {
 let pollTimer = 0;
 let pollScope = 'all';
 let fetchInFlight = null;
+let queuedRefetch = false;
+let wsNotifSub = null;
+let visibilityBound = false;
+let lastToneAt = 0;
 
 const FLYOUT_STORAGE_KEY = 'bmt24h_flyout_ids';
 const activeBellCtx = {
@@ -83,7 +88,13 @@ function flyoutDedupKeys(item) {
   const keys = [];
   if (item.id) keys.push(`${prefix}${item.id}`);
   else if (item.dedupFlyoutKey) keys.push(`${prefix}${item.dedupFlyoutKey}`);
-  if (item.meta?.bookingCode) keys.push(`${prefix}code:${item.meta.bookingCode}:${item.type || ''}`);
+  let kind = item.meta?.kind || '';
+  if (!kind && item.dedupFlyoutKey) {
+    if (item.dedupFlyoutKey.startsWith('ow:new:')) kind = 'new_booking';
+    else if (item.dedupFlyoutKey.startsWith('ow:cancel:')) kind = 'booking_cancelled';
+    else if (item.dedupFlyoutKey.startsWith('ow:paid:')) kind = 'deposit_paid';
+  }
+  if (item.meta?.bookingCode && kind) keys.push(`${prefix}code:${item.meta.bookingCode}:${kind}`);
   return keys;
 }
 
@@ -252,6 +263,9 @@ export function formatRelativeTime(isoStr) {
 
 export function playNotifTone(pitch = 587.33, ignorePref = false) {
   if (!ignorePref && ntStore.prefs && ntStore.prefs.sound === false) return;
+  const now = Date.now();
+  if (!ignorePref && now - lastToneAt < 1200) return;
+  lastToneAt = now;
   try {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) return;
@@ -363,7 +377,10 @@ function emitUpdate() {
 
 export async function fetchNotifications({ scope = 'all', limit = 40, force = false, quiet = true } = {}) {
   if (!APP.user) return ntStore;
-  if (fetchInFlight) return fetchInFlight;
+  if (fetchInFlight) {
+    if (force && !quiet) queuedRefetch = true;
+    return fetchInFlight;
+  }
 
   ntStore.loading = true;
   fetchInFlight = (async () => {
@@ -415,6 +432,12 @@ export async function fetchNotifications({ scope = 'all', limit = 40, force = fa
     } finally {
       ntStore.loading = false;
       fetchInFlight = null;
+      if (queuedRefetch) {
+        queuedRefetch = false;
+        setTimeout(() => {
+          fetchNotifications({ scope: pollScope || scope, limit: 35, force: true, quiet: false });
+        }, 20);
+      }
     }
   })();
   return fetchInFlight;
@@ -471,7 +494,36 @@ export async function saveNotifyPrefs(patch) {
 export function startNotificationPolling(scope = 'all', intervalMs = 60000) {
   pollScope = scope;
   if (pollTimer) clearInterval(pollTimer);
-  if (!APP.user) return;
+  if (!APP.user) {
+    if (wsNotifSub) {
+      wsNotifSub.unsubscribe();
+      wsNotifSub = null;
+    }
+    return;
+  }
+
+  const userId = String(APP.user.id || '');
+  if (!wsNotifSub) {
+    wsNotifSub = subscribeSlots({
+      channel: 'notifications',
+      userId,
+      onNotifUpdate: () => {
+        fetchNotifications({ scope: pollScope, limit: 35, force: true, quiet: false });
+      },
+    });
+  } else {
+    wsNotifSub.setUserId(userId);
+  }
+
+  if (!visibilityBound) {
+    visibilityBound = true;
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && APP.user) {
+        fetchNotifications({ scope: pollScope, limit: 35, force: true, quiet: false });
+      }
+    });
+  }
+
   pollTimer = setInterval(() => {
     if (document.hidden) return;
     fetchNotifications({ scope: pollScope, limit: 30, force: false, quiet: false });

@@ -12,6 +12,101 @@ const buildDaySlots = (court) => {
   }
   return slots;
 };
+/** Sinh lưới giờ theo từng tiếng và tự động chèn mốc :30 ngay sau các đơn kết thúc lệch 30 phút. */
+const buildDynamicDaySlots = (
+  court,
+  {
+    occupiedDetails = [],
+    blockedSlots = [],
+    recurringOccupiedDetails = [],
+    recurringBlockedDetails = [],
+    fieldType = "",
+    spaceType = "",
+    bookingType = "single",
+    keepSlots = [],
+    openTime = "",
+    closeTime = "",
+    minDuration = 60,
+    includeCloseTail = true
+  } = {}
+) => {
+  if (!court) return [];
+  const openMin = toMinutes(openTime || court.openTime || "05:00");
+  const closeMin = toMinutes(closeTime || court.closeTime || "23:00");
+  const slotSet = new Set();
+  for (let cursor = openMin; includeCloseTail ? cursor < closeMin : cursor + minDuration <= closeMin; cursor += 60) {
+    slotSet.add(cursor);
+  }
+
+  const matchesAttrs = (item) => {
+    const matchField = !item.fieldType || !fieldType || item.fieldType === fieldType;
+    const matchSpace = !item.spaceType || !spaceType || item.spaceType === spaceType;
+    return matchField && matchSpace;
+  };
+  const toInterval = (item) => {
+    if (typeof item === "string") {
+      const sM = toMinutes(item);
+      return { startMin: sM, endMin: sM + 60 };
+    }
+    const sM = typeof item.startMin === "number" ? item.startMin : toMinutes(item.slot);
+    const eM = typeof item.endMin === "number" ? item.endMin : sM + 60;
+    return { startMin: sM, endMin: eM };
+  };
+
+  const intervals = [];
+  const offGridSources = [];
+  if (Array.isArray(occupiedDetails)) {
+    for (const item of occupiedDetails) {
+      if (!matchesAttrs(item)) continue;
+      const iv = toInterval(item);
+      intervals.push(iv);
+      offGridSources.push(iv);
+    }
+  }
+  if (bookingType === "recurring") {
+    if (Array.isArray(recurringOccupiedDetails)) {
+      for (const item of recurringOccupiedDetails) {
+        if (!matchesAttrs(item)) continue;
+        const iv = toInterval(item);
+        intervals.push(iv);
+        offGridSources.push(iv);
+      }
+    }
+    if (Array.isArray(recurringBlockedDetails)) {
+      for (const item of recurringBlockedDetails) {
+        intervals.push(toInterval(item));
+      }
+    }
+  }
+  if (Array.isArray(blockedSlots)) {
+    for (const s of blockedSlots) {
+      if (s) intervals.push(toInterval(s));
+    }
+  }
+
+  const overlapsAny = (startM, endM) => intervals.some((iv) => startM < iv.endMin && endM > iv.startMin);
+  const isOffGrid = (m) => m > openMin && m + minDuration <= closeMin && (m - openMin) % 60 !== 0;
+
+  for (const src of offGridSources) {
+    if (isOffGrid(src.endMin) && !overlapsAny(src.endMin, src.endMin + minDuration)) {
+      slotSet.add(src.endMin);
+    }
+    if (isOffGrid(src.startMin)) {
+      slotSet.add(src.startMin);
+    }
+  }
+
+  for (const s of keepSlots || []) {
+    if (typeof s === "string" && /^\d{2}:\d{2}$/.test(s)) {
+      const m = toMinutes(s);
+      if (m >= openMin && m < closeMin) slotSet.add(m);
+    }
+  }
+
+  return Array.from(slotSet)
+    .sort((a, b) => a - b)
+    .map((m) => minutesToTime(m % 1440));
+};
 const getPriceBands = (court) => {
   if (court.priceBands && court.priceBands.length > 0) return court.priceBands;
   return [
@@ -42,7 +137,7 @@ const calcRawCourtPriceForRange = (court, startSlot, durationMinutes) => {
   let remaining = durationMinutes;
   let cursor = timeToMinutes(startSlot);
   while (remaining > 0) {
-    const chunk = Math.min(60, remaining);
+    const chunk = Math.min(30, remaining);
     total += pricePerHourAt(court, minutesToTime(cursor)) * chunk / 60;
     remaining -= chunk;
     cursor += chunk;
@@ -86,6 +181,7 @@ const describeBandGap = (court) => {
 };
 export {
   buildDaySlots,
+  buildDynamicDaySlots,
   calcCourtPriceForRange,
   calcRawCourtPriceForRange,
   describeBandGap,

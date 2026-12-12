@@ -3,7 +3,7 @@ import { $, $$, APP, PAGE, api, esc, url, toast, openModal, confirmBox, statusBa
 import {
   ntStore, NOTIF_TYPE_META, SCOPE_LABEL, fetchNotifications, markNotificationRead, clearReadNotifications,
   saveNotifyPrefs, formatRelativeTime, updatePushBtnElement, handlePushPermissionClick,
-} from '../core/notificationCenter.js?v=20261208_09';
+} from '../core/notificationCenter.js?v=20261212_03';
 import { bindFavoriteButtons, courtCard, getFavorites } from '../core/components.js';
 import { openReviewModal } from '../core/reviewModal.js';
 import { openReportModal } from '../core/reportModal.js';

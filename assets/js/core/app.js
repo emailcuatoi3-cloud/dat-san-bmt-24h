@@ -3,7 +3,7 @@
  */
 import { $, $$, APP, api, esc, formatVnd, toast, url } from './ui.js';
 import { applyLanguage, getStoredLanguage, initDomLanguage, persistLanguage, watchDomChanges } from '../i18n/domTranslator.js?v=20261205_02';
-import { mountSiteNotificationBell } from './notificationCenter.js?v=20261208_09';
+import { mountSiteNotificationBell } from './notificationCenter.js?v=20261212_03';
 
 // ---------------- Giao diện sáng / tối ----------------
 const THEME_KEY = 'bmt24h-theme';

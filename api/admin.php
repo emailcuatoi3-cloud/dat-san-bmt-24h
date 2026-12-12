@@ -843,7 +843,7 @@ run_api([
                     '/don-dat-san/' . $b['code'],
                     'cust_confirmed:' . $b['code'],
                     'customer',
-                    ['bookingId' => $b['id'], 'bookingCode' => $b['code']]
+                    ['kind' => 'booking_confirmed', 'bookingId' => $b['id'], 'bookingCode' => $b['code']]
                 );
             } else {
                 push_notification(
@@ -854,7 +854,7 @@ run_api([
                     '/don-dat-san/' . $b['code'],
                     null,
                     'customer',
-                    ['bookingId' => $b['id'], 'bookingCode' => $b['code']]
+                    ['kind' => 'booking_cancelled', 'bookingId' => $b['id'], 'bookingCode' => $b['code']]
                 );
             }
         }
@@ -868,11 +868,12 @@ run_api([
                 '/chu-san?tab=bookings',
                 null,
                 'owner',
-                ['bookingId' => $b['id'], 'bookingCode' => $b['code']]
+                ['kind' => $status === 'confirmed' ? 'booking_confirmed' : 'booking_cancelled', 'bookingId' => $b['id'], 'bookingCode' => $b['code']]
             );
         }
         audit('bookings', $status === 'confirmed' ? 'Duyệt đơn đặt sân' : 'Từ chối đơn đặt sân', $b['code'] . ' · ' . $b['court_name'], (string) $reason, $status === 'confirmed' ? 'success' : 'warning');
         $updated = map_booking(q_one(BOOKING_SELECT . ' WHERE b.id = ?', [$b['id']]));
+        ws_emit_booking((string) $b['court_id'], (string) $b['booking_date'], (string) $b['code'], $status, $updated['paymentStatus'] ?? $b['payment_status'], 'booking_status');
         @send_booking_status_email($updated, $status, (string) ($reason ?: ''), 'admin');
         return $updated;
     },

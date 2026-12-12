@@ -2,7 +2,8 @@
  * TRANG QUẢN TRỊ — vẽ từng mục theo ?tab=, dữ liệu lấy từ api/admin.php.
  */
 import { api, esc, toast, confirmBox, setBusy, formData, on, statusBadge, emptyState, loadingBlock, errorBlock, formatDateTime, downloadCsv, url } from '../core/ui.js?v=20261123_04';
-import { mountDashboardNotificationBell } from '../core/notificationCenter.js?v=20261208_09';
+import { subscribeSlots } from '../core/realtime.js';
+import { mountDashboardNotificationBell } from '../core/notificationCenter.js?v=20261212_03';
 import { openInvoiceModal, invoiceBadge, filterByDate, exportInvoices } from '../core/invoice.js';
 import { mountStatsDashboard } from '../core/statsDashboard.js?v=20261212_01';
 import { describeDiscount, describeConditions, promotionState } from '../lib/promotions.js';
@@ -3479,7 +3480,36 @@ async function refreshAdminOverviewBadges() {
   } catch {}
 }
 
+let adminSyncTimer = 0;
+async function syncAdminRealtime(refreshTab = true) {
+  clearTimeout(adminSyncTimer);
+  adminSyncTimer = setTimeout(async () => {
+    await refreshAdminOverviewBadges();
+    if (!refreshTab) return;
+    const isModalOpen = Boolean(document.querySelector('.modal-wrapper'));
+    const isTyping = Boolean(document.activeElement && ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName));
+    if (isModalOpen || isTyping) return;
+    if (['overview', 'bookings', 'payments', 'accounts', 'courts', 'moderation'].includes(PAGE.tab)) {
+      delete C.bookings;
+      delete C.payments;
+      delete C.accounts;
+      delete C.courts;
+      delete C.moderation;
+      render();
+    }
+  }, 120);
+}
+
 refreshAdminOverviewBadges();
+subscribeSlots({
+  channel: 'admin',
+  userId: window.APP?.user?.id || '',
+  onBookingUpdate: () => syncAdminRealtime(true),
+  onNotifUpdate: () => syncAdminRealtime(true),
+});
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) syncAdminRealtime(true);
+});
 setInterval(() => {
   if (!document.hidden) {
     refreshAdminOverviewBadges();

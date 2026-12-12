@@ -3,10 +3,11 @@ import { $, $$, PAGE, api, esc, url, statusBadge, formatVnd, toast } from '../co
 import { bindFavoriteButtons, courtCard } from '../core/components.js';
 import { openReviewModal } from '../core/reviewModal.js';
 import { openReportModal } from '../core/reportModal.js';
-import { buildDaySlots, pricePerHourAt } from '../lib/courtPricing.js';
+import { buildDynamicDaySlots, pricePerHourAt } from '../lib/courtPricing.js';
+import { timeToMinutes } from '../lib/booking.js';
 import { formatLongDate, isPastSlot, toIsoDate } from '../lib/format.js';
 import { readMyBookingCodes } from '../lib/myBookings.js';
-import { subscribeSlots, createLivePulseBadge } from '../core/realtime.js';
+import { subscribeSlots, createLivePulseBadge, updateLivePulseBadge } from '../core/realtime.js';
 
 const court = PAGE.court;
 const gallery = PAGE.gallery || [];
@@ -28,32 +29,67 @@ $$('[data-status-badge]').forEach((el) => (el.outerHTML = statusBadge(el.dataset
 
 // ---- Khung giờ trống hôm nay & Đồng bộ Realtime ----
 const today = toIsoDate(new Date());
-$('[data-today-label]').textContent = `Hôm nay, ${formatLongDate(today)}`;
+const todayEl = $('[data-today-label]');
+todayEl.textContent = `Hôm nay, ${formatLongDate(today)}`;
+const liveBadge = createLivePulseBadge();
+if (todayEl.parentElement) {
+  todayEl.parentElement.classList.add('flex', 'flex-wrap', 'items-center', 'gap-2');
+  todayEl.insertAdjacentElement('afterend', liveBadge);
+}
 
 let taken = [];
+let courtOccDetails = [];
+let courtBlocked = [];
 let recentTakenSet = new Set();
 let recentFreedSet = new Set();
 
+function firstFreeSubCourtForSlot(slot) {
+  const subs = Array.isArray(court.subCourts) && court.subCourts.length ? court.subCourts : ['Sân 1', 'Sân 2', 'Sân 3'];
+  const defaultSub = subs[0];
+  if (courtBlocked.includes(slot)) return '';
+  const candStart = timeToMinutes(slot);
+  const candEnd = candStart + 60;
+  for (const sub of subs) {
+    const busy = courtOccDetails.some((item) => {
+      const itemSub = item.subCourt || defaultSub;
+      if (itemSub !== sub) return false;
+      const iStart = typeof item.startMin === 'number' ? item.startMin : timeToMinutes(item.slot);
+      const iEnd = typeof item.endMin === 'number' ? item.endMin : iStart + 60;
+      return candStart < iEnd && candEnd > iStart;
+    });
+    if (!busy) return sub;
+  }
+  return courtOccDetails.length === 0 && taken.includes(slot) ? '' : '';
+}
+
 function renderSlots() {
-  const slots = buildDaySlots(court);
+  const slots = buildDynamicDaySlots(court, {
+    occupiedDetails: courtOccDetails,
+    blockedSlots: courtBlocked,
+    keepSlots: [...recentTakenSet, ...recentFreedSet],
+  });
   const now = Date.now();
+  const closeMin = timeToMinutes(court.closeTime || '23:00');
   $('#slot-grid').innerHTML = slots
     .map((slot) => {
-      const booked = taken.includes(slot);
+      const freeSub = firstFreeSubCourtForSlot(slot);
+      const booked = !freeSub;
       const past = isPastSlot(today, slot, now);
+      const closeExceeded = timeToMinutes(slot) + 60 > closeMin;
       const isJustTaken = recentTakenSet.has(slot);
       const isJustFreed = recentFreedSet.has(slot);
 
-      if (booked || past || court.status === 'maintenance') {
+      if (booked || past || closeExceeded || court.status === 'maintenance') {
         const pulseCls = isJustTaken ? 'ring-2 ring-accent-500 bg-accent-100 text-accent-800 animate-pulse' : 'bg-background-100 text-foreground-400';
-        return `<span title="${past ? 'Khung giờ đã qua' : 'Khung giờ đã kín'}" class="cursor-not-allowed rounded-md px-2 py-2 text-center text-xs font-medium transition-all ${pulseCls}">
+        const label = isJustTaken ? 'Vừa kín!' : past ? 'Đã qua' : closeExceeded ? `Đóng ${court.closeTime}` : 'Đã kín';
+        return `<span title="${past ? 'Khung giờ đã qua' : closeExceeded ? `Không đủ 60 phút trước ${court.closeTime}` : 'Khung giờ đã kín'}" class="cursor-not-allowed rounded-md px-2 py-2 text-center text-xs font-medium transition-all ${pulseCls}">
           <span class="block line-through">${slot}</span>
-          <span class="mt-0.5 block text-[10px]">${isJustTaken ? 'Vừa kín!' : past ? 'Đã qua' : 'Đã kín'}</span>
+          <span class="mt-0.5 block text-[10px]">${label}</span>
         </span>`;
       }
 
       const pulseFreeCls = isJustFreed ? 'ring-2 ring-emerald-500 bg-emerald-100 text-emerald-800 animate-bounce' : 'border-primary-200 bg-primary-50 text-primary-800 hover:border-primary-400 hover:bg-primary-100';
-      return `<a href="${url(`/dat-san/${court.slug}?date=${today}&slot=${slot}`)}" class="rounded-md border px-2 py-2 text-center text-xs font-semibold transition-all ${pulseFreeCls}">
+      return `<a href="${url(`/dat-san/${court.slug}?date=${today}&slot=${slot}&subCourt=${encodeURIComponent(freeSub)}`)}" class="rounded-md border px-2 py-2 text-center text-xs font-semibold transition-all ${pulseFreeCls}">
         <span class="block whitespace-nowrap">${slot}</span>
         <span class="mt-0.5 block whitespace-nowrap text-[10px] font-medium text-primary-600">${formatVnd(pricePerHourAt(court, slot))}</span>
       </a>`;
@@ -67,8 +103,11 @@ setInterval(renderSlots, 60000);
 const realtimeSub = subscribeSlots({
   date: today,
   courtId: court.id,
-  onUpdate: ({ allTaken, justTaken, justFreed }) => {
+  onStatusChange: (status, mode) => updateLivePulseBadge(liveBadge, status, mode),
+  onUpdate: ({ occupiedDetails = {}, blocked = {}, allTaken, justTaken, justFreed }) => {
     taken = allTaken;
+    courtOccDetails = Array.isArray(occupiedDetails[court.id]) ? occupiedDetails[court.id] : [];
+    courtBlocked = Array.isArray(blocked[`${court.id}:${today}`]) ? blocked[`${court.id}:${today}`] : [];
 
     if (justTaken && justTaken.length > 0) {
       justTaken.forEach((s) => recentTakenSet.add(s));

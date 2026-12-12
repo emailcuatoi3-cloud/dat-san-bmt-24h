@@ -1,6 +1,6 @@
 /** Trang ưu đãi: mã giảm giá & ưu đãi giờ vàng + Vòng quay ưu đãi + lưu vào Ví voucher. */
 import { $, APP, PAGE, api, esc, url, copyText, toast } from '../core/ui.js';
-import { broadcastNotificationPulse } from '../core/notificationCenter.js?v=20261208_09';
+import { broadcastNotificationPulse } from '../core/notificationCenter.js?v=20261212_03';
 import { WEEKDAY_SHORT, describeConditions, describeDiscount, promotionState } from '../lib/promotions.js';
 
 const items = (PAGE.promotions || []).filter((p) => ['active', 'upcoming'].includes(promotionState(p)));

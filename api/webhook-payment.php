@@ -174,6 +174,8 @@ if (!empty($court['owner_id'])) {
     );
 }
 
+ws_emit_booking((string) $updatedBooking['court_id'], (string) $updatedBooking['booking_date'], (string) $bookingCode, 'confirmed', $newPaymentStatus, 'payment_confirmed');
+
 // 3. Tự động gửi Email vé điện tử & báo chủ sân đã nhận cọc
 send_booking_ticket_email($updatedBooking);
 @send_owner_booking_email($updatedBooking, 'deposit_paid');
