@@ -1,0 +1,99 @@
+<?php
+/**
+ * Cầu nối đẩy sự kiện tức thì từ PHP sang WebSocket Server (realtime/ws-server.mjs).
+ * Khi không bật WebSocket server, kết nối loopback từ chối ngay (< 2ms) và không gây lỗi API.
+ */
+
+function ws_build_slot_state(string $date, bool $cleanupExpired = true): array
+{
+    if ($cleanupExpired && function_exists('auto_cancel_expired_holds')) {
+        auto_cancel_expired_holds();
+    }
+    $occ = occupied_slots($date);
+    $occDetails = occupied_slots_details($date);
+    $blk = blocked_slots_map($date);
+    $hash = md5(json_encode([$occ, $occDetails, $blk]));
+
+    return [
+        'date' => $date,
+        'hash' => $hash,
+        'occupied' => (object) $occ,
+        'occupiedDetails' => (object) $occDetails,
+        'blocked' => (object) $blk,
+        'timestamp' => time(),
+    ];
+}
+
+function ws_push_emit(array $payload): void
+{
+    static $wsDown = false;
+    if ($wsDown) return;
+
+    $port = defined('WS_PORT') ? (int) WS_PORT : 8089;
+    if ($port <= 0) return;
+
+    $json = json_encode($payload, JSON_UNESCAPED_UNICODE);
+    if ($json === false) return;
+
+    $fp = @stream_socket_client("tcp://127.0.0.1:{$port}", $errno, $errstr, 0.12);
+    if (!$fp) {
+        $wsDown = true;
+        return;
+    }
+
+    stream_set_timeout($fp, 0, 150000);
+    $req = "POST /emit HTTP/1.1\r\n"
+        . "Host: 127.0.0.1:{$port}\r\n"
+        . "Content-Type: application/json; charset=utf-8\r\n"
+        . "Content-Length: " . strlen($json) . "\r\n"
+        . "Connection: Close\r\n\r\n"
+        . $json;
+    @fwrite($fp, $req);
+    @fflush($fp);
+    @fread($fp, 128);
+    @fclose($fp);
+}
+
+function ws_emit_slots(string $date, string $courtId = '', string $event = 'slots_update', array $extra = []): void
+{
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) return;
+    static $depth = 0;
+    if ($depth > 0) return;
+    $depth++;
+    try {
+        $state = ws_build_slot_state($date, false);
+        ws_push_emit(array_merge([
+            'event' => $event,
+            'date' => $date,
+            'courtId' => $courtId,
+            'state' => $state,
+            'timestamp' => $state['timestamp'],
+        ], $extra));
+    } catch (Throwable $e) {
+        // Không làm gián đoạn API nếu DB hoặc WS gặp sự cố ngoài ý muốn
+    } finally {
+        $depth--;
+    }
+}
+
+function ws_emit_booking(string $courtId, string $date, string $bookingCode, string $bookingStatus = '', string $paymentStatus = '', string $event = 'booking_update'): void
+{
+    if ($date !== '' && preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) {
+        ws_emit_slots($date, $courtId, $event, [
+            'bookingCode' => strtoupper(trim($bookingCode)),
+            'bookingStatus' => $bookingStatus,
+            'paymentStatus' => $paymentStatus,
+        ]);
+        return;
+    }
+
+    ws_push_emit([
+        'event' => $event,
+        'date' => $date,
+        'courtId' => $courtId,
+        'bookingCode' => strtoupper(trim($bookingCode)),
+        'bookingStatus' => $bookingStatus,
+        'paymentStatus' => $paymentStatus,
+        'timestamp' => time(),
+    ]);
+}

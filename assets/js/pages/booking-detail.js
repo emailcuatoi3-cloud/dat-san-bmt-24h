@@ -12,6 +12,7 @@ import { cancelPolicyShort, formatCancelDeadline, isBeforeCancelCutoff } from '.
 import { copyTicketText, shareTicketNative } from '../lib/ticketShare.js';
 import { HOTLINE, HOLD_MINUTES, bankAccount, buildVietQrUrl, resolveRefundQrSrc } from '../lib/payment.js?v=20261208_01';
 import { formatCountdown, remainingHoldSeconds } from '../lib/booking.js?v=20261203_04';
+import { subscribeSlots } from '../core/realtime.js';
 
 const b = PAGE.booking;
 if (b) {
@@ -428,19 +429,30 @@ if (b) {
   if (new URLSearchParams(location.search).get('ve') === '1' && confirmed) openQrModal();
 
   if (isPending || isApprovedWaitingDeposit) {
-    const detailPollInterval = setInterval(async () => {
+    let reloading = false;
+    const checkLatestAndReload = async () => {
+      if (reloading) return;
       try {
         const latest = await api('booking', 'get', { code: b.code }, 'GET');
-        if (latest) {
-          if (latest.approvedAt !== b.approvedAt || latest.status !== b.status || latest.paymentStatus !== b.paymentStatus) {
-            clearInterval(detailPollInterval);
-            location.reload();
-          }
+        if (latest && (latest.approvedAt !== b.approvedAt || latest.status !== b.status || latest.paymentStatus !== b.paymentStatus)) {
+          reloading = true;
+          clearInterval(detailPollInterval);
+          detailWs?.unsubscribe();
+          location.reload();
         }
       } catch (e) {
         // ignore background poll errors
       }
-    }, 3000);
+    };
+    const detailWs = subscribeSlots({
+      date: b.date,
+      courtId: b.courtId || '',
+      bookingCode: b.code,
+      onBookingUpdate: (ev) => {
+        if (ev?.bookingCode === String(b.code || '').toUpperCase()) checkLatestAndReload();
+      },
+    });
+    const detailPollInterval = setInterval(checkLatestAndReload, 5000);
   }
 
   if (isApprovedWaitingDeposit && !expired) {

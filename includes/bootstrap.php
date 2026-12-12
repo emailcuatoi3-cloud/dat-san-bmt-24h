@@ -39,6 +39,7 @@ ensure_sitemap_schema();
 require_once __DIR__ . '/auth.php';
 require_once __DIR__ . '/oauth.php';
 require_once __DIR__ . '/data.php';
+require_once __DIR__ . '/realtime.php';
 require_once __DIR__ . '/notifications.php';
 require_once __DIR__ . '/content.php';
 require_once __DIR__ . '/chatbot.php';

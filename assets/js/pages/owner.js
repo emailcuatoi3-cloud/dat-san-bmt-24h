@@ -2,7 +2,8 @@
  * KÊNH CHỦ SÂN — điểm vào theo 9 nhóm của Sitemap Chủ sân.
  */
 import { esc, errorBlock, loadingBlock, toast } from '../core/ui.js';
-import { mountDashboardNotificationBell, playNotifTone, triggerBrowserPush, fetchNotifications, showBellFlyoutPush } from '../core/notificationCenter.js?v=20261208_09';
+import { subscribeSlots } from '../core/realtime.js';
+import { mountDashboardNotificationBell, playNotifTone, triggerBrowserPush, fetchNotifications, showBellFlyoutPush } from '../core/notificationCenter.js?v=20261212_03';
 import { PAGE, S, main, loadData, dateText, slotText, money } from './owner-shared.js?v=20261204_01';
 import { openCounterBooking, openBookingDetail, approveBooking, resetInvoices } from './owner-ops.js?v=20261209_01';
 import {
@@ -169,8 +170,8 @@ function computeBookingsHash(bookings = []) {
   return bookings.map((b) => `${b.id}:${b.status}:${b.paymentStatus}:${b.approvedAt || ''}:${b.cancelledBy || ''}`).join('|');
 }
 
-async function syncOwnerRealtime() {
-  if (document.hidden) return;
+async function syncOwnerRealtime(forceBg = false) {
+  if (!forceBg && document.hidden) return;
   const isModalOpen = Boolean(document.querySelector('.modal-wrapper'));
   const isTyping = Boolean(document.activeElement && ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName));
 
@@ -252,8 +253,22 @@ async function syncOwnerRealtime() {
       const target = (S.bookings || []).find((b) => b.code === openCode || b.id === openCode);
       if (target) openBookingDetail(target);
     }
-    // Tự động kiểm tra đơn mới mỗi 60 giây
-    setInterval(syncOwnerRealtime, 60000);
+    // Đồng bộ tức thì qua WebSocket khi có đơn mới / khách chuyển khoản / hủy đơn / thông báo + polling dự phòng 60s
+    subscribeSlots({
+      channel: 'owner',
+      userId: S.user?.id || window.APP?.user?.id || '',
+      onBookingUpdate: () => syncOwnerRealtime(true),
+      onNotifUpdate: (d) => {
+        const myId = S.user?.id || window.APP?.user?.id || '';
+        if (!d?.userId || !myId || String(d.userId) === String(myId)) {
+          syncOwnerRealtime(true);
+        }
+      },
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) syncOwnerRealtime(false);
+    });
+    setInterval(() => syncOwnerRealtime(false), 60000);
   } catch (e) {
     main().innerHTML = errorBlock(e.message);
   }

@@ -49,9 +49,9 @@ const buildBookingCode = () => {
   return `BMT${now.getFullYear()}${`${now.getMonth() + 1}`.padStart(2, "0")}${`${now.getDate()}`.padStart(2, "0")}-${random}`;
 };
 const slotEndTime = (slot) => {
-  const [hour] = slot.split(":");
-  const nextHour = Number(hour) + 1;
-  return `${`${nextHour}`.padStart(2, "0")}:00`;
+  const [hour, minute = 0] = slot.split(":").map((part) => Number(part));
+  const nextHour = (hour + 1) % 24;
+  return `${`${nextHour}`.padStart(2, "0")}:${`${minute}`.padStart(2, "0")}`;
 };
 const slotStartDate = (iso, slot) => {
   const date = parseIsoDate(iso);

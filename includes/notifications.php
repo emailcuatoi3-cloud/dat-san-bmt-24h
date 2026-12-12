@@ -156,6 +156,15 @@ function push_notification(
             $meta ? j($meta) : null,
         ]
     );
+    if (function_exists('ws_push_emit')) {
+        ws_push_emit([
+            'event' => 'notif_update',
+            'userId' => $userId,
+            'roleScope' => $safeScope,
+            'type' => $safeType,
+            'timestamp' => time(),
+        ]);
+    }
     return true;
 }
 

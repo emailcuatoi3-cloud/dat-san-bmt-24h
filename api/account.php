@@ -128,8 +128,27 @@ run_api([
         );
         q("UPDATE recurring_bookings SET status = 'cancelled' WHERE note LIKE ?", ['%Đơn gốc: ' . $row['code'] . '%']);
 
+        $custUid = resolve_booking_customer_id($row);
+        if (!$custUid && ($cu = current_user())) {
+            $custUid = (int) $cu['id'];
+        }
+        if ($custUid > 0) {
+            push_notification(
+                $custUid,
+                $hasDeposit ? ('Đã hủy đơn #' . $row['code'] . ' — Chờ hoàn cọc') : ('Đã hủy đơn đặt sân #' . $row['code']),
+                $hasDeposit
+                    ? ('Đơn tại ' . ($row['court_name'] ?: 'sân thể thao') . ' đã hủy. Chủ sân sẽ hoàn cọc ' . number_format($refundAmount, 0, ',', '.') . 'đ cho bạn.')
+                    : ('Đơn tại ' . ($row['court_name'] ?: 'sân thể thao') . ' ngày ' . date('d/m/Y', strtotime($row['booking_date'])) . ' đã được hủy thành công.'),
+                $hasDeposit ? 'payment' : 'booking',
+                '/don-dat-san/' . $row['code'],
+                'cust_cancel:' . $row['code'],
+                'customer',
+                ['kind' => 'booking_cancelled', 'bookingId' => $row['id'], 'bookingCode' => $row['code'], 'amount' => $refundAmount]
+            );
+        }
+
         $court = q_one('SELECT owner_id, name FROM courts WHERE id = ?', [$row['court_id']]);
-        $ownerId = (int) ($court['owner_id'] ?? 1);
+        $ownerId = (int) ($court['owner_id'] ?? 0);
         if ($ownerId > 0) {
             push_notification(
                 $ownerId,
@@ -141,7 +160,7 @@ run_api([
                 '/chu-san?tab=bookings',
                 'ow_cancel:' . $row['code'],
                 'owner',
-                ['ownerPref' => 'cancel', 'bookingId' => $row['id'], 'bookingCode' => $row['code'], 'amount' => $refundAmount]
+                ['ownerPref' => 'cancel', 'kind' => 'booking_cancelled', 'bookingId' => $row['id'], 'bookingCode' => $row['code'], 'amount' => $refundAmount]
             );
         }
         notify_admins(
@@ -150,12 +169,13 @@ run_api([
             'booking',
             '/quan-tri?tab=bookings',
             'adm_cancel:' . $row['code'],
-            ['bookingId' => $row['id'], 'bookingCode' => $row['code']],
+            ['kind' => 'booking_cancelled', 'bookingId' => $row['id'], 'bookingCode' => $row['code']],
             'bookings'
         );
 
         // Không tự động tạo phiếu đã hoàn cọc — chuyển sang trạng thái chờ chủ sân hoàn tiền cọc thủ công.
 
+        ws_emit_booking((string) $row['court_id'], (string) $row['booking_date'], (string) $row['code'], 'cancelled', $nextPaymentStatus, 'booking_cancelled');
         $mapped = map_booking(q_one(BOOKING_SELECT . ' WHERE b.id = ?', [$row['id']]));
         require_once __DIR__ . '/../includes/mailer.php';
         @send_booking_status_email($mapped, 'cancelled', $reason, 'customer');
@@ -260,6 +280,11 @@ run_api([
         $endDate = in_str('endDate') ?: date('Y-m-d', strtotime('+30 days'));
         if ($endDate < $startDate) fail('Ngày kết thúc phải từ ngày bắt đầu trở đi.');
 
+        $subList = !empty($court['subCourts']) && is_array($court['subCourts']) ? $court['subCourts'] : ['Sân 1', 'Sân 2', 'Sân 3'];
+        $reqSub = in_str('subCourt');
+        $subCourt = ($reqSub !== '' && in_array($reqSub, $subList, true)) ? $reqSub : $subList[0];
+        $defaultSub = $subList[0];
+
         // Kiểm tra trùng lịch trên toàn bộ chu kỳ ngày cố định
         $rangeEndExclusive = date('Y-m-d', strtotime($endDate . ' +1 day'));
         $rangeAvail = recurring_range_availability($startDate, $rangeEndExclusive, $weekdays);
@@ -267,10 +292,12 @@ run_api([
         $candEnd = $candStart + $duration;
         $occItems = $rangeAvail['occupiedDetails'][$court['id']] ?? [];
         foreach ($occItems as $it) {
+            $itSub = !empty($it['subCourt']) ? $it['subCourt'] : $defaultSub;
+            if ($itSub !== $subCourt) continue;
             $iStart = isset($it['startMin']) ? (int) $it['startMin'] : slot_to_minutes((string) $it['slot']);
             $iEnd = isset($it['endMin']) ? (int) $it['endMin'] : ($iStart + 60);
             if ($candStart < $iEnd && $candEnd > $iStart) {
-                fail('Khung giờ ' . $startSlot . ' bị trùng lịch vào một số ngày trong chu kỳ bạn chọn. Vui lòng chọn khung giờ khác.');
+                fail("Khung giờ {$startSlot} ({$subCourt}) bị trùng lịch vào một số ngày trong chu kỳ bạn chọn. Vui lòng chọn sân hoặc khung giờ khác.");
             }
         }
         $blkItems = $rangeAvail['blockedDetails'][$court['id']] ?? [];
@@ -285,8 +312,8 @@ run_api([
         $spaceType = $court['sport'] === 'badminton' ? 'indoor' : 'outdoor';
         $price = court_price_calc($court, $startSlot, $duration, '', $spaceType, 'recurring', 1);
         $id = uid('rec-');
-        q('INSERT INTO recurring_bookings (id, court_id, court_name, owner_id, customer_id, customer_name, customer_phone, weekdays, start_slot, duration_minutes, start_date, end_date, price_per_session, status, note) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-            [$id, $court['id'], $court['name'], $court['ownerId'], $u['id'], $u['full_name'] ?: $u['email'], $u['phone'], j($weekdays), $startSlot, $duration, $startDate, $endDate, $price, 'active', mb_substr(in_str('note'), 0, 400)]);
+        q('INSERT INTO recurring_bookings (id, court_id, court_name, sub_court, owner_id, customer_id, customer_name, customer_phone, weekdays, start_slot, duration_minutes, start_date, end_date, price_per_session, status, note) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+            [$id, $court['id'], "{$court['name']} ({$subCourt})", $subCourt, $court['ownerId'], $u['id'], $u['full_name'] ?: $u['email'], $u['phone'], j($weekdays), $startSlot, $duration, $startDate, $endDate, $price, 'active', mb_substr(in_str('note'), 0, 400)]);
         if ($court['ownerId']) {
             push_notification(
                 (int) $court['ownerId'],
@@ -308,6 +335,7 @@ run_api([
             'cust_rec:' . $id,
             'customer'
         );
+        ws_emit_slots($startDate, (string) $court['id'], 'recurring_created');
         return ['id' => $id];
     },
 
@@ -318,6 +346,7 @@ run_api([
         if (!in_array($status, ['active', 'paused', 'cancelled'], true)) fail('Trạng thái không hợp lệ.');
         $row = q_one('SELECT * FROM recurring_bookings WHERE id = ? AND customer_id = ?', [$id, $u['id']]) ?: fail('Không tìm thấy lịch cố định.');
         q('UPDATE recurring_bookings SET status = ? WHERE id = ?', [$status, $row['id']]);
+        ws_emit_slots((string) ($row['start_date'] ?: date('Y-m-d')), (string) $row['court_id'], 'recurring_updated');
         return true;
     },
 

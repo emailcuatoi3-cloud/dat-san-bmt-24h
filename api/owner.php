@@ -165,10 +165,10 @@ function owner_apply_booking_payment(array $b, string $target, string $method, ?
         $holdExp = null;
         if ($nextStatus === 'pending') {
             $slots = jd($b['slots']);
-            $bAttrs = extract_booking_attributes($b['court_name'] ?? '', $b['note'] ?? '');
+            $bAttrs = extract_booking_attributes($b['court_name'] ?? '', $b['note'] ?? '', $b['sub_court'] ?? '');
             $startSlot = (string) ($b['start_slot'] ?: ($slots[0] ?? '00:00'));
             $durMin = (int) ($b['duration_minutes'] ?: (max(1, count($slots)) * 60));
-            $unavailable = slots_conflict($b['court_id'], $b['booking_date'], $startSlot, $durMin, $b['id'], $bAttrs['fieldType'], $bAttrs['spaceType']);
+            $unavailable = slots_conflict($b['court_id'], $b['booking_date'], $startSlot, $durMin, $b['id'], $bAttrs['fieldType'], $bAttrs['spaceType'], $bAttrs['subCourt']);
             if (!empty($unavailable)) {
                 fail('Không thể duyệt & xác nhận thanh toán vì khung giờ ' . implode(', ', $unavailable) . ' đã trùng lịch.');
             }
@@ -222,6 +222,7 @@ function owner_apply_booking_payment(array $b, string $target, string $method, ?
         $target === 'unpaid' ? 'warning' : 'success',
         $b['id']
     );
+    ws_emit_booking($b['court_id'], $b['booking_date'], $b['code'], $nextStatus, $target, 'payment_updated');
     return map_booking(q_one(BOOKING_SELECT . ' WHERE b.id = ?', [$b['id']]));
 }
 
@@ -325,6 +326,7 @@ run_api([
 
     // ---------------- Đơn đặt sân ----------------
     'booking_status' => function () {
+        global $OWNER;
         staff_need('bookings');
         auto_cancel_expired_holds();
         $b = my_booking(in_str('id'));
@@ -347,10 +349,10 @@ run_api([
                 fail('Đã quá 23:00 — hết giờ làm việc duyệt đơn trong ngày. Vui lòng xử lý vào ngày mai.');
             }
             $slots = jd($b['slots']);
-            $bAttrs = extract_booking_attributes($b['court_name'] ?? '', $b['note'] ?? '');
+            $bAttrs = extract_booking_attributes($b['court_name'] ?? '', $b['note'] ?? '', $b['sub_court'] ?? '');
             $startSlot = (string) ($b['start_slot'] ?: ($slots[0] ?? '00:00'));
             $durMin = (int) ($b['duration_minutes'] ?: (max(1, count($slots)) * 60));
-            $unavailable = slots_conflict($b['court_id'], $b['booking_date'], $startSlot, $durMin, $b['id'], $bAttrs['fieldType'], $bAttrs['spaceType']);
+            $unavailable = slots_conflict($b['court_id'], $b['booking_date'], $startSlot, $durMin, $b['id'], $bAttrs['fieldType'], $bAttrs['spaceType'], $bAttrs['subCourt']);
             if (!empty($unavailable)) {
                 fail('Không thể xác nhận đơn vì khung giờ ' . implode(', ', $unavailable) . ' ngày ' . $b['booking_date'] . ' đã bị trùng lịch với đơn khác hoặc đang bị khóa.');
             }
@@ -369,7 +371,6 @@ run_api([
                 q('UPDATE bookings SET approved_at = COALESCE(approved_at, ?), hold_expires_at = NULL, status = ?, action_log = ? WHERE id = ?', [$now, 'confirmed', $newLog, $b['id']]);
             }
         } else {
-            global $OWNER;
             if ($status === 'cancelled') {
                 restore_booking_extras_stock($b['id']);
                 q("UPDATE recurring_bookings SET status = 'cancelled' WHERE note LIKE ?", ['%Đơn gốc: ' . $b['code'] . '%']);
@@ -457,7 +458,7 @@ run_api([
                     '/don-dat-san/' . $b['code'] . '?ve=1',
                     'cust_confirmed:' . $b['code'],
                     'customer',
-                    ['bookingId' => $b['id'], 'bookingCode' => $b['code']]
+                    ['kind' => 'booking_confirmed', 'bookingId' => $b['id'], 'bookingCode' => $b['code']]
                 );
             } elseif ($status === 'completed') {
                 if (!q_val('SELECT id FROM reviews WHERE booking_id = ?', [$b['id']])) {
@@ -481,15 +482,24 @@ run_api([
                     '/don-dat-san/' . $b['code'],
                     null,
                     'customer',
-                    ['bookingId' => $b['id'], 'bookingCode' => $b['code']]
+                    ['kind' => 'booking_cancelled', 'bookingId' => $b['id'], 'bookingCode' => $b['code']]
                 );
             }
         }
+        if ($status === 'cancelled' && function_exists('notify_admins')) {
+            $cancelKindLabel = empty($b['approved_at']) ? 'Chủ sân từ chối đơn' : 'Chủ sân hủy đơn';
+            notify_admins(
+                "{$cancelKindLabel} #{$b['code']}",
+                ($b['court_name'] ?: 'Sân thể thao') . ' · ' . ($b['customer_name'] ?: 'Khách hàng') . ($reason ? " · Lý do: {$reason}" : ''),
+                'booking',
+                '/quan-tri?tab=bookings',
+                'adm_ow_cancel:' . $b['code'],
+                ['kind' => 'booking_cancelled', 'bookingId' => $b['id'], 'bookingCode' => $b['code']],
+                'bookings'
+            );
+        }
 
         $updated = map_booking(q_one(BOOKING_SELECT . ' WHERE b.id = ?', [$b['id']]));
-        if (in_array($status, ['confirmed', 'cancelled'], true)) {
-            @send_booking_status_email($updated, $status, (string) ($reason ?: ''), 'owner');
-        }
         $logTitle = $status === 'confirmed'
             ? 'Duyệt đơn đặt sân'
             : ($status === 'completed'
@@ -506,6 +516,10 @@ run_api([
             $logLevel,
             $b['id']
         );
+        ws_emit_booking($b['court_id'], $b['booking_date'], $b['code'], $status, $updated['paymentStatus'] ?? $b['payment_status'], 'booking_status');
+        if (in_array($status, ['confirmed', 'cancelled'], true)) {
+            @send_booking_status_email($updated, $status, (string) ($reason ?: ''), 'owner');
+        }
         return $updated;
     },
 
@@ -567,6 +581,10 @@ run_api([
             'info',
             $b['id']
         );
+        if ($b['booking_date'] !== $newDate) {
+            ws_emit_slots($b['booking_date'], $b['court_id'], 'booking_rescheduled');
+        }
+        ws_emit_booking($b['court_id'], $newDate, $b['code'], $b['status'], $b['payment_status'], 'booking_rescheduled');
         return map_booking(q_one(BOOKING_SELECT . ' WHERE b.id = ?', [$b['id']]));
     },
 
@@ -592,10 +610,14 @@ run_api([
         $duration = in_int('durationMinutes') ?: (int) $b['duration_minutes'];
         $startSlot = in_str('startSlot') ?: ($slots[0] ?? $b['start_slot']);
 
-        $bAttrs = extract_booking_attributes($b['court_name'] ?? '', $b['note'] ?? '');
+        $bAttrs = extract_booking_attributes($b['court_name'] ?? '', $b['note'] ?? '', $b['sub_court'] ?? '');
         $bSpaceDefault = $bAttrs['spaceType'] ?: ($court['sport'] === 'badminton' ? 'indoor' : 'outdoor');
+        $subList = !empty($court['subCourts']) && is_array($court['subCourts']) ? $court['subCourts'] : ['Sân 1', 'Sân 2', 'Sân 3'];
+        $bSubDefault = $bAttrs['subCourt'] ?: $subList[0];
         $fieldType = in_str('fieldType') !== '' ? in_str('fieldType') : $bAttrs['fieldType'];
         $spaceType = in_str('spaceType') !== '' ? in_str('spaceType') : $bSpaceDefault;
+        $reqSub = in_str('subCourt');
+        $subCourt = ($reqSub !== '' && in_array($reqSub, $subList, true)) ? $reqSub : ($reqSub !== '' ? $reqSub : $bSubDefault);
 
         $rawInput = input();
         $hasExtrasInput = array_key_exists('extras', $rawInput) && is_array($rawInput['extras']);
@@ -603,7 +625,7 @@ run_api([
         $hasDepositInput = array_key_exists('depositAmount', $rawInput);
 
         $courtChanged = ($court['id'] !== $b['court_id']);
-        $scheduleChanged = ($courtChanged || $date !== $b['booking_date'] || $startSlot !== $b['start_slot'] || $duration !== (int) $b['duration_minutes'] || $fieldType !== $bAttrs['fieldType'] || $spaceType !== $bSpaceDefault);
+        $scheduleChanged = ($courtChanged || $date !== $b['booking_date'] || $startSlot !== $b['start_slot'] || $duration !== (int) $b['duration_minutes'] || $fieldType !== $bAttrs['fieldType'] || $spaceType !== $bSpaceDefault || $subCourt !== $bSubDefault);
         if ($scheduleChanged) {
             if (!empty($b['checked_in_at'])) fail('Đơn đã check-in nhận sân, không thể đổi sân hoặc đổi giờ.');
             if (in_array($b['status'], ['completed', 'cancelled'], true)) fail('Không thể đổi lịch cho đơn đã hoàn thành hoặc đã hủy.');
@@ -661,8 +683,8 @@ run_api([
         $baseTotal = (int) $b['base_total'];
 
         if ($scheduleChanged && !in_array($b['status'], ['cancelled', 'completed'], true)) {
-            $clash = slots_conflict($court['id'], $date, $startSlot, $duration, $b['id'], $fieldType, $spaceType);
-            if ($clash) fail('Khung giờ ' . implode(', ', $clash) . ' đã bị trùng lịch hoặc đang khóa.');
+            $clash = slots_conflict($court['id'], $date, $startSlot, $duration, $b['id'], $fieldType, $spaceType, $subCourt);
+            if ($clash) fail("Khung giờ {$subCourt} " . implode(', ', $clash) . ' đã bị trùng lịch hoặc đang khóa.');
             $slots = [];
             $sm = slot_to_minutes($startSlot);
             for ($m = $sm; $m < $sm + $duration; $m += 60) {
@@ -704,20 +726,20 @@ run_api([
         }
 
         $spaceLabel = ($court['sport'] === 'badminton') ? 'Trong nhà' : ($spaceType === 'indoor' ? 'Có mái che' : 'Ngoài trời');
-        $courtNameUpdated = $fieldType ? "{$court['name']} ({$fieldType} - {$spaceLabel})" : $court['name'];
+        $courtNameUpdated = $fieldType ? "{$court['name']} ({$subCourt} - {$fieldType} - {$spaceLabel})" : "{$court['name']} ({$subCourt})";
 
         $changes = [];
         if ($courtChanged) $changes[] = "Sân: {$court['name']}";
         if ($name !== $b['customer_name']) $changes[] = "Tên: {$b['customer_name']} → {$name}";
         if ($phone !== $b['customer_phone']) $changes[] = "SĐT: {$phone}";
         if ($email !== (string) $b['customer_email']) $changes[] = "Email: {$email}";
-        if ($scheduleChanged) $changes[] = "Lịch: {$date} {$startSlot} ({$duration}p)";
+        if ($scheduleChanged) $changes[] = "Lịch: {$subCourt} · {$date} {$startSlot} ({$duration}p)";
         if ($hasExtrasInput) $changes[] = 'Cập nhật dịch vụ/đồ uống (' . count($extrasItems) . ' món)';
         if ($paymentStatus !== $b['payment_status']) $changes[] = "TT: {$paymentStatus}";
         $newLog = append_booking_log($b['action_log'] ?? '[]', $actorName, 'Cập nhật đơn', implode(' · ', $changes) ?: 'Cập nhật ghi chú/thông tin');
 
-        q('UPDATE bookings SET court_id = ?, court_name = ?, sport = ?, area = ?, customer_name = ?, customer_phone = ?, customer_email = ?, booking_date = ?, start_slot = ?, duration_minutes = ?, slots = ?, extras = ?, discount_amount = ?, deposit_amount = ?, base_total = ?, total_price = ?, payment_status = ?, payment_label = ?, note = ?, action_log = ? WHERE id = ?',
-            [$court['id'], $courtNameUpdated, $court['sport'], $court['area'], $name, $phone, $email ?: null, $date, $startSlot, $duration, j($slots), j($extrasItems), $discountAmount, $depositAmount, $baseTotal, $totalPrice, $paymentStatus, $paymentLabel, $note ?: null, $newLog, $b['id']]);
+        q('UPDATE bookings SET court_id = ?, court_name = ?, sub_court = ?, sport = ?, area = ?, customer_name = ?, customer_phone = ?, customer_email = ?, booking_date = ?, start_slot = ?, duration_minutes = ?, slots = ?, extras = ?, discount_amount = ?, deposit_amount = ?, base_total = ?, total_price = ?, payment_status = ?, payment_label = ?, note = ?, action_log = ? WHERE id = ?',
+            [$court['id'], $courtNameUpdated, $subCourt, $court['sport'], $court['area'], $name, $phone, $email ?: null, $date, $startSlot, $duration, j($slots), j($extrasItems), $discountAmount, $depositAmount, $baseTotal, $totalPrice, $paymentStatus, $paymentLabel, $note ?: null, $newLog, $b['id']]);
 
         if ($scheduleChanged) {
             $custUid = resolve_booking_customer_id($b);
@@ -743,6 +765,10 @@ run_api([
             'info',
             $b['id']
         );
+        if ($b['booking_date'] !== $date) {
+            ws_emit_slots($b['booking_date'], $b['court_id'], 'booking_updated');
+        }
+        ws_emit_booking($court['id'], $date, $b['code'], $b['status'], $paymentStatus, 'booking_updated');
         return map_booking(q_one(BOOKING_SELECT . ' WHERE b.id = ?', [$b['id']]));
     },
 
@@ -835,9 +861,12 @@ run_api([
         $fieldType = in_str('fieldType') ?: ($fieldTypes[0] ?? '');
         $spaceType = $court['sport'] === 'badminton' ? 'indoor' : (in_str('spaceType') === 'indoor' ? 'indoor' : 'outdoor');
         $bookingType = in_str('bookingType') === 'recurring' ? 'recurring' : 'single';
+        $subList = !empty($court['subCourts']) && is_array($court['subCourts']) ? $court['subCourts'] : ['Sân 1', 'Sân 2', 'Sân 3'];
+        $reqSub = in_str('subCourt');
+        $subCourt = ($reqSub !== '' && in_array($reqSub, $subList, true)) ? $reqSub : $subList[0];
 
-        $clash = slots_conflict($court['id'], $date, $startSlot, $duration, '', $fieldType, $spaceType);
-        if ($clash) fail('Khung giờ ' . implode(', ', $clash) . ' đã có người đặt hoặc đang khóa.');
+        $clash = slots_conflict($court['id'], $date, $startSlot, $duration, '', $fieldType, $spaceType, $subCourt);
+        if ($clash) fail("Khung giờ {$subCourt} " . implode(', ', $clash) . ' đã có người đặt hoặc đang khóa.');
 
         $parsedExtras = resolve_booking_extras(in_arr('extras'));
         $extrasTotal = $parsedExtras['total'];
@@ -923,19 +952,19 @@ run_api([
 
         $spaceLabel = $court['sport'] === 'badminton' ? 'Trong nhà' : ($spaceType === 'indoor' ? 'Có mái che' : 'Ngoài trời');
         $bookingLabel = $bookingType === 'recurring' ? 'Lịch cố định (-10%)' : 'Theo buổi';
-        $courtNameWithAttrs = $fieldType ? "{$court['name']} ({$fieldType} - {$spaceLabel} - {$bookingLabel})" : $court['name'];
+        $courtNameWithAttrs = $fieldType ? "{$court['name']} ({$subCourt} - {$fieldType} - {$spaceLabel} - {$bookingLabel})" : "{$court['name']} ({$subCourt})";
 
         $actorName = owner_actor_label();
         $note = mb_substr(in_str('note'), 0, 500);
         $tag = "[Tạo tại quầy bởi {$actorName} vào " . date('H:i d/m/Y') . "]";
         $fullNote = $note ? ($note . "\n" . $tag) : $tag;
         $promoLogPart = $promoCode ? " · Mã {$promoCode} (-" . number_format($discount, 0, ',', '.') . 'đ)' : '';
-        $initLog = append_booking_log('[]', $actorName, 'Tạo đơn tại quầy', "{$duration} phút · {$fieldType} · {$spaceLabel} · {$label}{$promoLogPart}");
+        $initLog = append_booking_log('[]', $actorName, 'Tạo đơn tại quầy', "{$duration} phút · {$subCourt} · {$fieldType} · {$spaceLabel} · {$label}{$promoLogPart}");
 
-        q('INSERT INTO bookings (id, code, source, court_id, court_name, sport, area, image, customer_name, customer_phone, customer_email, booking_date, start_slot, duration_minutes, slots,
+        q('INSERT INTO bookings (id, code, source, court_id, court_name, sub_court, sport, area, image, customer_name, customer_phone, customer_email, booking_date, start_slot, duration_minutes, slots,
              unit_price, base_total, discount_amount, promo_code, total_price, deposit_amount, extras, payment_method, payment_status, payment_label, status, approved_at, note, action_log)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NOW(),?,?)', [
-            $id, $code, 'owner', $court['id'], $courtNameWithAttrs, $court['sport'], $court['area'], $court['image'], $name, $phone, $email ?: null, $date, $startSlot, $duration, j($slots),
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NOW(),?,?)', [
+            $id, $code, 'owner', $court['id'], $courtNameWithAttrs, $subCourt, $court['sport'], $court['area'], $court['image'], $name, $phone, $email ?: null, $date, $startSlot, $duration, j($slots),
             $court['pricePerHour'], $baseTotal, $discount, $promoCode, $total, $deposit, j($parsedExtras['items']), $method, $status, $label, 'confirmed', $fullNote, $initLog,
         ]);
 
@@ -952,7 +981,6 @@ run_api([
 
         $created = q_one(BOOKING_SELECT . ' WHERE b.id = ?', [$id]);
         if ($created) {
-            if ($email) @send_booking_ticket_email($created);
             $custUid = resolve_booking_customer_id($created);
             if ($custUid > 0) {
                 push_notification(
@@ -984,6 +1012,8 @@ run_api([
             'success',
             $id
         );
+        ws_emit_booking($court['id'], $date, $code, 'confirmed', $status, 'booking_created');
+        if ($created && $email) @send_booking_ticket_email($created);
         return map_booking($created);
     },
 
@@ -1167,7 +1197,7 @@ run_api([
             'highlights' => j(clean_list($d['highlights'] ?? [])), 'facilities' => j(clean_list($d['facilities'] ?? [])),
             'images' => j($images), 'open_time' => $open, 'close_time' => $close,
             'weekly_hours' => !empty($d['weeklyHours']) && is_array($d['weeklyHours']) ? j($d['weeklyHours']) : null,
-            'field_types' => j(clean_list($d['fieldTypes'] ?? [])), 'status' => in_array(in_str('status'), ['active', 'maintenance', 'paused'], true) ? in_str('status') : 'active',
+            'field_types' => j(clean_list($d['fieldTypes'] ?? [])), 'sub_courts' => j(court_sub_courts_list(['subCourts' => $d['subCourts'] ?? []])), 'status' => in_array(in_str('status'), ['active', 'maintenance', 'paused'], true) ? in_str('status') : 'active',
             'note' => in_str('note'), 'map_query' => in_str('address'),
         ];
         if ($id) {
@@ -1308,6 +1338,13 @@ run_api([
             $isLock ? 'warning' : 'info',
             $rawCourtId !== 'all' ? $rawCourtId : null
         );
+        foreach (array_keys($updatedMap) as $pairKey) {
+            [$emitCid, $emitDate] = explode(':', (string) $pairKey, 2) + ['', ''];
+            if ($emitDate) ws_emit_slots($emitDate, $emitCid, 'blocked_updated');
+        }
+        if ($date && empty($updatedMap)) {
+            ws_emit_slots($date, $rawCourtId !== 'all' ? $rawCourtId : '', 'blocked_updated');
+        }
         return [
             'blocked' => (object) $updatedMap,
             'list' => owner_blocked_list($ids),

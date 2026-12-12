@@ -1,36 +1,59 @@
 /**
- * CLIENT REALTIME MANAGER - ĐỒNG BỘ LỊCH SÂN THỜI GIAN THỰC
- * - Kết nối qua HTML5 Server-Sent Events (SSE) với api/realtime-slots.php
- * - Tự động phát hiện khi có slot mới bị đặt (justTaken) hoặc slot vừa được mở lại (justFreed)
- * - Tự động fallback sang Adaptive Polling thông minh nếu mạng/proxy chặn SSE
- * - Giảm tần suất khi tab ẩn (Page Visibility API) để tiết kiệm tài nguyên
+ * CLIENT REALTIME MANAGER — WEBSOCKET PRIMARY (+ FALLBACK SSE / ADAPTIVE POLLING)
+ * - Kết nối 2 chiều qua WebSocket (ws://.../ws) để nhận cập nhật lịch sân & trạng thái đơn tức thì (< 50ms)
+ * - Hỗ trợ đổi ngày/sân/mã đơn trực tiếp trên kết nối WebSocket mở sẵn (không cần đóng mở lại socket)
+ * - Tự động Fallback sang SSE (Server-Sent Events) rồi Adaptive Polling nếu WebSocket Server chưa bật hoặc bị proxy chặn
  */
 
-import { url, toast } from './ui.js';
+import { url } from './ui.js';
+
+function resolveWsEndpoint({ date, courtId, bookingCode, channel, userId, lastHash }) {
+  const cfg = (typeof window !== 'undefined' && (window.APP?.ws || window.__APP_CONFIG__?.ws)) || {};
+  const qs = `date=${encodeURIComponent(date)}&court=${encodeURIComponent(courtId || '')}&code=${encodeURIComponent(bookingCode || '')}&channel=${encodeURIComponent(channel || 'slots')}&userId=${encodeURIComponent(userId || '')}&lastHash=${encodeURIComponent(lastHash || '')}`;
+  if (cfg.url) {
+    return `${cfg.url}${cfg.url.includes('?') ? '&' : '?'}${qs}`;
+  }
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const port = Number(cfg.port || 8089);
+  return `${proto}//${window.location.hostname}:${port}/ws?${qs}`;
+}
 
 export function subscribeSlots({
   date,
   courtId = '',
+  bookingCode = '',
+  channel = 'slots',
+  userId = '',
   onUpdate,
+  onBookingUpdate,
+  onNotifUpdate,
   onSlotTaken,
   onSlotFreed,
   onStatusChange,
 } = {}) {
   let currentDate = date || new Date().toISOString().slice(0, 10);
   let currentCourtId = courtId;
+  let currentBookingCode = String(bookingCode || '').toUpperCase();
+  let currentUserId = userId ? String(userId) : '';
+  const isSlotsChannel = channel !== 'owner' && channel !== 'notifications' && channel !== 'admin';
   let lastHash = '';
   let prevCourtTaken = null;
   let isUnsubscribed = false;
+
+  let socket = null;
+  let wsConnectedOnce = false;
+  let wsAttemptCount = 0;
+  let wsReconnectTimer = null;
+  let wsPingTimer = null;
+  let transportMode = 'ws'; // 'ws' | 'sse' | 'poll'
 
   let eventSource = null;
   let pollTimer = null;
   let isPollingFallback = false;
   let pollIntervalMs = 3000;
 
-  // Lấy danh sách khung giờ bị chiếm của sân đang theo dõi
   function extractCourtTaken(occupied = {}, blocked = {}) {
     if (!currentCourtId) {
-      // Nếu không chỉ định courtId, gom toàn bộ
       const allOcc = Object.values(occupied).flat();
       const allBlk = Object.values(blocked).flat();
       return Array.from(new Set([...allOcc, ...allBlk]));
@@ -41,7 +64,6 @@ export function subscribeSlots({
     return Array.from(new Set([...occ, ...blk]));
   }
 
-  // Xử lý dữ liệu trả về từ server (cả SSE và Poll)
   function handlePayload(data) {
     if (isUnsubscribed || !data) return;
 
@@ -66,7 +88,7 @@ export function subscribeSlots({
         occupied,
         occupiedDetails,
         blocked,
-        date: currentDate,
+        date: data.date || currentDate,
         hash: lastHash,
         allTaken: newTaken,
         justTaken,
@@ -83,16 +105,153 @@ export function subscribeSlots({
     }
   }
 
-  // Khởi động kết nối SSE
+  function emitStatus(status, mode = transportMode) {
+    if (typeof onStatusChange === 'function') {
+      onStatusChange(status, mode);
+    }
+  }
+
+  function sendWsSubscribe(force = false) {
+    if (socket && socket.readyState === WebSocket.OPEN) {
+      try {
+        socket.send(JSON.stringify({
+          type: 'subscribe',
+          date: currentDate,
+          courtId: currentCourtId,
+          bookingCode: currentBookingCode,
+          channel,
+          userId: currentUserId,
+          force,
+        }));
+      } catch { }
+    }
+  }
+
+  function cleanupWs() {
+    clearTimeout(wsReconnectTimer);
+    clearInterval(wsPingTimer);
+    wsReconnectTimer = null;
+    wsPingTimer = null;
+    if (socket) {
+      try {
+        socket.onopen = null;
+        socket.onmessage = null;
+        socket.onerror = null;
+        socket.onclose = null;
+        socket.close();
+      } catch { }
+      socket = null;
+    }
+  }
+
+  function startWebSocket() {
+    if (isUnsubscribed) return;
+    if (typeof window.WebSocket === 'undefined') {
+      if (isSlotsChannel) startSse();
+      return;
+    }
+
+    cleanupConnection();
+    transportMode = 'ws';
+
+    let wsUrl;
+    try {
+      wsUrl = resolveWsEndpoint({
+        date: currentDate,
+        courtId: currentCourtId,
+        bookingCode: currentBookingCode,
+        channel,
+        userId: currentUserId,
+        lastHash,
+      });
+    } catch {
+      if (isSlotsChannel) startSse();
+      return;
+    }
+
+    let openedThisTry = false;
+    try {
+      socket = new WebSocket(wsUrl);
+    } catch {
+      if (isSlotsChannel) startSse();
+      return;
+    }
+
+    const connectGuard = setTimeout(() => {
+      if (!openedThisTry && socket && socket.readyState !== WebSocket.OPEN) {
+        try { socket.close(); } catch { }
+      }
+    }, 2200);
+
+    socket.onopen = () => {
+      clearTimeout(connectGuard);
+      openedThisTry = true;
+      wsConnectedOnce = true;
+      wsAttemptCount = 0;
+      transportMode = 'ws';
+      emitStatus('connected', 'ws');
+
+      clearInterval(wsPingTimer);
+      wsPingTimer = setInterval(() => {
+        if (socket && socket.readyState === WebSocket.OPEN && !document.hidden) {
+          try { socket.send(JSON.stringify({ type: 'ping' })); } catch { }
+        }
+      }, 25000);
+    };
+
+    socket.onmessage = (event) => {
+      if (isUnsubscribed) return;
+      try {
+        const msg = JSON.parse(event.data);
+        if (msg?.event === 'slots_update' && msg.data) {
+          handlePayload(msg.data);
+        } else if (msg?.event === 'booking_update' && msg.data && typeof onBookingUpdate === 'function') {
+          onBookingUpdate(msg.data);
+        } else if (msg?.event === 'notif_update' && msg.data && typeof onNotifUpdate === 'function') {
+          onNotifUpdate(msg.data);
+        }
+      } catch { }
+    };
+
+    socket.onerror = () => {
+      clearTimeout(connectGuard);
+    };
+
+    socket.onclose = () => {
+      clearTimeout(connectGuard);
+      clearInterval(wsPingTimer);
+      wsPingTimer = null;
+      if (isUnsubscribed) return;
+
+      wsAttemptCount++;
+      if (!isSlotsChannel) {
+        cleanupWs();
+        emitStatus(wsConnectedOnce ? 'reconnecting' : 'disconnected', 'poll');
+        const retryDelay = Math.min(15000, 1500 * Math.max(1, wsAttemptCount));
+        wsReconnectTimer = setTimeout(() => startWebSocket(), retryDelay);
+        return;
+      }
+
+      if (!wsConnectedOnce || wsAttemptCount >= 2) {
+        cleanupWs();
+        startSse();
+        return;
+      }
+
+      emitStatus('reconnecting', 'ws');
+      wsReconnectTimer = setTimeout(() => startWebSocket(), 1500);
+    };
+  }
+
   function startSse() {
     if (isUnsubscribed) return;
-
     if (typeof window.EventSource === 'undefined') {
       startPollingFallback();
       return;
     }
 
     cleanupConnection();
+    transportMode = 'sse';
 
     const sseUrl = url(
       `/api/realtime-slots.php?stream=1&date=${encodeURIComponent(currentDate)}${
@@ -106,19 +265,15 @@ export function subscribeSlots({
 
       eventSource.addEventListener('open', () => {
         sseErrorCount = 0;
-        console.log('[Realtime] Đã kết nối luồng thời gian thực SSE:', currentDate);
-        if (typeof onStatusChange === 'function') {
-          onStatusChange('connected', 'sse');
-        }
+        transportMode = 'sse';
+        emitStatus('connected', 'sse');
       });
 
       eventSource.addEventListener('slots_update', (e) => {
         try {
           const data = JSON.parse(e.data);
           handlePayload(data);
-        } catch (err) {
-          console.warn('[Realtime SSE] Parse error:', err);
-        }
+        } catch { }
       });
 
       eventSource.addEventListener('cycle', (e) => {
@@ -130,11 +285,8 @@ export function subscribeSlots({
 
       eventSource.onerror = () => {
         sseErrorCount++;
-        // Sau 2 lần lỗi SSE liên tiếp (ví dụ do Apache buffer hoặc mạng), tự động chuyển sang Polling fallback 2.5s
         if (!isPollingFallback) {
-          if (typeof onStatusChange === 'function') {
-            onStatusChange('reconnecting', 'sse');
-          }
+          emitStatus('reconnecting', 'sse');
           if (sseErrorCount >= 2) {
             startPollingFallback();
           }
@@ -145,17 +297,12 @@ export function subscribeSlots({
     }
   }
 
-  // Khởi động chế độ Fallback Polling (khi SSE bị chặn hoặc lỗi)
   function startPollingFallback() {
     if (isUnsubscribed || isPollingFallback) return;
     isPollingFallback = true;
+    transportMode = 'poll';
     cleanupSse();
-    console.log('[Realtime] Đang chạy chế độ Adaptive Polling (chu kỳ 3s)');
-
-    if (typeof onStatusChange === 'function') {
-      onStatusChange('connected', 'poll');
-    }
-
+    emitStatus('connected', 'poll');
     scheduleNextPoll(100);
   }
 
@@ -178,7 +325,6 @@ export function subscribeSlots({
       }
     } catch { }
 
-    // Điều chỉnh tần suất khi tab ẩn
     const delay = document.hidden ? pollIntervalMs * 3 : pollIntervalMs;
     scheduleNextPoll(delay);
   }
@@ -191,82 +337,105 @@ export function subscribeSlots({
 
   function cleanupSse() {
     if (eventSource) {
-      try {
-        eventSource.close();
-      } catch { }
+      try { eventSource.close(); } catch { }
       eventSource = null;
     }
   }
 
   function cleanupConnection() {
+    cleanupWs();
     cleanupSse();
     clearTimeout(pollTimer);
   }
 
-  // Lắng nghe sự kiện chuyển tab (Visibility) để tiết kiệm tài nguyên
   const handleVisibilityChange = () => {
     if (document.hidden) {
       pollIntervalMs = 8000;
     } else {
       pollIntervalMs = 3000;
-      // Khi người dùng quay lại tab, kiểm tra ngay lập tức
       if (isPollingFallback) {
         scheduleNextPoll(50);
+      } else if (transportMode === 'ws' && (!socket || socket.readyState !== WebSocket.OPEN)) {
+        wsAttemptCount = 0;
+        startWebSocket();
       }
     }
   };
   document.addEventListener('visibilitychange', handleVisibilityChange);
 
-  // Bắt đầu luồng
-  startSse();
+  startWebSocket();
 
   return {
+    getMode: () => transportMode,
     setDate(newDate) {
-      if (newDate === currentDate) return;
+      if (!newDate || newDate === currentDate) return;
       currentDate = newDate;
       lastHash = '';
       prevCourtTaken = null;
-      if (isPollingFallback) {
+      if (transportMode === 'ws' && socket && socket.readyState === WebSocket.OPEN) {
+        sendWsSubscribe(false);
+      } else if (isPollingFallback) {
         scheduleNextPoll(50);
-      } else {
+      } else if (transportMode === 'sse') {
         startSse();
+      } else {
+        startWebSocket();
       }
     },
     setCourt(newCourtId) {
       if (newCourtId === currentCourtId) return;
       currentCourtId = newCourtId;
       prevCourtTaken = null;
-      if (isPollingFallback) {
+      if (transportMode === 'ws' && socket && socket.readyState === WebSocket.OPEN) {
+        sendWsSubscribe(false);
+      } else if (isPollingFallback) {
         scheduleNextPoll(50);
-      } else {
+      } else if (transportMode === 'sse') {
         startSse();
+      } else {
+        startWebSocket();
+      }
+    },
+    setBookingCode(newCode) {
+      const normalized = String(newCode || '').toUpperCase();
+      if (normalized === currentBookingCode) return;
+      currentBookingCode = normalized;
+      if (transportMode === 'ws' && socket && socket.readyState === WebSocket.OPEN) {
+        sendWsSubscribe(false);
+      }
+    },
+    setUserId(newUserId) {
+      const normalized = newUserId ? String(newUserId) : '';
+      if (normalized === currentUserId) return;
+      currentUserId = normalized;
+      if (transportMode === 'ws' && socket && socket.readyState === WebSocket.OPEN) {
+        sendWsSubscribe(false);
       }
     },
     refreshNow() {
-      if (isPollingFallback) {
+      if (transportMode === 'ws' && socket && socket.readyState === WebSocket.OPEN) {
+        sendWsSubscribe(true);
+      } else if (isPollingFallback) {
         scheduleNextPoll(10);
-      } else {
+      } else if (transportMode === 'sse') {
         startSse();
+      } else {
+        startWebSocket();
       }
     },
     unsubscribe() {
       isUnsubscribed = true;
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       cleanupConnection();
-      if (typeof onStatusChange === 'function') {
-        onStatusChange('disconnected', 'none');
-      }
+      emitStatus('disconnected', 'none');
     },
   };
 }
 
-/**
- * Tạo huy hiệu hiển thị trạng thái Real-time trực quan trên giao diện
- */
-export function createLivePulseBadge(label = 'Trực tiếp') {
+export function createLivePulseBadge(label = 'WebSocket') {
   const span = document.createElement('span');
   span.className =
-    'inline-flex items-center gap-1.5 rounded-full border border-primary-300 bg-primary-50 px-2.5 py-0.5 text-[11px] font-semibold text-primary-800 shadow-2xs transition-all';
+    'inline-flex items-center gap-1.5 rounded-full border border-primary-300 bg-primary-50 px-2.5 py-0.5 text-[11px] font-semibold text-primary-800 transition-all';
   span.innerHTML = `
     <span class="relative flex h-2 w-2">
       <span class="absolute inline-flex h-full w-full animate-ping rounded-full bg-primary-400 opacity-75"></span>
@@ -275,4 +444,12 @@ export function createLivePulseBadge(label = 'Trực tiếp') {
     <span data-live-text>${label}</span>
   `;
   return span;
+}
+
+export function updateLivePulseBadge(badgeEl, status, mode) {
+  if (!badgeEl) return;
+  const textEl = badgeEl.querySelector('[data-live-text]');
+  if (!textEl) return;
+  const modeLabel = mode === 'ws' ? 'Trực tiếp · WebSocket' : mode === 'sse' ? 'Trực tiếp · SSE' : mode === 'poll' ? 'Đồng bộ 3s' : 'Đang kết nối';
+  textEl.textContent = status === 'reconnecting' ? 'Đang kết nối lại...' : modeLabel;
 }

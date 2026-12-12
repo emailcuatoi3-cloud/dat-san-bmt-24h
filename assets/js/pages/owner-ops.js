@@ -3,13 +3,14 @@
  */
 import { api, esc, toast, confirmBox, setBusy, formData, on, statusBadge, emptyState, loadingBlock, errorBlock, formatDateTime } from '../core/ui.js?v=20261123_04';
 import { openReportModal } from '../core/reportModal.js';
-import { broadcastNotificationPulse } from '../core/notificationCenter.js?v=20261208_09';
+import { broadcastNotificationPulse } from '../core/notificationCenter.js?v=20261212_03';
 import { openInvoiceModal, invoiceBadge, filterByDate, exportInvoices, bookingToInvoice, getMockInvoice } from '../core/invoice.js?v=20261123_04';
 import { detectBookingConflicts, collectConflictIds } from '../lib/bookingConflicts.js?v=20261123_04';
 import { parseTicketPayload } from '../lib/checkin.js?v=20261123_04';
 import { VIETQR_BANKS, buildRefundVietQrUrl, readQrImageFile, resolveRefundQrSrc } from '../lib/payment.js?v=20261208_01';
 import { describeDiscount, describeConditions, computeDiscount, checkPromotion, normalizePromoCode } from '../lib/promotions.js';
 import { TIME_OPTIONS, WEEKDAY_KEYS, WEEKDAY_LABELS, normalizeWeeklyHours, weekdaySummary, isWeeklyCustomized, hoursForDate, toMinutes, minutesToTime } from '../lib/openingHours.js?v=20261123_04';
+import { buildDynamicDaySlots, calcRawCourtPriceForRange } from '../lib/courtPricing.js';
 import {
   S, PAGE, TODAY, main, actions, loadData, refreshBadges, BTN, BTN_OUT, BTN_DANGER, BTN_SM, BTN_SM_PRI, BTN_SM_DANGER, INPUT, LABEL, CARD,
   chip, statCard, sectionTitle, modal, slotText, dateText, longDate, money, isActive, courtById, addDays, sourceBadge, courtOptions,
@@ -840,14 +841,21 @@ export function cancelActorText(b) {
   return 'Đã hủy';
 }
 
-function parseBookingAttributes(courtName = '', note = '') {
+function parseBookingAttributes(courtName = '', note = '', explicitSub = '') {
   const combined = `${courtName} ${note}`;
   const types = ['Sân 5 người', 'Sân 7 người', 'Sân 11 người', 'Sân VIP', 'Sân tập luyện', 'Sân tiêu chuẩn'];
   const fieldType = types.find((t) => combined.includes(t)) || '';
   const spaceType = (combined.includes('Có mái che') || combined.includes('Trong nhà') || combined.includes('indoor'))
     ? 'indoor'
     : (combined.includes('Ngoài trời') || combined.includes('outdoor') ? 'outdoor' : '');
-  return { fieldType, spaceType };
+  let subCourt = String(explicitSub || '').trim();
+  if (!subCourt) {
+    const m = String(courtName || '').match(/\(\s*(Sân\s+\d+(?:\s*[A-Za-zÀ-ỹ0-9]*)?)\s*(?:[-·]|$)/i);
+    if (m && !/người|vip|tiêu chuẩn|tập luyện/i.test(m[1])) {
+      subCourt = m[1].trim();
+    }
+  }
+  return { fieldType, spaceType, subCourt };
 }
 
 function formatRangeTime(startSlot, durationMinutes = 60) {
@@ -857,16 +865,7 @@ function formatRangeTime(startSlot, durationMinutes = 60) {
 }
 
 function calcOwnerCourtPrice(court, startSlot, duration, fieldType = '', spaceType = 'outdoor', bookingType = 'single') {
-  let total = 0;
-  let remain = Number(duration || 60);
-  let cursor = toMinutes(startSlot);
-  const priceAt = (slot) => (court.priceBands || []).find((pb) => slot >= pb.start && slot < pb.end)?.price || court.pricePerHour || 0;
-  while (remain > 0) {
-    const chunk = Math.min(60, remain);
-    total += (priceAt(minutesToTime(cursor)) * chunk) / 60;
-    remain -= chunk;
-    cursor += chunk;
-  }
+  let total = calcRawCourtPriceForRange(court, startSlot, Number(duration || 60));
   const types = (Array.isArray(court.fieldTypes) && court.fieldTypes.length)
     ? court.fieldTypes
     : (court.sport === 'football' ? ['Sân 5 người', 'Sân 7 người'] : ['Sân tiêu chuẩn', 'Sân VIP']);
@@ -886,16 +885,43 @@ function calcOwnerCourtPrice(court, startSlot, duration, fieldType = '', spaceTy
   return Math.round(total / 1000) * 1000;
 }
 
-function computeStartSlotIssues(court, date, duration, fieldType = '', spaceType = '', excludeId = '') {
+function computeStartSlotIssues(court, date, duration, fieldType = '', spaceType = '', excludeId = '', keepSlots = [], subCourt = '') {
   const h = hoursForDate(court, date);
-  const openMin = toMinutes(h.open || '05:00');
-  const closeMin = toMinutes(h.close || '23:00');
-  const slots = [];
-  if (!h.closed) {
-    for (let t = openMin; t + 60 <= closeMin; t += 60) slots.push(minutesToTime(t));
-  }
+  const openTime = h.open || '05:00';
+  const closeTime = h.close || '23:00';
+  const openMin = toMinutes(openTime);
+  const closeMin = toMinutes(closeTime);
+  const subs = (Array.isArray(court.subCourts) && court.subCourts.length) ? court.subCourts : ['Sân 1', 'Sân 2', 'Sân 3'];
+  const defaultSub = subs[0];
+  const targetSub = subCourt || defaultSub;
   const dayActive = S.bookings.filter((b) => b.id !== excludeId && b.courtId === court.id && b.date === date && ['pending', 'confirmed'].includes(b.status));
   const blockedList = S.blocked[`${court.id}:${date}`] || [];
+  const occupiedDetails = dayActive.map((b) => {
+    const bAttrs = parseBookingAttributes(b.courtName, b.note, b.subCourt);
+    const bStart = toMinutes(b.startSlot || (b.slots && b.slots[0]) || '00:00');
+    const bDur = Number(b.durationMinutes || ((b.slots && b.slots.length) || 1) * 60);
+    return {
+      slot: b.startSlot || (b.slots && b.slots[0]) || '00:00',
+      startMin: bStart,
+      endMin: bStart + bDur,
+      fieldType: bAttrs.fieldType,
+      spaceType: bAttrs.spaceType,
+      subCourt: bAttrs.subCourt,
+    };
+  });
+  const matchingOccDetails = occupiedDetails.filter((item) => !targetSub || (item.subCourt || defaultSub) === targetSub);
+  const slots = h.closed
+    ? []
+    : buildDynamicDaySlots(court, {
+        occupiedDetails: matchingOccDetails,
+        blockedSlots: blockedList,
+        fieldType,
+        spaceType,
+        keepSlots,
+        openTime,
+        closeTime,
+        includeCloseTail: false,
+      });
   const now = new Date();
   const nowMin = now.getHours() * 60 + now.getMinutes();
 
@@ -920,10 +946,11 @@ function computeStartSlotIssues(court, date, duration, fieldType = '', spaceType
       return;
     }
     const bkHit = dayActive.some((b) => {
-      const bAttrs = parseBookingAttributes(b.courtName, b.note);
+      const bAttrs = parseBookingAttributes(b.courtName, b.note, b.subCourt);
       const matchField = !bAttrs.fieldType || !fieldType || bAttrs.fieldType === fieldType;
       const matchSpace = !bAttrs.spaceType || !spaceType || bAttrs.spaceType === spaceType;
-      if (!matchField || !matchSpace) return false;
+      const matchSub = !targetSub || (bAttrs.subCourt || defaultSub) === targetSub;
+      if (!matchField || !matchSpace || !matchSub) return false;
       const bStart = toMinutes(b.startSlot || (b.slots && b.slots[0]) || '00:00');
       const bDur = Number(b.durationMinutes || ((b.slots && b.slots.length) || 1) * 60);
       return sMin < bStart + bDur && endMin > bStart;
@@ -1248,10 +1275,12 @@ export async function openEditBookingModal(b) {
             ['deposit_paid', 'Đã nhận cọc'],
             ['paid', 'Đã thu đủ'],
           ];
-  const parsed = parseBookingAttributes(b.courtName, b.note);
+  const parsed = parseBookingAttributes(b.courtName, b.note, b.subCourt);
   const initTypes = initCourt?.fieldTypes?.length ? initCourt.fieldTypes : (b.sport === 'football' ? ['Sân 5 người', 'Sân 7 người'] : ['Sân tiêu chuẩn', 'Sân VIP']);
+  const initSubs = initCourt?.subCourts?.length ? initCourt.subCourts : ['Sân 1', 'Sân 2', 'Sân 3'];
   const curDur = [60, 90, 120].includes(Number(b.durationMinutes)) ? Number(b.durationMinutes) : 60;
   const curStart = b.startSlot || (b.slots && b.slots[0]) || '18:00';
+  const curSub = parsed.subCourt && initSubs.includes(parsed.subCourt) ? parsed.subCourt : initSubs[0];
   const curField = parsed.fieldType || initTypes[0];
   const curSpace = parsed.spaceType || (b.sport === 'badminton' ? 'indoor' : 'outdoor');
 
@@ -1297,6 +1326,9 @@ export async function openEditBookingModal(b) {
             <option value="120" ${curDur === 120 ? 'selected' : ''}>120 phút (2 giờ)</option>
           </select>
         </div>
+        <div><label class="${LABEL}">Vị trí sân con</label>
+          <select name="subCourt" class="${INPUT}">${initSubs.map((sc) => `<option value="${esc(sc)}" ${sc === curSub ? 'selected' : ''}>${esc(sc)}</option>`).join('')}</select>
+        </div>
         <div><label class="${LABEL}">Hạng sân / Kích thước</label>
           <select name="fieldType" class="${INPUT}">${initTypes.map((t) => `<option value="${esc(t)}" ${t === curField ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>
         </div>
@@ -1307,7 +1339,7 @@ export async function openEditBookingModal(b) {
         : `<option value="outdoor" ${curSpace === 'outdoor' ? 'selected' : ''}>Ngoài trời</option><option value="indoor" ${curSpace === 'indoor' ? 'selected' : ''}>Có mái che (+30k/h)</option>`}
           </select>
         </div>
-        <div class="sm:col-span-2"><label class="${LABEL}">Giờ bắt đầu</label><select name="startSlot" class="${INPUT}"></select></div>
+        <div><label class="${LABEL}">Giờ bắt đầu</label><select name="startSlot" class="${INPUT}"></select></div>
       ` : ''}
 
       <div><label class="${LABEL}">Giảm giá (đ)</label><input type="number" name="discount" min="0" step="1000" value="${Number(b.discount || 0)}" class="${INPUT}"></div>
@@ -1456,6 +1488,11 @@ export async function openEditBookingModal(b) {
   const syncCourtSelects = (pickedCourt) => {
     if (!pickedCourt || !fieldSel || !spaceSel) return;
     const types = pickedCourt.fieldTypes?.length ? pickedCourt.fieldTypes : (pickedCourt.sport === 'football' ? ['Sân 5 người', 'Sân 7 người'] : ['Sân tiêu chuẩn', 'Sân VIP']);
+    const subSel = form.querySelector('select[name="subCourt"]');
+    if (subSel) {
+      const subs = pickedCourt.subCourts?.length ? pickedCourt.subCourts : ['Sân 1', 'Sân 2', 'Sân 3'];
+      subSel.innerHTML = subs.map((sc) => `<option value="${esc(sc)}">${esc(sc)}</option>`).join('');
+    }
     fieldSel.innerHTML = types.map((t) => `<option value="${esc(t)}">${esc(t)}</option>`).join('');
     spaceSel.innerHTML = pickedCourt.sport === 'badminton'
       ? '<option value="indoor">Trong nhà</option>'
@@ -1481,7 +1518,7 @@ export async function openEditBookingModal(b) {
     const fNow = formData(form);
     const dur = Number(fNow.durationMinutes || 60);
     const prevChoice = slotSel.value || curStart;
-    const { slots, unavailableMap } = computeStartSlotIssues(pickedCourt, fNow.date, dur, fNow.fieldType, fNow.spaceType, b.id);
+    const { slots, unavailableMap } = computeStartSlotIssues(pickedCourt, fNow.date, dur, fNow.fieldType, fNow.spaceType, b.id, [prevChoice], fNow.subCourt);
     const availableSlots = slots.filter((s) => !unavailableMap[s]);
     slotSel.innerHTML = slots.map((s) => {
       const reason = unavailableMap[s];
@@ -1491,7 +1528,7 @@ export async function openEditBookingModal(b) {
     const pickedStart = slotSel.value || prevChoice;
     const courtFee = calcOwnerCourtPrice(pickedCourt, pickedStart, dur, fNow.fieldType, fNow.spaceType, 'single');
     const newTotal = Math.max(0, courtFee + extrasSum - disc);
-    preview.innerHTML = `${esc(pickedCourt.name)} · <b>${formatRangeTime(pickedStart, dur)}</b> (${longDate(fNow.date)}) · Tiền sân <b>${money(courtFee)}</b>${extrasSum ? ` + Dịch vụ <b>${money(extrasSum)}</b>` : ''}${disc ? ` − Giảm <b>${money(disc)}</b>` : ''} → Tổng mới: <b class="text-primary-700">${money(newTotal)}</b>`;
+    preview.innerHTML = `${esc(pickedCourt.name)} (${esc(fNow.subCourt || curSub)}) · <b>${formatRangeTime(pickedStart, dur)}</b> (${longDate(fNow.date)}) · Tiền sân <b>${money(courtFee)}</b>${extrasSum ? ` + Dịch vụ <b>${money(extrasSum)}</b>` : ''}${disc ? ` − Giảm <b>${money(disc)}</b>` : ''} → Tổng mới: <b class="text-primary-700">${money(newTotal)}</b>`;
   };
 
   renderExtrasList();
@@ -1784,7 +1821,10 @@ export async function openCounterBooking(preset = {}) {
         <input type="hidden" name="durationMinutes" value="60">
       </div>
 
-      <div><label class="${LABEL}">Kích thước / Hạng sân</label><select name="fieldType" class="${INPUT}"></select></div>
+      <div class="grid grid-cols-2 gap-2">
+        <div><label class="${LABEL}">Vị trí sân con</label><select name="subCourt" class="${INPUT}"></select></div>
+        <div><label class="${LABEL}">Kích thước / Hạng sân</label><select name="fieldType" class="${INPUT}"></select></div>
+      </div>
       <div class="grid grid-cols-2 gap-2">
         <div><label class="${LABEL}">Không gian</label><select name="spaceType" class="${INPUT}"></select></div>
         <div><label class="${LABEL}">Hình thức</label>
@@ -1946,8 +1986,11 @@ export async function openCounterBooking(preset = {}) {
   };
 
   const renderCourtAttrs = (c) => {
+    const subSel = form.querySelector('select[name="subCourt"]');
     const fieldSel = form.querySelector('select[name="fieldType"]');
     const spaceSel = form.querySelector('select[name="spaceType"]');
+    const subs = c.subCourts?.length ? c.subCourts : ['Sân 1', 'Sân 2', 'Sân 3'];
+    if (subSel) subSel.innerHTML = subs.map((sc) => `<option value="${esc(sc)}">${esc(sc)}</option>`).join('');
     const types = c.fieldTypes?.length ? c.fieldTypes : (c.sport === 'football' ? ['Sân 5 người', 'Sân 7 người'] : ['Sân tiêu chuẩn', 'Sân VIP']);
     fieldSel.innerHTML = types.map((t) => `<option value="${esc(t)}">${esc(t)}</option>`).join('');
     spaceSel.innerHTML = c.sport === 'badminton'
@@ -1993,17 +2036,22 @@ export async function openCounterBooking(preset = {}) {
       btn.className = `rounded-md border px-2 py-2 text-xs font-semibold cursor-pointer transition-colors ${onDur ? 'border-primary-500 bg-primary-500 text-white' : 'border-background-300 bg-background-100 text-foreground-800 hover:border-primary-400'}`;
     });
 
-    const { slots, unavailableMap, closed } = computeStartSlotIssues(c, f2.date, dur, f2.fieldType, f2.spaceType);
+    const { slots, unavailableMap, closed } = computeStartSlotIssues(c, f2.date, dur, f2.fieldType, f2.spaceType, '', [], f2.subCourt);
     if (selectedStart && unavailableMap[selectedStart]) selectedStart = '';
+    const selStartMin = selectedStart ? toMinutes(selectedStart) : null;
+    const selEndMin = selStartMin !== null ? selStartMin + dur : null;
+    const selEndStr = selEndMin !== null ? minutesToTime(selEndMin) : '';
 
     m.el.querySelector('[data-slots]').innerHTML = !closed && slots.length
       ? slots.map((s) => {
         const issue = unavailableMap[s];
         const p = calcOwnerCourtPrice(c, s, dur, f2.fieldType, f2.spaceType, f2.bookingType);
+        const sMin = toMinutes(s);
         const active = !issue && selectedStart === s;
-        return `<button type="button" data-s="${s}" ${issue ? 'disabled' : ''} class="rounded-md border px-2 py-2 text-xs font-semibold transition-colors ${issue ? 'cursor-not-allowed border-background-200 bg-background-100 text-foreground-400' : active ? 'border-primary-500 bg-primary-500 text-white' : 'border-background-300 bg-background-100 text-foreground-900 hover:border-primary-400'}">
+        const inSelectedSpan = !issue && selStartMin !== null && !active && sMin > selStartMin && sMin < selEndMin;
+        return `<button type="button" data-s="${s}" ${issue ? 'disabled' : ''} ${inSelectedSpan ? `title="Đang nằm trong ca ${selectedStart} - ${selEndStr}"` : ''} class="rounded-md border px-2 py-2 text-xs font-semibold transition-colors ${issue ? 'cursor-not-allowed border-background-200 bg-background-100 text-foreground-400' : active ? 'border-primary-500 bg-primary-500 text-white' : inSelectedSpan ? 'border-primary-400 bg-primary-50 text-primary-900 hover:border-primary-500' : 'border-background-300 bg-background-100 text-foreground-900 hover:border-primary-400'}">
             <span class="block">${s}</span>
-            <span class="mt-0.5 block text-[10px] font-medium ${issue ? 'text-rose-700' : active ? 'text-white/90' : 'text-primary-700'}">${issue ? esc(issue) : money(p)}</span>
+            <span class="mt-0.5 block text-[10px] font-medium ${issue ? 'text-rose-700' : active ? 'text-white/90' : inSelectedSpan ? 'text-primary-700' : 'text-primary-700'}">${issue ? esc(issue) : inSelectedSpan ? `Ca ${selectedStart}-${selEndStr}` : money(p)}</span>
           </button>`;
       }).join('')
       : '<p class="col-span-full text-sm text-accent-700">Sân nghỉ vào ngày này.</p>';
@@ -3038,7 +3086,7 @@ export function renderBookings() {
                 const timeSelect = (name, value, cls = INPUT) => `<select name="${name}" class="${cls}">${TIME_OPTIONS.map((t) => `<option ${t === value ? 'selected' : ''}>${t}</option>`).join('')}</select>`;
 
                 export function openCourtForm(court = null) {
-                  const c = court || { sport: 'football', status: 'active', openTime: '05:00', closeTime: '23:00', images: [], fieldTypes: [], highlights: [], facilities: [], priceBands: [] };
+                  const c = court || { sport: 'football', status: 'active', openTime: '05:00', closeTime: '23:00', images: [], fieldTypes: [], subCourts: ['Sân 1', 'Sân 2', 'Sân 3'], highlights: [], facilities: [], priceBands: [] };
                   const peakBand = (c.priceBands || []).find((b) => b.peak);
                   const weekly = normalizeWeeklyHours(c.weeklyHours, c.openTime, c.closeTime);
                   const custom = court ? isWeeklyCustomized(c) : false;
@@ -3104,6 +3152,7 @@ export function renderBookings() {
       <div class="sm:col-span-2"><label class="${LABEL}">Ảnh sân (mỗi dòng 1 đường dẫn ảnh)</label><textarea name="images" rows="3" class="${INPUT}" placeholder="https://...">${esc((c.images || []).join('\n'))}</textarea>
         <div class="mt-2 flex flex-wrap gap-2">${(PAGE.facilityImages || []).map((u, i) => `<button type="button" data-img="${esc(u)}" class="${BTN_SM}"><i class="ri-image-add-line"></i>Ảnh mẫu ${i + 1}</button>`).join('')}</div></div>
       <div><label class="${LABEL}">Loại sân (phân cách bằng dấu phẩy)</label><input name="fieldTypes" value="${esc((c.fieldTypes || []).join(', '))}" class="${INPUT}" placeholder="Sân 5, Sân 7"></div>
+      <div><label class="${LABEL}">Danh sách sân con (cách nhau dấu phẩy)</label><input name="subCourts" value="${esc(((c.subCourts && c.subCourts.length) ? c.subCourts : ['Sân 1', 'Sân 2', 'Sân 3']).join(', '))}" class="${INPUT}" placeholder="Sân 1, Sân 2, Sân 3"></div>
       <div><label class="${LABEL}">Tiện ích (phân cách bằng dấu phẩy)</label><input name="facilities" value="${esc((c.facilities || []).join(', '))}" class="${INPUT}" placeholder="Wifi, Gửi xe, Nước uống"></div>
       <div class="sm:col-span-2"><label class="${LABEL}">Điểm nổi bật (mỗi dòng 1 ý)</label><textarea name="highlights" rows="2" class="${INPUT}">${esc((c.highlights || []).join('\n'))}</textarea></div>
       <div class="sm:col-span-2"><label class="${LABEL}">Mô tả</label><textarea name="description" rows="3" class="${INPUT}">${esc(c.description || '')}</textarea></div>
@@ -3209,7 +3258,7 @@ export function renderBookings() {
 
                     const body = {
                       id: court ? court.id : '', name: f.name, sport: f.sport, area: f.area, address: f.address, pricePerHour, peakPrice,
-                      peakStart: f.peakStart, status: f.status, openTime: f.openTime, closeTime: f.closeTime, weeklyHours, priceBands, images: split(f.images, '\n'), fieldTypes: split(f.fieldTypes, ','),
+                      peakStart: f.peakStart, status: f.status, openTime: f.openTime, closeTime: f.closeTime, weeklyHours, priceBands, images: split(f.images, '\n'), fieldTypes: split(f.fieldTypes, ','), subCourts: split(f.subCourts, ','),
                       facilities: split(f.facilities, ','), highlights: split(f.highlights, '\n'), description: f.description, priceNote: f.priceNote, note: f.note,
                     };
                     setBusy(e.currentTarget, true, 'Đang lưu...');
