@@ -17,8 +17,8 @@ import {
   S, PAGE, TODAY, main, actions, BTN, BTN_OUT, BTN_SM, BTN_SM_PRI, BTN_SM_DANGER, INPUT, LABEL, CARD,
   chip, statCard, sectionTitle, modal, slotText, dateText, money, isActive, courtById,
 } from './owner-shared.js?v=20261204_01';
-import { renderOverview, renderBookings, renderInvoices, renderCourts, renderSchedule, renderBlockedSlotsManager, openQuickBlockModal, renderReviews, openCounterBooking, openBookingDetail } from './owner-ops.js?v=20261209_01';
-import { renderReports, renderCustomers, renderServices, renderPromotions, renderDeposits } from './owner-biz.js?v=20261212_01';
+import { renderOverview, renderBookings, renderInvoices, renderCourts, renderSchedule, renderBlockedSlotsManager, openQuickBlockModal, renderReviews, openCounterBooking, openBookingDetail } from './owner-ops.js?v=20261213_02';
+import { renderReports, renderCustomers, renderServices, renderPromotions, renderDeposits } from './owner-biz.js?v=20261213_01';
 
 const subState = {};
 const getSub = (tab, def) => {
@@ -195,18 +195,39 @@ function renderBookingCalendar() {
 
   const hours = Array.from({ length: 18 }, (_, i) => `${String(i + 5).padStart(2, '0')}:00`);
   const dayBookings = S.bookings.filter((b) => b.date === calDate && ['pending', 'confirmed', 'completed'].includes(b.status));
+  const jsDay = new Date(`${calDate}T00:00:00`).getDay();
+  const calIsoDay = jsDay === 0 ? 7 : jsDay;
+  const toMin = (t) => {
+    const [hh, mm] = String(t || '00:00').split(':').map(Number);
+    return (hh || 0) * 60 + (mm || 0);
+  };
+  const dayRecurring = (S.recurring || []).filter((r) => r.status === 'active'
+    && (!r.startDate || calDate >= r.startDate)
+    && (!r.endDate || calDate <= r.endDate)
+    && Array.isArray(r.weekdays) && r.weekdays.map(Number).includes(calIsoDay));
   main().innerHTML = `<section class="${CARD} overflow-hidden">
-    ${sectionTitle(`Lịch sân ngày ${dateText(calDate)}`, `<span class="text-xs text-foreground-500">Bấm ô đã đặt để xem chi tiết · Bấm ô trống để đặt nhanh · Bấm ô khóa để mở khóa</span>`)}
+    ${sectionTitle(`Lịch sân ngày ${dateText(calDate)}`, `<span class="inline-flex flex-wrap items-center gap-2 text-xs text-foreground-500"><span class="inline-flex items-center gap-1"><span class="h-2.5 w-2.5 rounded bg-primary-200 border border-primary-400"></span>Đơn đặt</span><span class="inline-flex items-center gap-1"><span class="h-2.5 w-2.5 rounded bg-sky-200 border border-sky-400"></span>Lịch cố định</span><span class="inline-flex items-center gap-1"><span class="h-2.5 w-2.5 rounded bg-accent-200 border border-accent-400"></span>Chờ duyệt / Khóa</span></span>`)}
     <div class="overflow-x-auto"><table class="w-full min-w-[960px] border-collapse text-xs">
       <thead class="bg-background-100 text-foreground-600"><tr><th class="border border-background-200 px-3 py-2.5 text-left w-48">Sân</th>${hours.map((h) => `<th class="border border-background-200 px-1.5 py-2 text-center">${h.slice(0, 2)}h</th>`).join('')}</tr></thead>
       <tbody>${S.courts.map((c) => {
         const blk = new Set(S.blocked[`${c.id}:${calDate}`] || []);
         const hrs = hoursForDate(c, calDate);
         return `<tr><td class="border border-background-200 px-3 py-2.5 font-semibold text-foreground-950">${esc(c.name)}<span class="block text-[10px] font-normal text-foreground-500">${esc(c.area)}${hrs.closed ? ' · Nghỉ' : ` · ${hrs.open}-${hrs.close}`}</span></td>${hours.map((h) => {
+          const slotMin = toMin(h);
           const b = dayBookings.find((x) => x.courtId === c.id && (x.slots || []).includes(h));
           if (b) {
             const cls = b.status === 'pending' ? 'bg-accent-100 text-accent-900 border-accent-300' : 'bg-primary-100 text-primary-900 border-primary-300';
             return `<td class="border border-background-200 p-1"><button type="button" data-cal-b="${b.id}" title="${esc(b.customerName)} · ${esc(b.code)}" class="w-full cursor-pointer truncate rounded border px-1 py-1.5 text-[10px] font-bold ${cls}">${esc((b.customerName || '').split(' ').pop())}</button></td>`;
+          }
+          const rec = dayRecurring.find((r) => {
+            if (r.courtId !== c.id) return false;
+            const rs = toMin(r.startSlot);
+            const re = rs + Number(r.durationMinutes || 60);
+            return rs < slotMin + 60 && re > slotMin;
+          });
+          if (rec) {
+            const shortName = esc((rec.customerName || '').split(' ').pop() || 'CĐ');
+            return `<td class="border border-background-200 p-1"><button type="button" data-cal-rec="${esc(rec.id)}" title="Lịch cố định: ${esc(rec.customerName)} (${esc(rec.subCourt || 'Sân 1')}) · ${esc(rec.startSlot)} (${rec.durationMinutes}p)" class="w-full cursor-pointer truncate rounded border border-sky-300 bg-sky-100 px-1 py-1.5 text-[10px] font-bold text-sky-900 hover:bg-sky-200">CĐ·${shortName}</button></td>`;
           }
           if (blk.has(h)) return `<td class="border border-background-200 bg-accent-50 p-1 text-center text-[10px] text-accent-800 font-semibold" title="Đang khóa bảo trì — Bấm để mở khóa"><button type="button" data-cal-unblock="${c.id}:${calDate}:${h}" class="w-full h-full rounded py-1 hover:bg-accent-100 transition-colors cursor-pointer"><i class="ri-lock-line"></i></button></td>`;
           if (hrs.closed || h < hrs.open || h >= hrs.close) {
@@ -220,6 +241,13 @@ function renderBookingCalendar() {
   on(main(), 'click', '[data-cal-b]', (e, el) => {
     const b = S.bookings.find((x) => x.id === el.dataset.calB);
     if (b) openBookingDetail(b);
+  });
+  on(main(), 'click', '[data-cal-rec]', (e, el) => {
+    const rec = (S.recurring || []).find((x) => x.id === el.dataset.calRec);
+    if (rec) toast(`Lịch cố định: ${rec.customerName} · ${rec.courtName} (${rec.subCourt || 'Sân 1'}) lúc ${rec.startSlot} (${rec.durationMinutes}p)`);
+    window.history.replaceState({}, '', `${window.APP.base || ''}/chu-san?tab=bookings&sub=recurring`);
+    PAGE.sub = 'recurring';
+    renderSitemapBookings();
   });
   on(main(), 'click', '[data-cal-empty]', (e, el) => {
     const [cId, d, h] = el.dataset.calEmpty.split(':');
@@ -257,7 +285,7 @@ async function renderOwnerRecurring() {
       return `<div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
         <div class="min-w-0">
           <p class="flex flex-wrap items-center gap-2 text-sm font-bold text-foreground-950">${esc(r.customerName)} <span class="font-normal text-foreground-500">(${esc(r.customerPhone || '—')})</span><span class="rounded-full px-2 py-0.5 text-[10px] font-bold ${cls}">${lbl}</span></p>
-          <p class="mt-0.5 text-xs text-foreground-700"><b>${esc(r.courtName)}</b> · ${(r.weekdays || []).map((d) => WEEKDAY_SHORT[d]).join(', ')} · ${esc(r.startSlot)} (${r.durationMinutes}p) · ${money(r.pricePerSession)}/buổi</p>
+          <p class="mt-0.5 text-xs text-foreground-700"><b>${esc(r.courtName)}</b>${r.subCourt ? ` <span class="rounded bg-primary-50 px-1.5 py-0.5 text-[10px] font-semibold text-primary-700">${esc(r.subCourt)}</span>` : ''} · ${(r.weekdays || []).map((d) => WEEKDAY_SHORT[d]).join(', ')} · ${esc(r.startSlot)} (${r.durationMinutes}p) · ${money(r.pricePerSession)}/buổi</p>
           <p class="mt-0.5 text-[11px] text-foreground-500">${dateText(r.startDate)} – ${dateText(r.endDate)}${r.note ? ` · ${esc(r.note)}` : ''}</p>
         </div>
         <div class="flex items-center gap-1.5">
@@ -270,6 +298,7 @@ async function renderOwnerRecurring() {
   on(main(), 'click', '[data-ow-rec-st]', async (e, el) => {
     const [id, status] = el.dataset.owRecSt.split(':');
     await api('owner', 'recurring_status', { id, status });
+    await loadData();
     toast('Đã cập nhật trạng thái lịch cố định.');
     renderSitemapBookings();
   });
@@ -301,6 +330,7 @@ function openOwnerRecurringModal() {
     setBusy(e.currentTarget, true, 'Đang lưu...');
     try {
       await api('owner', 'recurring_save', { ...formData(f), weekdays, durationMinutes: Number(f.durationMinutes.value), pricePerSession: Number(f.pricePerSession.value) || 0 });
+      await loadData();
       m.close();
       toast('Đã tạo lịch cố định.');
       renderSitemapBookings();

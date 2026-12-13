@@ -155,7 +155,14 @@ function ensureStatsStyles() {
 
     .sd-bot-grid { margin-top: 16px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
     @media (min-width: 768px) { .sd-bot-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-    @media (min-width: 1180px) { .sd-bot-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 0.92fr) minmax(0, 1.38fr); } }
+    @media (min-width: 768px) and (max-width: 1179px) { .sd-bot-grid > :last-child { grid-column: 1 / -1; } }
+    @media (min-width: 1180px) { .sd-bot-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1.06fr) minmax(0, 1.42fr); } }
+    .sd-peak-list { margin-top: 10px; display: flex; flex-direction: column; gap: 4px; }
+    .sd-peak-row { display: grid; grid-template-columns: 58px minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 5px 8px; border-radius: 9px; border: 1px solid transparent; transition: background .15s, border-color .15s; }
+    .sd-peak-row:hover { background: var(--sd-hover-bg); }
+    .sd-peak-row.is-peak { background: var(--sd-kpi-mint-bg); border-color: var(--sd-kpi-mint-bd); }
+    .sd-peak-track { position: relative; height: 9px; border-radius: 9999px; background: var(--sd-bar-empty); overflow: hidden; }
+    .sd-peak-fill { height: 100%; border-radius: 9999px; transition: width .35s ease; }
 
     .sd-detail-grid { margin-top: 16px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
     @media (min-width: 1024px) { .sd-detail-grid { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) minmax(0, 0.85fr); } }
@@ -408,9 +415,15 @@ export async function mountStatsDashboard({
     const donut = buildDonutChart(d.statuses);
     const freeHours = Math.max(0, Math.round((kpi.availableHours - kpi.bookedHours) * 10) / 10);
     const sortedCourts = [...d.courts].sort((a, b) => (b[state.sortBy] || 0) - (a[state.sortBy] || 0));
-    const maxPeak = Math.max(1, ...d.peakHours.map((p) => p.count));
-    const peakSorted = [...d.peakHours].sort((a, b) => b.count - a.count);
-    const busiestSlot = peakSorted[0];
+    const totalPeak = d.peakHours.reduce((sum, p) => sum + Number(p.count || 0), 0);
+    const maxPeak = Math.max(0, ...d.peakHours.map((p) => Number(p.count || 0)));
+    const peakSorted = [...d.peakHours].sort((a, b) => Number(b.count || 0) - Number(a.count || 0));
+    const busiestSlot = maxPeak > 0 ? peakSorted[0] : null;
+    const peakShare = totalPeak > 0 && busiestSlot ? Math.round((Number(busiestSlot.count || 0) / totalPeak) * 100) : 0;
+    const formatPeakSlot = (label) => {
+      const m = String(label || '').match(/(\d{2}):\d{2}\D+(\d{2}):\d{2}/);
+      return m ? `${m[1]}h–${m[2]}h` : esc(label || '—');
+    };
 
     const exportCsvFn = () => {
       const facLabel = state.ownerId ? ((d.filters.facilities.find((f) => f.id === state.ownerId) || {}).name || 'Đã lọc') : 'Tất cả cơ sở';
@@ -642,19 +655,35 @@ export async function mountStatsDashboard({
           </div>
         </section>
 
-        <section class="sd-card">
-          <h3 class="font-heading" style="display:flex;align-items:center;gap:6px;font-size:14px;font-weight:700;color:var(--sd-heading)"><i class="ri-time-line" style="color:var(--sd-muted)"></i> Khung giờ đông khách</h3>
-          <div style="margin-top:16px;display:flex;height:145px;align-items:flex-end;gap:6px">
-            ${d.peakHours.map((ph) => {
-              const isPeak = busiestSlot && ph.count === busiestSlot.count && ph.count > 0;
-              const hPct = ph.count > 0 ? Math.max(10, Math.round((ph.count / maxPeak) * 100)) : 4;
-              return `<div style="flex:1;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;gap:4px" title="${ph.label}: ${ph.count} lượt">
-                <span style="font-size:10px;font-weight:700;color:${isPeak ? 'var(--sd-primary)' : 'var(--sd-muted)'}">${ph.count || ''}</span>
-                <div style="width:100%;border-radius:4px 4px 0 0;background:${isPeak ? '#0B9664' : (ph.count > 0 ? 'var(--sd-bar-mid)' : 'var(--sd-bar-empty)')};height:${hPct}%"></div>
-                <span style="font-size:9px;color:var(--sd-muted)">${ph.label.slice(0, 2)}-${ph.label.slice(6, 8)}</span>
-              </div>`;
-            }).join('')}
+        <section class="sd-card" style="display:flex;flex-direction:column">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+            <h3 class="font-heading" style="display:flex;align-items:center;gap:6px;font-size:14px;font-weight:700;color:var(--sd-heading)"><i class="ri-time-line" style="color:var(--sd-primary)"></i> Khung giờ đông khách</h3>
+            ${busiestSlot
+              ? `<span style="display:inline-flex;align-items:center;gap:4px;border-radius:9999px;background:var(--sd-badge-ok-bg);color:var(--sd-badge-ok-fg);padding:2px 9px;font-size:11px;font-weight:700;white-space:nowrap"><i class="ri-fire-fill"></i>Cao điểm: ${formatPeakSlot(busiestSlot.label)}</span>`
+              : '<span style="font-size:11px;font-weight:600;color:var(--sd-muted)">Chưa có lượt đặt</span>'}
           </div>
+          <p style="margin-top:3px;font-size:11px;color:var(--sd-muted)">${totalPeak > 0 ? `Tổng ${totalPeak.toLocaleString('vi-VN')} lượt · Đỉnh ${busiestSlot.count} lượt (${peakShare}%)` : 'Phân bổ mật độ đặt sân theo khung 2 giờ'}</p>
+          ${d.peakHours.length ? `
+            <div class="sd-peak-list">
+              ${d.peakHours.map((ph) => {
+                const cnt = Number(ph.count || 0);
+                const isPeak = maxPeak > 0 && cnt === maxPeak;
+                const ratio = maxPeak > 0 ? cnt / maxPeak : 0;
+                const wPct = cnt > 0 ? Math.max(5, Math.round(ratio * 100)) : 0;
+                const sharePct = totalPeak > 0 ? Math.round((cnt / totalPeak) * 100) : 0;
+                const barBg = isPeak ? 'linear-gradient(90deg, #0B9664, #10b981)' : (ratio >= 0.65 ? 'var(--sd-primary)' : 'var(--sd-bar-mid)');
+                return `<div class="sd-peak-row ${isPeak ? 'is-peak' : ''}" title="${esc(ph.label)}: ${cnt} lượt (${sharePct}%)">
+                  <span style="font-size:12px;font-weight:${isPeak ? '700' : '600'};color:${isPeak ? 'var(--sd-heading)' : (cnt > 0 ? 'var(--sd-label)' : 'var(--sd-muted)')};font-variant-numeric:tabular-nums;white-space:nowrap">${formatPeakSlot(ph.label)}</span>
+                  <div class="sd-peak-track">
+                    ${cnt > 0 ? `<div class="sd-peak-fill" style="width:${wPct}%;background:${barBg}"></div>` : ''}
+                  </div>
+                  <div style="display:flex;align-items:baseline;justify-content:flex-end;gap:5px;font-variant-numeric:tabular-nums;white-space:nowrap">
+                    <b style="font-size:12px;color:${isPeak ? 'var(--sd-primary)' : (cnt > 0 ? 'var(--sd-heading)' : 'var(--sd-muted)')}">${cnt}</b>
+                    <span style="font-size:10px;color:var(--sd-muted);min-width:28px;text-align:right">${cnt > 0 ? `${sharePct}%` : '—'}</span>
+                  </div>
+                </div>`;
+              }).join('')}
+            </div>` : '<p style="padding:36px 0;text-align:center;font-size:12px;color:var(--sd-muted)">Chưa có dữ liệu khung giờ.</p>'}
         </section>
 
         <section class="sd-card" style="padding:0;overflow:hidden">

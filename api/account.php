@@ -160,18 +160,20 @@ run_api([
                 '/chu-san?tab=bookings',
                 'ow_cancel:' . $row['code'],
                 'owner',
-                ['ownerPref' => 'cancel', 'kind' => 'booking_cancelled', 'bookingId' => $row['id'], 'bookingCode' => $row['code'], 'amount' => $refundAmount]
+                ['ownerPref' => 'cancel', 'kind' => 'booking_cancelled', 'bookingId' => $row['id'], 'bookingCode' => $row['code'], 'courtId' => $row['court_id'], 'amount' => $refundAmount]
             );
         }
-        notify_admins(
-            $hasDeposit ? ('Khách hủy sân — Chờ hoàn cọc #' . $row['code']) : ('Khách hủy đơn #' . $row['code']),
-            ($row['customer_name'] ?: 'Khách') . ' đã hủy đơn tại ' . ($row['court_name'] ?: 'sân') . '. Lý do: ' . $reason . ($hasDeposit ? (' (Chờ hoàn cọc ' . number_format($refundAmount, 0, ',', '.') . 'đ)') : ''),
-            'booking',
-            '/quan-tri?tab=bookings',
-            'adm_cancel:' . $row['code'],
-            ['kind' => 'booking_cancelled', 'bookingId' => $row['id'], 'bookingCode' => $row['code']],
-            'bookings'
-        );
+        if ($hasDeposit) {
+            notify_admins(
+                'Yêu cầu hoàn cọc mới #' . $row['code'],
+                ($row['customer_name'] ?: 'Khách') . ' hủy đơn tại ' . ($row['court_name'] ?: 'sân') . ' — Chờ hoàn cọc ' . number_format($refundAmount, 0, ',', '.') . 'đ.',
+                'payment',
+                '/quan-tri?tab=payments&sub=refunds',
+                'adm_refund:' . $row['code'],
+                ['kind' => 'refund_pending', 'bookingId' => $row['id'], 'bookingCode' => $row['code'], 'amount' => $refundAmount],
+                'payments'
+            );
+        }
 
         // Không tự động tạo phiếu đã hoàn cọc — chuyển sang trạng thái chờ chủ sân hoàn tiền cọc thủ công.
 

@@ -5,7 +5,7 @@ import { esc, errorBlock, loadingBlock, toast } from '../core/ui.js';
 import { subscribeSlots } from '../core/realtime.js';
 import { mountDashboardNotificationBell, playNotifTone, triggerBrowserPush, fetchNotifications, showBellFlyoutPush } from '../core/notificationCenter.js?v=20261212_03';
 import { PAGE, S, main, loadData, dateText, slotText, money } from './owner-shared.js?v=20261204_01';
-import { openCounterBooking, openBookingDetail, approveBooking, resetInvoices } from './owner-ops.js?v=20261209_01';
+import { openCounterBooking, openBookingDetail, approveBooking, resetInvoices } from './owner-ops.js?v=20261213_02';
 import {
   clearSubBar,
   renderSitemapOverview,
@@ -19,7 +19,7 @@ import {
   renderSitemapSettings,
   renderSitemapAccount,
   renderSitemapLogs,
-} from './owner-sitemap.js?v=20261212_01';
+} from './owner-sitemap.js?v=20261213_02';
 
 const RENDER = {
   overview: renderSitemapOverview,
@@ -257,7 +257,11 @@ async function syncOwnerRealtime(forceBg = false) {
     subscribeSlots({
       channel: 'owner',
       userId: S.user?.id || window.APP?.user?.id || '',
-      onBookingUpdate: () => syncOwnerRealtime(true),
+      onBookingUpdate: (ev) => {
+        const myId = S.user?.id || window.APP?.user?.id || '';
+        if (ev?.ownerId && myId && String(ev.ownerId) !== String(myId)) return;
+        syncOwnerRealtime(true);
+      },
       onNotifUpdate: (d) => {
         const myId = S.user?.id || window.APP?.user?.id || '';
         if (!d?.userId || !myId || String(d.userId) === String(myId)) {

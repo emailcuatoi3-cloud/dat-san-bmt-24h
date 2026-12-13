@@ -17,6 +17,39 @@ function court_sub_courts_list(array $r): array
     return $clean ?: ['Sân 1', 'Sân 2', 'Sân 3'];
 }
 
+function court_sub_court_details_list(array $r): array
+{
+    $raw = isset($r['sub_court_details'])
+        ? (is_array($r['sub_court_details']) ? $r['sub_court_details'] : jd($r['sub_court_details']))
+        : (isset($r['subCourtDetails']) && is_array($r['subCourtDetails']) ? $r['subCourtDetails'] : []);
+    $names = court_sub_courts_list($r);
+    $fallbackArea = trim((string) ($r['area'] ?? ''));
+
+    $byName = [];
+    if (is_array($raw)) {
+        foreach ($raw as $item) {
+            if (!is_array($item)) continue;
+            $n = trim((string) ($item['name'] ?? ''));
+            if ($n === '') continue;
+            $byName[$n] = [
+                'name' => mb_substr($n, 0, 80),
+                'area' => mb_substr(trim((string) ($item['area'] ?? $fallbackArea)), 0, 120),
+                'fieldType' => mb_substr(trim((string) ($item['fieldType'] ?? '')), 0, 120),
+            ];
+        }
+    }
+
+    $result = [];
+    foreach ($names as $n) {
+        $result[] = $byName[$n] ?? [
+            'name' => $n,
+            'area' => $fallbackArea,
+            'fieldType' => '',
+        ];
+    }
+    return $result;
+}
+
 function default_sub_court_for(string $courtId): string
 {
     static $cache = [];
@@ -26,9 +59,19 @@ function default_sub_court_for(string $courtId): string
     return $cache[$courtId] = ($list[0] ?? 'Sân 1');
 }
 
+function court_public_image_url(string $src): string
+{
+    $src = trim($src);
+    if ($src === '') return '';
+    if (str_starts_with($src, '/uploads/') && function_exists('url')) {
+        return url($src);
+    }
+    return $src;
+}
+
 function map_court(array $r): array
 {
-    $images = jd($r['images']);
+    $images = array_values(array_filter(array_map('court_public_image_url', jd($r['images']))));
     return [
         'id' => $r['id'],
         'slug' => $r['slug'],
@@ -57,6 +100,7 @@ function map_court(array $r): array
         'weeklyHours' => $r['weekly_hours'] ? jd($r['weekly_hours']) : null,
         'fieldTypes' => jd($r['field_types']),
         'subCourts' => court_sub_courts_list($r),
+        'subCourtDetails' => court_sub_court_details_list($r),
         'featured' => (bool) $r['featured'],
         'status' => $r['status'],
         'mapQuery' => $r['map_query'] ?: $r['address'],
@@ -643,18 +687,7 @@ function cancel_single_missed_checkin(array $er, ?array $win = null): bool
                 '/chu-san?tab=bookings',
                 'checkin_expired_owner:' . $er['code'],
                 'owner',
-                ['ownerPref' => 'cancel', 'kind' => 'checkin_expired', 'bookingId' => $er['id'], 'bookingCode' => $er['code']]
-            );
-        }
-        if (function_exists('notify_admins')) {
-            notify_admins(
-                'Quá hạn check-in 30 phút · Đơn #' . $er['code'],
-                ($er['customer_name'] ?: 'Khách') . ' quá hạn check-in tại ' . ($er['court_name'] ?: 'sân') . " (hạn cuối {$closeLabel} ngày {$dateLabel}). Đơn đã tự hủy.",
-                'booking',
-                '/quan-tri?tab=bookings',
-                'adm_checkin_exp:' . $er['code'],
-                ['kind' => 'checkin_expired', 'bookingId' => $er['id'], 'bookingCode' => $er['code']],
-                'bookings'
+                ['ownerPref' => 'cancel', 'kind' => 'checkin_expired', 'bookingId' => $er['id'], 'bookingCode' => $er['code'], 'courtId' => $er['court_id']]
             );
         }
     }
@@ -662,7 +695,6 @@ function cancel_single_missed_checkin(array $er, ?array $win = null): bool
     require_once __DIR__ . '/mailer.php';
     @send_checkin_expired_customer_email($er, $reason);
     @send_owner_booking_email($er, 'checkin_expired', $reason);
-    @send_checkin_expired_admin_email($er, $reason);
     return true;
 }
 
@@ -812,25 +844,13 @@ function process_pending_booking_reminders(): void
                     '/chu-san?tab=bookings',
                     'pending_rem_owner:' . $b['code'],
                     'owner',
-                    ['ownerPref' => 'new_booking', 'kind' => 'pending_reminder', 'bookingId' => $b['id'], 'bookingCode' => $b['code']]
-                );
-            }
-            if (function_exists('notify_admins')) {
-                notify_admins(
-                    "Nhắc duyệt đơn mới #{$b['code']} (đã chờ {$waitMins} phút)",
-                    ($b['customer_name'] ?: 'Khách hàng') . ' tại ' . ($b['court_name'] ?: 'sân') . " ({$b['start_slot']} ngày {$dateLabel}) quá 15 phút chưa được chủ sân/quản trị xử lý.",
-                    'booking',
-                    '/quan-tri?tab=bookings',
-                    'adm_pending_rem:' . $b['code'],
-                    ['kind' => 'pending_reminder', 'bookingId' => $b['id'], 'bookingCode' => $b['code']],
-                    'bookings'
+                    ['ownerPref' => 'new_booking', 'kind' => 'pending_reminder', 'bookingId' => $b['id'], 'bookingCode' => $b['code'], 'courtId' => $b['court_id']]
                 );
             }
         }
 
         require_once __DIR__ . '/mailer.php';
         @send_owner_booking_email($b, 'pending_reminder');
-        @send_pending_booking_reminder_admin_email($b);
     }
 }
 
@@ -921,18 +941,7 @@ function auto_cancel_expired_holds(): void
                     '/chu-san?tab=bookings',
                     'hold_expired_owner:' . $er['code'],
                     'owner',
-                    ['ownerPref' => 'cancel', 'kind' => 'hold_expired', 'bookingId' => $er['id'], 'bookingCode' => $er['code']]
-                );
-            }
-            if (function_exists('notify_admins')) {
-                notify_admins(
-                    'Hết hạn giữ chỗ 15p · Đơn #' . $er['code'],
-                    ($er['customer_name'] ?: 'Khách') . ' quá hạn thanh toán cọc tại ' . ($er['court_name'] ?: 'sân') . '.',
-                    'booking',
-                    '/quan-tri?tab=bookings',
-                    'adm_hold_exp:' . $er['code'],
-                    ['kind' => 'hold_expired', 'bookingId' => $er['id'], 'bookingCode' => $er['code']],
-                    'bookings'
+                    ['ownerPref' => 'cancel', 'kind' => 'hold_expired', 'bookingId' => $er['id'], 'bookingCode' => $er['code'], 'courtId' => $er['court_id']]
                 );
             }
             require_once __DIR__ . '/mailer.php';
@@ -1685,6 +1694,10 @@ function save_court_images(array $files = [], $additionalImages = []): array
                         continue;
                     }
                 }
+            }
+            $base = function_exists('base_path') ? base_path() : '';
+            if ($base && str_starts_with($item, $base . '/uploads/')) {
+                $item = substr($item, strlen($base));
             }
             if (str_starts_with($item, 'http://') || str_starts_with($item, 'https://') || str_starts_with($item, '/uploads/')) {
                 $results[] = $item;

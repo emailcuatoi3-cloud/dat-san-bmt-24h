@@ -433,6 +433,20 @@ function sync_user_notifications(array $user, bool $force = false): void
 
     // 6. Đồng bộ thông báo Quản trị viên (theo đúng quyền module)
     if (($user['role'] ?? '') === 'admin' && empty($imp)) {
+        // Loại bỏ thông báo duyệt đơn đặt sân (nghiệp vụ riêng của Chủ sân, không liên quan Quản trị)
+        q("DELETE FROM notifications
+           WHERE user_id = ?
+             AND (role_scope = 'admin' OR link LIKE '/quan-tri%')
+             AND (dedup_key LIKE 'adm_new:%'
+                  OR dedup_key LIKE 'adm_pending_rem:%'
+                  OR dedup_key LIKE 'adm_claim:%'
+                  OR dedup_key LIKE 'adm_cancel:%'
+                  OR dedup_key LIKE 'adm_counter:%'
+                  OR dedup_key LIKE 'adm_ow_cancel:%'
+                  OR dedup_key LIKE 'adm_checkin_exp:%'
+                  OR dedup_key LIKE 'adm_hold_exp:%'
+                  OR (type = 'booking' AND (dedup_key IS NULL OR dedup_key NOT LIKE 'adm_refund:%')))", [$uid]);
+
         $allowed = function_exists('admin_access') ? admin_access()['allowed'] : ['overview', 'accounts', 'courts', 'bookings', 'payments', 'moderation'];
 
         if (in_array('accounts', $allowed, true)) {
@@ -527,6 +541,17 @@ function fetch_user_notifications(array $user, string $scope = 'all', int $limit
             "SELECT * FROM notifications WHERE user_id = ? AND (role_scope = ? OR (role_scope = 'all' AND link LIKE ?)) ORDER BY created_at DESC, id DESC LIMIT $limit",
             [$uid, $scope, $prefix]
         );
+        if ($scope === 'owner' && function_exists('current_staff')) {
+            $staff = current_staff();
+            $staffCourtId = trim((string) ($staff['courtId'] ?? ''));
+            if ($staffCourtId !== '' && $staffCourtId !== 'all') {
+                $rows = array_values(array_filter($rows, static function ($r) use ($staffCourtId) {
+                    $meta = !empty($r['meta']) ? jd($r['meta']) : [];
+                    $cid = trim((string) ($meta['courtId'] ?? ''));
+                    return $cid === '' || $cid === $staffCourtId;
+                }));
+            }
+        }
     } else {
         $rows = q_all("SELECT * FROM notifications WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT $limit", [$uid]);
     }

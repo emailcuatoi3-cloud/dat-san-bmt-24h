@@ -6,7 +6,7 @@
 $u = current_user();
 $access = admin_access();
 $meta = [
-    'overview' => ['Tổng quan hệ thống', 'Toàn cảnh số người dùng, số sân, số đơn, doanh thu và các yêu cầu chờ duyệt.'],
+    'overview' => ['Tổng quan hệ thống', 'Doanh thu nền tảng (phí sàn), số chủ sân, khách hàng, đối soát và các yêu cầu Admin cần duyệt.'],
     'accounts' => ['Quản lý tài khoản', 'Tài khoản khách hàng, tài khoản chủ sân, duyệt đăng ký chủ sân và quản trị viên & phân quyền.'],
     'courts' => ['Quản lý sân', 'Danh sách sân, chi tiết sân, duyệt sân mới và tạm ngưng sân vi phạm.'],
     'bookings' => ['Quản lý đơn đặt sân', 'Theo dõi toàn bộ đơn đặt sân của khách, duyệt hoặc từ chối đơn còn chờ xử lý.'],

@@ -11,6 +11,7 @@ import { VIETQR_BANKS, buildRefundVietQrUrl, readQrImageFile, resolveRefundQrSrc
 import { describeDiscount, describeConditions, computeDiscount, checkPromotion, normalizePromoCode } from '../lib/promotions.js';
 import { TIME_OPTIONS, WEEKDAY_KEYS, WEEKDAY_LABELS, normalizeWeeklyHours, weekdaySummary, isWeeklyCustomized, hoursForDate, toMinutes, minutesToTime } from '../lib/openingHours.js?v=20261123_04';
 import { buildDynamicDaySlots, calcRawCourtPriceForRange } from '../lib/courtPricing.js';
+import { mountSubCourtsOption, mountCourtImagesOption } from '../lib/courtFormFields.js?v=20261213_01';
 import {
   S, PAGE, TODAY, main, actions, loadData, refreshBadges, BTN, BTN_OUT, BTN_DANGER, BTN_SM, BTN_SM_PRI, BTN_SM_DANGER, INPUT, LABEL, CARD,
   chip, statCard, sectionTitle, modal, slotText, dateText, longDate, money, isActive, courtById, addDays, sourceBadge, courtOptions,
@@ -3086,11 +3087,19 @@ export function renderBookings() {
                 const timeSelect = (name, value, cls = INPUT) => `<select name="${name}" class="${cls}">${TIME_OPTIONS.map((t) => `<option ${t === value ? 'selected' : ''}>${t}</option>`).join('')}</select>`;
 
                 export function openCourtForm(court = null) {
-                  const c = court || { sport: 'football', status: 'active', openTime: '05:00', closeTime: '23:00', images: [], fieldTypes: [], subCourts: ['Sân 1', 'Sân 2', 'Sân 3'], highlights: [], facilities: [], priceBands: [] };
+                  const c = court || {
+                    sport: 'football', status: 'active', openTime: '05:00', closeTime: '23:00',
+                    images: [], fieldTypes: [], subCourts: ['Sân 1'],
+                    subCourtDetails: [{ name: 'Sân 1', area: '', fieldType: '' }],
+                    highlights: [], facilities: [], priceBands: [],
+                  };
                   const peakBand = (c.priceBands || []).find((b) => b.peak);
                   const weekly = normalizeWeeklyHours(c.weeklyHours, c.openTime, c.closeTime);
                   const custom = court ? isWeeklyCustomized(c) : false;
                   const hasCustomBands = (c.priceBands || []).length > 1;
+                  const initialSubCourts = (Array.isArray(c.subCourtDetails) && c.subCourtDetails.length)
+                    ? c.subCourtDetails
+                    : ((Array.isArray(c.subCourts) && c.subCourts.length ? c.subCourts : ['Sân 1']).map((n) => ({ name: n, area: c.area || '', fieldType: '' })));
 
                   const bandRowHtml = (b = {}) => `
     <div class="band-row flex flex-wrap items-center gap-2 rounded-md border border-background-200 bg-white p-2 text-xs">
@@ -3128,6 +3137,8 @@ export function renderBookings() {
       <div><label class="${LABEL}">Giờ mở cửa</label>${timeSelect('openTime', c.openTime)}</div>
       <div><label class="${LABEL}">Giờ đóng cửa</label>${timeSelect('closeTime', c.closeTime)}</div>
 
+      <div id="ow-subcourts-slot" class="sm:col-span-2"></div>
+
       <div class="sm:col-span-2 rounded-md border border-background-200 bg-background-50 p-3">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <label class="flex cursor-pointer items-center gap-2 text-sm font-semibold text-foreground-900">
@@ -3149,10 +3160,8 @@ export function renderBookings() {
         <label class="flex cursor-pointer items-center gap-2 text-sm font-semibold"><input type="checkbox" name="customWeek" ${custom ? 'checked' : ''} class="accent-primary-500">Giờ mở cửa riêng cho từng ngày trong tuần</label>
         <div data-week class="${custom ? '' : 'hidden'} mt-3 space-y-2">${WEEKDAY_KEYS.map((k) => `<div class="grid grid-cols-[80px_auto_1fr_1fr] items-center gap-2 text-sm"><span class="font-medium">${WEEKDAY_LABELS[k]}</span><label class="flex items-center gap-1 text-xs"><input type="checkbox" data-closed="${k}" ${weekly[k].closed ? 'checked' : ''} class="accent-accent-500">Nghỉ</label>${timeSelect(`wo_${k}`, weekly[k].open, `${INPUT} !py-1.5`)}${timeSelect(`wc_${k}`, weekly[k].close, `${INPUT} !py-1.5`)}</div>`).join('')}</div>
       </div>
-      <div class="sm:col-span-2"><label class="${LABEL}">Ảnh sân (mỗi dòng 1 đường dẫn ảnh)</label><textarea name="images" rows="3" class="${INPUT}" placeholder="https://...">${esc((c.images || []).join('\n'))}</textarea>
-        <div class="mt-2 flex flex-wrap gap-2">${(PAGE.facilityImages || []).map((u, i) => `<button type="button" data-img="${esc(u)}" class="${BTN_SM}"><i class="ri-image-add-line"></i>Ảnh mẫu ${i + 1}</button>`).join('')}</div></div>
+      <div id="ow-images-slot" class="sm:col-span-2"></div>
       <div><label class="${LABEL}">Loại sân (phân cách bằng dấu phẩy)</label><input name="fieldTypes" value="${esc((c.fieldTypes || []).join(', '))}" class="${INPUT}" placeholder="Sân 5, Sân 7"></div>
-      <div><label class="${LABEL}">Danh sách sân con (cách nhau dấu phẩy)</label><input name="subCourts" value="${esc(((c.subCourts && c.subCourts.length) ? c.subCourts : ['Sân 1', 'Sân 2', 'Sân 3']).join(', '))}" class="${INPUT}" placeholder="Sân 1, Sân 2, Sân 3"></div>
       <div><label class="${LABEL}">Tiện ích (phân cách bằng dấu phẩy)</label><input name="facilities" value="${esc((c.facilities || []).join(', '))}" class="${INPUT}" placeholder="Wifi, Gửi xe, Nước uống"></div>
       <div class="sm:col-span-2"><label class="${LABEL}">Điểm nổi bật (mỗi dòng 1 ý)</label><textarea name="highlights" rows="2" class="${INPUT}">${esc((c.highlights || []).join('\n'))}</textarea></div>
       <div class="sm:col-span-2"><label class="${LABEL}">Mô tả</label><textarea name="description" rows="3" class="${INPUT}">${esc(c.description || '')}</textarea></div>
@@ -3164,7 +3173,25 @@ export function renderBookings() {
                   );
                   const form = m.el.querySelector('#court-form');
                   form.customWeek.addEventListener('change', () => m.el.querySelector('[data-week]').classList.toggle('hidden', !form.customWeek.checked));
-                  on(form, 'click', '[data-img]', (e, el) => { form.images.value = `${form.images.value.trim()}\n${el.dataset.img}`.trim(); });
+
+                  const subCtrl = mountSubCourtsOption({
+                    container: m.el.querySelector('#ow-subcourts-slot'),
+                    initialSubCourts,
+                    getDefaultArea: () => form.area.value.trim(),
+                    areaListId: 'area-list',
+                    inputCls: INPUT,
+                    btnPriCls: BTN_SM_PRI,
+                    btnDangerCls: BTN_SM_DANGER,
+                  });
+
+                  const imgCtrl = mountCourtImagesOption({
+                    container: m.el.querySelector('#ow-images-slot'),
+                    initialImages: c.images || [],
+                    apiFile: 'owner',
+                    sampleImages: PAGE.facilityImages || [],
+                    inputCls: INPUT,
+                    btnSmCls: BTN_SM,
+                  });
 
                   const bandsList = m.el.querySelector('[data-bands-list]');
                   const presetWrap = m.el.querySelector('[data-preset-wrap]');
@@ -3256,9 +3283,14 @@ export function renderBookings() {
                       }
                     }
 
+                    if (imgCtrl.isUploading()) return toast('Đang tải ảnh lên máy chủ, vui lòng chờ giây lát...', 'error');
+                    const { subCourts, subCourtDetails, error: subDupError } = subCtrl.getValue();
+                    if (subDupError) return toast(subDupError, 'error');
+                    if (!subCourts.length) return toast('Vui lòng nhập ít nhất 1 sân con (VD: Sân 1).', 'error');
+
                     const body = {
                       id: court ? court.id : '', name: f.name, sport: f.sport, area: f.area, address: f.address, pricePerHour, peakPrice,
-                      peakStart: f.peakStart, status: f.status, openTime: f.openTime, closeTime: f.closeTime, weeklyHours, priceBands, images: split(f.images, '\n'), fieldTypes: split(f.fieldTypes, ','), subCourts: split(f.subCourts, ','),
+                      peakStart: f.peakStart, status: f.status, openTime: f.openTime, closeTime: f.closeTime, weeklyHours, priceBands, images: imgCtrl.getImages(), fieldTypes: split(f.fieldTypes, ','), subCourts, subCourtDetails,
                       facilities: split(f.facilities, ','), highlights: split(f.highlights, '\n'), description: f.description, priceNote: f.priceNote, note: f.note,
                     };
                     setBusy(e.currentTarget, true, 'Đang lưu...');
@@ -3359,6 +3391,7 @@ export function renderBookings() {
             <tbody class="divide-y divide-background-200">
               ${list.map((c) => {
                         const sportLabel = c.sport === 'football' ? 'Bóng đá' : c.sport === 'badminton' ? 'Cầu lông' : (c.sportLabel || c.sport || '');
+                        const subList = (Array.isArray(c.subCourts) && c.subCourts.length) ? c.subCourts : ['Sân 1', 'Sân 2', 'Sân 3'];
                         const priceSummary = `${money(c.pricePerHour)}${c.peakPrice > c.pricePerHour ? ` – ${money(c.peakPrice)}` : ''}`;
                         return `
                 <tr class="transition-colors hover:bg-background-50/70">
@@ -3373,6 +3406,7 @@ export function renderBookings() {
                   </td>
                   <td class="px-3 py-3 whitespace-nowrap">
                     <span class="inline-flex items-center gap-1 rounded-full border border-background-200 bg-background-50 px-2.5 py-0.5 text-xs font-semibold text-foreground-700">${esc(sportLabel)}</span>
+                    <span class="mt-1 inline-flex items-center gap-1 rounded-full border border-primary-200 bg-primary-50 px-2 py-0.5 text-[11px] font-semibold text-primary-700" title="${esc(subList.join(', '))}"><i class="ri-layout-grid-line"></i>${subList.length} sân</span>
                   </td>
                   <td class="px-3 py-3 whitespace-nowrap">
                     <p class="font-bold text-foreground-950">${priceSummary}</p>
@@ -3413,6 +3447,9 @@ export function renderBookings() {
         <div class="p-4">
           <h3 class="font-heading text-base font-bold text-foreground-950">${esc(c.name)}</h3>
           <p class="mt-1 flex items-start gap-1 text-xs text-foreground-500"><i class="ri-map-pin-line mt-0.5"></i>${esc(c.address || c.area)}</p>
+          <div class="mt-2 flex flex-wrap gap-1">
+            <span class="inline-flex items-center gap-1 rounded-full border border-primary-200 bg-primary-50 px-2 py-0.5 text-[11px] font-semibold text-primary-700"><i class="ri-layout-grid-line"></i>${((c.subCourts && c.subCourts.length) || 3)} sân: ${esc(((c.subCourts && c.subCourts.length) ? c.subCourts : ['Sân 1', 'Sân 2', 'Sân 3']).join(', '))}</span>
+          </div>
           <div class="mt-3 grid grid-cols-2 gap-2 text-xs">
             <div class="rounded-md bg-background-100 px-2.5 py-2"><p class="text-foreground-500">Giá / giờ</p><p class="font-bold text-foreground-950">${money(c.pricePerHour)}${c.peakPrice > c.pricePerHour ? ` – ${money(c.peakPrice)}` : ''}</p></div>
             <div class="rounded-md bg-background-100 px-2.5 py-2"><p class="text-foreground-500">Giờ mở cửa</p><p class="font-bold text-foreground-950">${c.openTime} - ${c.closeTime}</p></div>

@@ -264,15 +264,21 @@ function broadcastFromEmit(payload) {
     }
 
     const code = (payload.bookingCode || '').toUpperCase();
+    const targetOwnerId = payload.ownerId !== undefined && payload.ownerId !== null && Number(payload.ownerId) > 0
+      ? String(payload.ownerId)
+      : '';
     const matchesCode = code && client.bookingCode && client.bookingCode === code;
-    const isDashboardChannel = client.channel === 'owner' || client.channel === 'admin';
-    if (matchesCode || isDashboardChannel) {
+    const matchesOwnerChannel = client.channel === 'owner'
+      && (!targetOwnerId || (client.userId && String(client.userId) === targetOwnerId));
+    const matchesAdminChannel = client.channel === 'admin';
+    if (matchesCode || matchesOwnerChannel || matchesAdminChannel) {
       sendJson(client, {
         event: 'booking_update',
         data: {
           reason: payload.event || 'booking_update',
           date: safeDate,
           courtId: payload.courtId || '',
+          ownerId: targetOwnerId,
           bookingCode: code,
           bookingStatus: payload.bookingStatus || '',
           paymentStatus: payload.paymentStatus || '',
