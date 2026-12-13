@@ -211,9 +211,34 @@ function in_arr(string $key): array
 
 function json_out($data, int $status = 200): void
 {
+    $body = j($data);
+    $hasAsyncWork = !empty($GLOBALS['BMT_ASYNC_MAIL_QUEUE']);
+    if ($hasAsyncWork && session_status() === PHP_SESSION_ACTIVE) {
+        @session_write_close();
+    }
     http_response_code($status);
     header('Content-Type: application/json; charset=utf-8');
-    echo j($data);
+    if ($hasAsyncWork) {
+        @ignore_user_abort(true);
+        $canFinishReq = function_exists('fastcgi_finish_request') || function_exists('litespeed_finish_request');
+        if (!$canFinishReq && !headers_sent() && !ini_get('zlib.output_compression') && ob_get_length() === false) {
+            header('Content-Length: ' . strlen($body));
+            header('Connection: close');
+        }
+    }
+    echo $body;
+    if ($hasAsyncWork) {
+        while (ob_get_level() > 0) {
+            @ob_end_flush();
+        }
+        @flush();
+        if (function_exists('fastcgi_finish_request')) {
+            @fastcgi_finish_request();
+        } elseif (function_exists('litespeed_finish_request')) {
+            @litespeed_finish_request();
+        }
+        $GLOBALS['BMT_RESPONSE_FINISHED'] = true;
+    }
     exit;
 }
 

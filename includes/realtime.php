@@ -24,24 +24,35 @@ function ws_build_slot_state(string $date, bool $cleanupExpired = true): array
     ];
 }
 
-function ws_push_emit(array $payload): void
+function ws_state_down(?bool $set = null): bool
 {
     static $wsDown = false;
-    if ($wsDown) return;
+    if ($set !== null) {
+        $wsDown = $set;
+    }
+    return $wsDown;
+}
+
+function ws_push_emit(array $payload): void
+{
+    if (ws_state_down()) return;
 
     $port = defined('WS_PORT') ? (int) WS_PORT : 8089;
-    if ($port <= 0) return;
+    if ($port <= 0) {
+        ws_state_down(true);
+        return;
+    }
 
     $json = json_encode($payload, JSON_UNESCAPED_UNICODE);
     if ($json === false) return;
 
-    $fp = @stream_socket_client("tcp://127.0.0.1:{$port}", $errno, $errstr, 0.12);
+    $fp = @stream_socket_client("tcp://127.0.0.1:{$port}", $errno, $errstr, 0.06);
     if (!$fp) {
-        $wsDown = true;
+        ws_state_down(true);
         return;
     }
 
-    stream_set_timeout($fp, 0, 150000);
+    stream_set_timeout($fp, 0, 80000);
     $req = "POST /emit HTTP/1.1\r\n"
         . "Host: 127.0.0.1:{$port}\r\n"
         . "Content-Type: application/json; charset=utf-8\r\n"
@@ -66,6 +77,7 @@ function ws_court_owner_id(string $courtId): int
 
 function ws_emit_slots(string $date, string $courtId = '', string $event = 'slots_update', array $extra = []): void
 {
+    if (ws_state_down()) return;
     if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) return;
     static $depth = 0;
     if ($depth > 0) return;
@@ -90,6 +102,7 @@ function ws_emit_slots(string $date, string $courtId = '', string $event = 'slot
 
 function ws_emit_booking(string $courtId, string $date, string $bookingCode, string $bookingStatus = '', string $paymentStatus = '', string $event = 'booking_update'): void
 {
+    if (ws_state_down()) return;
     $ownerId = ws_court_owner_id($courtId);
     if ($date !== '' && preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) {
         ws_emit_slots($date, $courtId, $event, [

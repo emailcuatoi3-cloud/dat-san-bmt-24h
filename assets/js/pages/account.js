@@ -127,7 +127,7 @@ function refundStatusBadge(b, compact = false) {
 }
 
 function bookingItem(b) {
-  const isApprovedWaitingDeposit = Boolean(b.approvedAt && b.paymentStatus === 'unpaid' && b.status !== 'cancelled');
+  const isApprovedWaitingDeposit = Boolean(b.approvedAt && ['unpaid', 'deposit_claimed'].includes(b.paymentStatus) && b.status !== 'cancelled');
   const isPaidOrDeposited = b.status !== 'cancelled' && ['paid', 'deposit_paid'].includes(b.paymentStatus);
   const refundBadge = refundStatusBadge(b, true);
   const active = (b.status === 'pending' || b.status === 'confirmed') && !isApprovedWaitingDeposit;
@@ -250,7 +250,7 @@ function renderHistory(g) {
     upcoming: g.upcoming.length,
     deposited: allOrdered.filter((b) => ['deposit_paid', 'paid'].includes(b.paymentStatus)).length,
     pending: allOrdered.filter((b) => b.status === 'pending' && !b.approvedAt).length,
-    awaiting_deposit: allOrdered.filter((b) => Boolean(b.approvedAt && b.paymentStatus === 'unpaid' && b.status !== 'cancelled')).length,
+    awaiting_deposit: allOrdered.filter((b) => Boolean(b.approvedAt && ['unpaid', 'deposit_claimed'].includes(b.paymentStatus) && b.status !== 'cancelled')).length,
     completed: allOrdered.filter((b) => b.status === 'completed').length,
     cancelled: allOrdered.filter((b) => b.status === 'cancelled').length,
   };
@@ -264,7 +264,7 @@ function renderHistory(g) {
           : st.historyFilter === 'pending'
             ? allOrdered.filter((b) => b.status === 'pending' && !b.approvedAt)
             : st.historyFilter === 'awaiting_deposit'
-              ? allOrdered.filter((b) => Boolean(b.approvedAt && b.paymentStatus === 'unpaid' && b.status !== 'cancelled'))
+              ? allOrdered.filter((b) => Boolean(b.approvedAt && ['unpaid', 'deposit_claimed'].includes(b.paymentStatus) && b.status !== 'cancelled'))
               : allOrdered.filter((b) => b.status === st.historyFilter);
 
   const q = (st.historyQuery || '').trim().toLowerCase();
@@ -555,7 +555,7 @@ function renderNotifications() {
     ['all', 'Tất cả'],
     ['unread', `Chưa đọc${unreadInScope ? ` (${unreadInScope})` : ''}`],
     ['booking', 'Đơn sân'],
-    ['payment', `Thanh toán · Cọc ${HOLD_MINUTES}p`],
+    ['payment', 'Đặt cọc'],
     ['reminder', 'Nhắc lịch'],
     ['review', 'Đánh giá'],
     ['promo', 'Ưu đãi'],
@@ -607,7 +607,7 @@ function renderNotifications() {
     </div>
     ${list.length ? `<div class="overflow-hidden rounded-lg border border-background-200 bg-white divide-y divide-background-200">${list.map((n) => {
       const meta = NOTIF_TYPE_META[n.type] || NOTIF_TYPE_META.system;
-      const holdExp = n.meta?.kind === 'hold_5m' ? n.meta?.holdExpiresAt : null;
+      const holdExp = n.meta?.kind === 'hold_5m' && n.meta?.holdActive !== false ? n.meta?.holdExpiresAt : null;
       const holdLeft = holdExp ? remainingHoldSeconds(holdExp) : 0;
       const activeHold = Boolean(holdExp && holdLeft > 0);
       const reviewCode = n.meta?.kind === 'review_invite' ? n.meta?.bookingCode : '';
@@ -771,7 +771,7 @@ function goTab(tab) {
 
 // ---------------- Hộp thoại ----------------
 function openDetail(b) {
-  const isApprovedWaitingDeposit = Boolean(b.approvedAt && b.paymentStatus === 'unpaid' && b.status !== 'cancelled');
+  const isApprovedWaitingDeposit = Boolean(b.approvedAt && ['unpaid', 'deposit_claimed'].includes(b.paymentStatus) && b.status !== 'cancelled');
   const confirmed = ['confirmed', 'completed'].includes(b.status) && ['paid', 'deposit_paid'].includes(b.paymentStatus);
   const active = (b.status === 'pending' || b.status === 'confirmed') && !isApprovedWaitingDeposit;
   const canCancel = (active || isApprovedWaitingDeposit) && isBeforeCancelCutoff(b.date, b.slots);

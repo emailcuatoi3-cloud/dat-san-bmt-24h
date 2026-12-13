@@ -65,7 +65,7 @@ function mail_inline_qr_images(string $html): array
                 $sslOpts = ['verify_peer' => true, 'verify_peer_name' => true];
                 if ($caFile !== '') $sslOpts['cafile'] = $caFile;
                 $ctx = stream_context_create([
-                    'http' => ['timeout' => 8, 'header' => "User-Agent: Mozilla/5.0\r\n"],
+                    'http' => ['timeout' => 4, 'header' => "User-Agent: Mozilla/5.0\r\n"],
                     'ssl' => $sslOpts,
                 ]);
                 $bin = @file_get_contents($rawUrl, false, $ctx);
@@ -897,14 +897,14 @@ function send_smtp_mail(string $to, string $subject, string $html, ?string &$err
     $context = stream_context_create(['ssl' => $sslOpts]);
 
     $target = ($port === 465 ? 'ssl://' : 'tcp://') . $host . ':' . $port;
-    $socket = @stream_socket_client($target, $errno, $errstr, 15, STREAM_CLIENT_CONNECT, $context);
+    $socket = @stream_socket_client($target, $errno, $errstr, 8, STREAM_CLIENT_CONNECT, $context);
     if (!$socket) {
         $errorOut = "Không kết nối được SMTP ($errno): $errstr";
         error_log('[SMTP] ' . $errorOut);
         return false;
     }
 
-    stream_set_timeout($socket, 15);
+    stream_set_timeout($socket, 10);
 
     $readResponse = function () use ($socket): array {
         $full = '';
@@ -1231,8 +1231,21 @@ function send_app_mail(string $toEmail, string $rawSubject, string $html, string
     return $ok;
 }
 
+function mail_func_enabled(string $fn): bool
+{
+    if (!function_exists($fn)) {
+        return false;
+    }
+    $disabled = (string) ini_get('disable_functions');
+    if ($disabled === '') {
+        return true;
+    }
+    $list = array_map('trim', explode(',', strtolower($disabled)));
+    return !in_array(strtolower($fn), $list, true);
+}
+
 /**
- * Tìm đường dẫn php.exe / php CLI hợp lệ kể cả khi chạy dưới Apache mod_php (PHP_BINARY là httpd.exe)
+ * Tìm đường dẫn php.exe / php CLI hợp lệ kể cả khi chạy dưới Apache mod_php, PHP-FPM hoặc LiteSpeed
  */
 function mail_find_php_cli(): string
 {
@@ -1249,11 +1262,23 @@ function mail_find_php_cli(): string
                 $candidates[] = $bin;
             }
         }
+    } else {
+        $ver = PHP_MAJOR_VERSION . '.' . PHP_MINOR_VERSION;
+        $verShort = PHP_MAJOR_VERSION . PHP_MINOR_VERSION;
+        $candidates = array_merge($candidates, [
+            "/usr/local/lsws/lsphp{$verShort}/bin/php",
+            "/opt/alt/php{$verShort}/usr/bin/php",
+            "/usr/bin/php{$ver}",
+            '/usr/local/bin/php',
+            '/usr/bin/php',
+        ]);
     }
     foreach ($candidates as $cand) {
         $base = strtolower(basename($cand));
-        if (($base === 'php.exe' || $base === 'php') && is_file($cand)) {
-            return $cand;
+        if (($base === 'php.exe' || $base === 'php' || preg_match('/^php\d+\.\d+$/', $base)) && @is_file($cand)) {
+            if (PHP_OS_FAMILY === 'Windows' || @is_executable($cand)) {
+                return $cand;
+            }
         }
     }
     return '';
@@ -1312,6 +1337,24 @@ function mail_flush_async_queue(): void
     }
     $GLOBALS['BMT_ASYNC_MAIL_QUEUE'] = [];
 
+    // Giải phóng khóa session và đóng phản hồi HTTP trước để người dùng không phải chờ gửi email
+    if (session_status() === PHP_SESSION_ACTIVE) {
+        @session_write_close();
+    }
+    @ignore_user_abort(true);
+    if (empty($GLOBALS['BMT_RESPONSE_FINISHED'])) {
+        while (ob_get_level() > 0) {
+            @ob_end_flush();
+        }
+        @flush();
+        if (function_exists('fastcgi_finish_request')) {
+            @fastcgi_finish_request();
+        } elseif (function_exists('litespeed_finish_request')) {
+            @litespeed_finish_request();
+        }
+        $GLOBALS['BMT_RESPONSE_FINISHED'] = true;
+    }
+
     $queueDir = __DIR__ . '/../uploads/emails/.queue';
     if (!is_dir($queueDir)) {
         @mkdir($queueDir, 0777, true);
@@ -1322,25 +1365,21 @@ function mail_flush_async_queue(): void
     $phpCli = mail_find_php_cli();
 
     if ($phpCli !== '' && is_file($workerPath) && @file_put_contents($batchPath, json_encode($jobs, JSON_UNESCAPED_UNICODE)) !== false) {
-        if (PHP_OS_FAMILY === 'Windows' && function_exists('popen')) {
-            $cmd = 'start "" /B ' . escapeshellarg($phpCli) . ' ' . escapeshellarg($workerPath) . ' ' . escapeshellarg($batchName) . ' > NUL 2>&1';
+        if (PHP_OS_FAMILY === 'Windows' && mail_func_enabled('popen')) {
+            $cmd = 'cmd /c start "" /B ' . escapeshellarg($phpCli) . ' ' . escapeshellarg($workerPath) . ' ' . escapeshellarg($batchName) . ' < NUL > NUL 2>&1';
             $h = @popen($cmd, 'r');
             if ($h) {
                 @pclose($h);
                 return;
             }
-        } elseif (PHP_OS_FAMILY !== 'Windows' && function_exists('exec')) {
-            $cmd = escapeshellarg($phpCli) . ' ' . escapeshellarg($workerPath) . ' ' . escapeshellarg($batchName) . ' > /dev/null 2>&1 &';
+        } elseif (PHP_OS_FAMILY !== 'Windows' && mail_func_enabled('exec')) {
+            $cmd = escapeshellarg($phpCli) . ' ' . escapeshellarg($workerPath) . ' ' . escapeshellarg($batchName) . ' < /dev/null > /dev/null 2>&1 &';
             @exec($cmd);
             return;
         }
         @unlink($batchPath);
     }
 
-    // Fallback an toàn nếu máy chủ tắt popen/exec: giải phóng kết nối client trước nếu có FastCGI rồi gửi
-    if (function_exists('fastcgi_finish_request')) {
-        @fastcgi_finish_request();
-    }
     foreach ($jobs as $job) {
         $err = null;
         send_app_mail(

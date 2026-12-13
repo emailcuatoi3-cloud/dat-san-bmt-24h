@@ -3,7 +3,6 @@
  * API KÊNH CHỦ SÂN — mọi thao tác chỉ áp dụng cho sân thuộc chủ sân đang đăng nhập (owner_id = tài khoản).
  */
 require_once __DIR__ . '/../includes/bootstrap.php';
-require_once __DIR__ . '/../includes/bootstrap.php';
 require_once __DIR__ . '/../includes/stats.php';
 require_once __DIR__ . '/../includes/mailer.php';
 ensure_sitemap_schema();

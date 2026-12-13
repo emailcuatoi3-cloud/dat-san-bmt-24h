@@ -874,9 +874,33 @@ run_api([
             $_SESSION[$sessKey] = $now;
             $token = defined('SEPAY_API_TOKEN') ? SEPAY_API_TOKEN : '';
             if ($token) {
-                $cmd = 'curl.exe -s -m 3 -H "Authorization: Bearer ' . $token . '" -H "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36" "https://my.sepay.vn/userapi/transactions/list?limit=5"';
-                $raw = shell_exec($cmd);
-                $json = json_decode((string)$raw, true);
+                $sepayUrl = 'https://my.sepay.vn/userapi/transactions/list?limit=5';
+                $raw = false;
+                if (function_exists('curl_init')) {
+                    $ch = curl_init($sepayUrl);
+                    curl_setopt_array($ch, [
+                        CURLOPT_RETURNTRANSFER => true,
+                        CURLOPT_CONNECTTIMEOUT => 3,
+                        CURLOPT_TIMEOUT => 5,
+                        CURLOPT_HTTPHEADER => [
+                            'Authorization: Bearer ' . $token,
+                            'Accept: application/json',
+                            'User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+                        ],
+                    ]);
+                    $raw = curl_exec($ch);
+                    curl_close($ch);
+                } else {
+                    $ctx = stream_context_create([
+                        'http' => [
+                            'method' => 'GET',
+                            'timeout' => 5,
+                            'header' => "Authorization: Bearer {$token}\r\nAccept: application/json\r\nUser-Agent: Mozilla/5.0\r\n",
+                        ],
+                    ]);
+                    $raw = @file_get_contents($sepayUrl, false, $ctx);
+                }
+                $json = is_string($raw) ? json_decode($raw, true) : null;
                 $cleanCode = str_replace('-', '', $b['code']);
 
                 foreach ($json['transactions'] ?? [] as $tx) {

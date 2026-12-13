@@ -342,6 +342,24 @@ function ensureNotifBadgeStyles() {
       color: #1c1917 !important;
       box-shadow: 0 2px 6px rgba(245, 158, 11, 0.45);
     }
+    .notif-chip-yellow {
+      background-color: rgba(245, 158, 11, 0.14);
+      color: #f59e0b;
+      border: 1px solid rgba(245, 158, 11, 0.4);
+    }
+    .notif-chip-yellow:hover {
+      background-color: rgba(245, 158, 11, 0.24);
+    }
+    .notif-chip-yellow-active {
+      background-color: #f59e0b;
+      color: #1c1917;
+      border: 1px solid #f59e0b;
+    }
+    html.light .notif-chip-yellow {
+      background-color: #fffbeb;
+      color: #b45309;
+      border-color: #fcd34d;
+    }
   `;
   document.head.appendChild(st);
 }
@@ -350,7 +368,7 @@ export function syncHeaderBadges() {
   ensureNotifBadgeStyles();
   const counts = ntStore.scopeCounts || { all: ntStore.unreadCount || 0 };
   const activeHoldCount = (ntStore.items || []).filter(
-    (n) => n.meta?.kind === 'hold_5m' && n.meta?.holdExpiresAt && remainingHoldSeconds(n.meta.holdExpiresAt) > 0
+    (n) => n.meta?.kind === 'hold_5m' && n.meta?.holdActive !== false && n.meta?.holdExpiresAt && remainingHoldSeconds(n.meta.holdExpiresAt) > 0
   ).length;
 
   $$('[data-notif-count]').forEach((badge) => {
@@ -533,7 +551,7 @@ export function startNotificationPolling(scope = 'all', intervalMs = 60000) {
 /** Tạo phần tử hiển thị từng dòng thông báo dùng chung giữa Popover & các Dashboard. */
 export function renderNotifItemHtml(n, { showScopeTag = false, compact = true } = {}) {
   const meta = NOTIF_TYPE_META[n.type] || NOTIF_TYPE_META.system;
-  const holdExp = n.meta?.kind === 'hold_5m' ? n.meta?.holdExpiresAt : null;
+  const holdExp = n.meta?.kind === 'hold_5m' && n.meta?.holdActive !== false ? n.meta?.holdExpiresAt : null;
   const holdLeft = holdExp ? remainingHoldSeconds(holdExp) : 0;
   const activeHold = Boolean(holdExp && holdLeft > 0);
   const actionLabel = activeHold
@@ -614,15 +632,29 @@ export function mountSiteNotificationBell() {
     }
   }
 
+  function isActiveHold(n) {
+    return Boolean(n?.meta?.kind === 'hold_5m' && n?.meta?.holdActive !== false && n?.meta?.holdExpiresAt && remainingHoldSeconds(n.meta.holdExpiresAt) > 0);
+  }
+
   function renderPanel() {
     const itemsAll = ntStore.items || [];
     const byScope = itemsAll.filter((n) => ui.scope === 'all' || n.roleScope === ui.scope);
     const unreadInScope = byScope.filter((n) => !n.isRead).length;
+    const activeHolds = byScope.filter(isActiveHold);
+    const activeHoldCount = activeHolds.length;
+    if (ui.filter === 'pending' && activeHoldCount === 0) {
+      ui.filter = 'all';
+    }
     const filtered = byScope.filter((n) => {
       if (ui.filter === 'unread') return !n.isRead;
+      if (ui.filter === 'pending') return isActiveHold(n);
       if (ui.filter !== 'all') return n.type === ui.filter;
       return true;
     });
+    // Ưu tiên đưa thông báo chờ đặt cọc (thông báo vàng) lên đầu để khớp với badge vàng trên chuông
+    const sortedFiltered = ui.filter === 'all' || ui.filter === 'payment'
+      ? [...filtered].sort((a, b) => Number(isActiveHold(b)) - Number(isActiveHold(a)))
+      : filtered;
 
     const roleTabs = [];
     if (role === 'owner' || role === 'admin') {
@@ -634,8 +666,9 @@ export function mountSiteNotificationBell() {
 
     const filterChips = [
       ['all', 'Tất cả'],
+      ...(activeHoldCount ? [['pending', `Cần xử lý (${activeHoldCount})`, 'yellow']] : []),
       ['unread', `Chưa đọc${unreadInScope ? ` (${unreadInScope})` : ''}`],
-      ['payment', 'Cọc 15p · Tiền'],
+      ['payment', `Đặt cọc${activeHoldCount ? ` (${activeHoldCount})` : ''}`, activeHoldCount ? 'yellow' : ''],
       ['reminder', 'Nhắc lịch'],
       ['review', 'Đánh giá'],
       ['promo', 'Ưu đãi'],
@@ -664,7 +697,7 @@ export function mountSiteNotificationBell() {
       <div class="flex items-center justify-between gap-2 border-b border-background-200 bg-background-100 px-3.5 py-2.5">
         <div class="min-w-0">
           <p class="font-heading text-sm font-extrabold text-foreground-950">Thông báo</p>
-          <p class="text-[11px] text-foreground-500">${unreadInScope ? `${unreadInScope} thông báo chưa đọc` : 'Bạn đã xem hết thông báo mới'}</p>
+          <p class="text-[11px] ${!unreadInScope && activeHoldCount ? 'font-semibold text-amber-500' : 'text-foreground-500'}">${unreadInScope ? `${unreadInScope} thông báo chưa đọc` : (activeHoldCount ? `Còn ${activeHoldCount} đơn chờ đặt cọc` : 'Bạn đã xem hết thông báo mới')}</p>
         </div>
         <div class="flex items-center gap-1.5">
           ${unreadInScope ? `<button type="button" data-nt-read-all class="cursor-pointer rounded-md border border-background-300 bg-background-50 px-2 py-1 text-[11px] font-semibold text-foreground-700 hover:border-primary-400 hover:text-primary-700" title="Đánh dấu đã đọc tất cả"><i class="ri-check-double-line mr-0.5" aria-hidden="true"></i>Đọc hết</button>` : ''}
@@ -676,14 +709,20 @@ export function mountSiteNotificationBell() {
         <div class="flex gap-1 border-b border-background-200 bg-background-50 px-3 py-1.5">
           ${roleTabs.map(([k, l]) => `<button type="button" data-nt-scope="${k}" class="flex-1 cursor-pointer whitespace-nowrap rounded-md px-2 py-1 text-[11px] font-semibold transition-colors ${ui.scope === k ? 'bg-primary-500 text-white' : 'text-foreground-600 hover:bg-background-100'}">${l}</button>`).join('')}
         </div>` : ''}
-      <div class="flex gap-1 overflow-x-auto border-b border-background-200 px-3 py-1.5">
-        ${filterChips.map(([k, l]) => `<button type="button" data-nt-filter="${k}" class="cursor-pointer whitespace-nowrap rounded-full px-2.5 py-0.5 text-[11px] font-semibold transition-colors ${ui.filter === k ? 'bg-primary-50 text-primary-700 ring-1 ring-primary-300' : 'text-foreground-600 hover:bg-background-100'}">${l}</button>`).join('')}
+      <div class="flex flex-wrap gap-1 border-b border-background-200 px-3 py-1.5">
+        ${filterChips.map(([k, l, tone]) => {
+          const active = ui.filter === k;
+          const cls = tone === 'yellow'
+            ? (active ? 'notif-chip-yellow-active' : 'notif-chip-yellow')
+            : (active ? 'bg-primary-50 text-primary-700 ring-1 ring-primary-300' : 'text-foreground-600 hover:bg-background-100');
+          return `<button type="button" data-nt-filter="${k}" class="cursor-pointer whitespace-nowrap rounded-full px-2.5 py-0.5 text-[11px] font-semibold transition-colors ${cls}">${l}</button>`;
+        }).join('')}
       </div>
       <div class="max-h-[360px] divide-y divide-background-200 overflow-y-auto">
         ${ntStore.loading && !ntStore.loaded
           ? '<p class="p-6 text-center text-xs text-foreground-500">Đang tải thông báo...</p>'
-          : filtered.length
-            ? filtered.slice(0, 15).map((n) => renderNotifItemHtml(n, { showScopeTag: roleTabs.length > 0 && ui.scope === 'all', compact: true })).join('')
+          : sortedFiltered.length
+            ? sortedFiltered.slice(0, 15).map((n) => renderNotifItemHtml(n, { showScopeTag: roleTabs.length > 0 && ui.scope === 'all', compact: true })).join('')
             : '<p class="p-6 text-center text-xs text-foreground-500">Không có thông báo nào trong mục này.</p>'}
       </div>
       <div class="flex items-center justify-between gap-2 border-t border-background-200 bg-background-100 px-3.5 py-2 text-xs">

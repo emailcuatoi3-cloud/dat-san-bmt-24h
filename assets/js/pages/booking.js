@@ -2880,7 +2880,7 @@ function renderStep3() {
   const b = S.booking;
   if (!b) return;
 
-  if ((b.status === 'confirmed' || b.status === 'completed') && b.paymentStatus !== 'unpaid') {
+  if ((b.status === 'confirmed' || b.status === 'completed') && ['paid', 'deposit_paid'].includes(b.paymentStatus)) {
     return showTicket(b);
   }
 
@@ -3131,7 +3131,7 @@ function startHoldTimer() {
         const latest = await api('booking', 'get', { code: S.booking.code }, 'GET');
         if (latest) S.booking = latest;
       } catch { }
-      if (S.booking && S.booking.approvedAt && S.booking.paymentStatus === 'unpaid' && S.booking.status !== 'cancelled') {
+      if (S.booking && S.booking.approvedAt && ['unpaid', 'deposit_claimed'].includes(S.booking.paymentStatus) && S.booking.status !== 'cancelled') {
         S.booking.status = 'cancelled';
         S.booking.cancelReason = S.booking.cancelReason || 'Hết thời gian giữ chỗ (15 phút) do chưa thanh toán tiền cọc.';
       }

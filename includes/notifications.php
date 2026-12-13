@@ -556,8 +556,48 @@ function fetch_user_notifications(array $user, string $scope = 'all', int $limit
         $rows = q_all("SELECT * FROM notifications WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT $limit", [$uid]);
     }
 
+    $mapped = array_map('map_notification', $rows);
+
+    // Đối chiếu các thông báo giữ chỗ (hold_5m) với trạng thái thực tế của đơn trong DB:
+    // nếu đơn đã thanh toán hoặc đã hủy thì gỡ đếm ngược để chuông không hiện badge vàng ảo.
+    $holdCodes = [];
+    foreach ($mapped as $it) {
+        if (($it['meta']['kind'] ?? '') === 'hold_5m' && !empty($it['meta']['bookingCode'])) {
+            $holdCodes[] = (string) $it['meta']['bookingCode'];
+        }
+    }
+    if ($holdCodes) {
+        $holdCodes = array_values(array_unique($holdCodes));
+        $bRows = q_all(
+            'SELECT code, status, payment_status, hold_expires_at FROM bookings WHERE code IN (' . in_list($holdCodes) . ')',
+            $holdCodes
+        );
+        $bMap = [];
+        foreach ($bRows as $br) {
+            $bMap[strtoupper((string) $br['code'])] = $br;
+        }
+        foreach ($mapped as &$it) {
+            if (($it['meta']['kind'] ?? '') !== 'hold_5m') continue;
+            $code = strtoupper((string) ($it['meta']['bookingCode'] ?? ''));
+            $bk = $bMap[$code] ?? null;
+            $stillWaiting = $bk
+                && $bk['status'] !== 'cancelled'
+                && !in_array((string) $bk['payment_status'], ['paid', 'deposit_paid', 'refunded', 'refund_pending'], true)
+                && !empty($bk['hold_expires_at'])
+                && strtotime((string) $bk['hold_expires_at']) > time();
+            if (!$stillWaiting) {
+                $it['meta']['holdExpiresAt'] = null;
+                $it['meta']['holdActive'] = false;
+            } else {
+                $it['meta']['holdExpiresAt'] = iso($bk['hold_expires_at']);
+                $it['meta']['holdActive'] = true;
+            }
+        }
+        unset($it);
+    }
+
     return [
-        'items' => array_map('map_notification', $rows),
+        'items' => $mapped,
         'unreadCount' => $scopeCounts['all'],
         'scopeCounts' => $scopeCounts,
         'prefs' => user_notify_prefs($user),

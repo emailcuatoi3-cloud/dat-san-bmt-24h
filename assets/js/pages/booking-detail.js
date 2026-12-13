@@ -23,9 +23,10 @@ if (b) {
   const endTime = `${String(Math.floor(endTotalMin / 60) % 24).padStart(2, '0')}:${String(endTotalMin % 60).padStart(2, '0')}`;
   const durLabel = durMin === 90 ? '90 phút' : `${durMin / 60} giờ`;
   const isCancelled = b.status === 'cancelled';
-  const confirmed = ['confirmed', 'completed'].includes(b.status) && b.paymentStatus !== 'unpaid';
+  const isPaidOrDeposited = ['paid', 'deposit_paid'].includes(b.paymentStatus);
+  const confirmed = ['confirmed', 'completed'].includes(b.status) && isPaidOrDeposited;
   const isPending = b.status === 'pending';
-  const isApprovedWaitingDeposit = Boolean(b.approvedAt && b.paymentStatus === 'unpaid' && !isCancelled);
+  const isApprovedWaitingDeposit = Boolean(b.approvedAt && ['unpaid', 'deposit_claimed'].includes(b.paymentStatus) && !isCancelled);
   const isWaitingApproval = isPending && !b.approvedAt;
   const isActive = isPending || confirmed || isApprovedWaitingDeposit;
   const cancelActorText = b.cancelledBy === 'system'
@@ -348,16 +349,40 @@ if (b) {
     const t = event.target;
     if (t.closest('[data-claim-deposit]')) {
       const btn = t.closest('[data-claim-deposit]');
+      const origHtml = btn.innerHTML;
       btn.disabled = true;
-      btn.innerHTML = '<i class="ri-loader-4-line animate-spin text-sm"></i> Đang xác nhận cọc…';
+      btn.innerHTML = '<i class="ri-loader-4-line animate-spin text-sm"></i> Đang đối soát giao dịch…';
       try {
-        await api('booking', 'claim', { id: b.id });
-        await new Promise((r) => setTimeout(r, 4000));
-        await api('booking', 'auto_confirm', { id: b.id });
-        location.reload();
+        if (window.APP?.paymentTestMode || window.__APP_CONFIG__?.paymentTestMode) {
+          const resTest = await api('booking', 'confirm_test', { id: b.id });
+          if (resTest?.confirmed) {
+            toast('Đã xác nhận cọc thành công! Đang mở vé QR...');
+            location.reload();
+            return;
+          }
+        }
+        let res = await api('booking', 'check_sepay', { id: b.id });
+        for (let i = 0; i < 3 && !res?.confirmed && !res?.cancelled; i += 1) {
+          await new Promise((r) => setTimeout(r, 2000));
+          res = await api('booking', 'check_sepay', { id: b.id });
+        }
+        if (res?.confirmed) {
+          toast('Đã ghi nhận tiền chuyển khoản thành công! Đang mở vé QR...');
+          location.reload();
+          return;
+        }
+        if (res?.cancelled) {
+          toast('Đơn đặt sân đã bị hủy hoặc hết thời gian chuyển cọc.', 'error');
+          location.reload();
+          return;
+        }
+        btn.disabled = false;
+        btn.innerHTML = origHtml;
+        toast(`Chưa nhận được tiền chuyển khoản cho mã đơn ${b.code}. Nếu bạn vừa chuyển, vui lòng chờ 10–30 giây rồi bấm kiểm tra lại.`, 'warning');
       } catch (err) {
-        alert(err.message);
-        location.reload();
+        btn.disabled = false;
+        btn.innerHTML = origHtml;
+        toast(err.message || 'Không thể kiểm tra giao dịch lúc này. Vui lòng thử lại.', 'error');
       }
       return;
     }
@@ -433,6 +458,16 @@ if (b) {
     const checkLatestAndReload = async () => {
       if (reloading) return;
       try {
+        if (isApprovedWaitingDeposit) {
+          const sepayRes = await api('booking', 'check_sepay', { id: b.id });
+          if (sepayRes?.confirmed || sepayRes?.cancelled) {
+            reloading = true;
+            clearInterval(detailPollInterval);
+            detailWs?.unsubscribe();
+            location.reload();
+            return;
+          }
+        }
         const latest = await api('booking', 'get', { code: b.code }, 'GET');
         if (latest && (latest.approvedAt !== b.approvedAt || latest.status !== b.status || latest.paymentStatus !== b.paymentStatus)) {
           reloading = true;

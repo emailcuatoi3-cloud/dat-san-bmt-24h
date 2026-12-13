@@ -138,6 +138,21 @@ function ensure_sitemap_schema(): void
     $done = true;
 
     $pdo = db();
+    $schemaVersion = '20261213_01';
+    try {
+        $curVer = $pdo->query("SELECT svalue FROM system_settings WHERE skey = 'schema_version'")->fetchColumn();
+        if ($curVer === $schemaVersion) {
+            return;
+        }
+    } catch (Throwable $e) {
+        // Bảng system_settings chưa tồn tại — tiếp tục chạy migration đầy đủ bên dưới
+    }
+    $markSchemaDone = function () use ($pdo, $schemaVersion): void {
+        try {
+            $stmt = $pdo->prepare("INSERT INTO system_settings (skey, svalue) VALUES ('schema_version', ?) ON DUPLICATE KEY UPDATE svalue = VALUES(svalue)");
+            $stmt->execute([$schemaVersion]);
+        } catch (Throwable $e) {}
+    };
 
     // Nâng cấp bảng notifications (role_scope, dedup_key, meta, type mở rộng) & users.notify_prefs
     $hasNotifDedup = false;
@@ -460,7 +475,10 @@ function ensure_sitemap_schema(): void
     try {
         $hasSport = $pdo->query("SHOW COLUMNS FROM owner_services LIKE 'sport'")->fetchColumn();
         $hasShared = $pdo->query("SHOW COLUMNS FROM owner_services LIKE 'is_shared'")->fetchColumn();
-        if ($hasSport && $hasShared && $hasSvcCourtIds && $hasShowOnBooking && $hasOwnerSvcPrefs && $hasRefundPendingEnum && $hasRefundInfoCol && $hasActionLog && $hasNotifDedup && $hasUserNotifyPrefs && $hasContactStatus && $hasOwnerActivityLogs) return;
+        if ($hasSport && $hasShared && $hasSvcCourtIds && $hasShowOnBooking && $hasOwnerSvcPrefs && $hasRefundPendingEnum && $hasRefundInfoCol && $hasActionLog && $hasNotifDedup && $hasUserNotifyPrefs && $hasContactStatus && $hasOwnerActivityLogs) {
+            $markSchemaDone();
+            return;
+        }
     } catch (Throwable $e) {
         return;
     }
@@ -822,4 +840,5 @@ function seed_sitemap_defaults(): void
                 [$v[0], $v[1], $v[2], $v[3], $v[4], $v[5], $v[6], $v[7], $v[8], $idx + 1]);
         }
     }
+    $markSchemaDone();
 }
