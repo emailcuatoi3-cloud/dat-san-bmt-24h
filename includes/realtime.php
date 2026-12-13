@@ -54,6 +54,16 @@ function ws_push_emit(array $payload): void
     @fclose($fp);
 }
 
+function ws_court_owner_id(string $courtId): int
+{
+    if ($courtId === '' || !function_exists('q_val')) return 0;
+    try {
+        return (int) q_val('SELECT owner_id FROM courts WHERE id = ?', [$courtId]);
+    } catch (Throwable $e) {
+        return 0;
+    }
+}
+
 function ws_emit_slots(string $date, string $courtId = '', string $event = 'slots_update', array $extra = []): void
 {
     if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) return;
@@ -62,10 +72,12 @@ function ws_emit_slots(string $date, string $courtId = '', string $event = 'slot
     $depth++;
     try {
         $state = ws_build_slot_state($date, false);
+        $ownerId = isset($extra['ownerId']) ? (int) $extra['ownerId'] : ws_court_owner_id($courtId);
         ws_push_emit(array_merge([
             'event' => $event,
             'date' => $date,
             'courtId' => $courtId,
+            'ownerId' => $ownerId,
             'state' => $state,
             'timestamp' => $state['timestamp'],
         ], $extra));
@@ -78,8 +90,10 @@ function ws_emit_slots(string $date, string $courtId = '', string $event = 'slot
 
 function ws_emit_booking(string $courtId, string $date, string $bookingCode, string $bookingStatus = '', string $paymentStatus = '', string $event = 'booking_update'): void
 {
+    $ownerId = ws_court_owner_id($courtId);
     if ($date !== '' && preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) {
         ws_emit_slots($date, $courtId, $event, [
+            'ownerId' => $ownerId,
             'bookingCode' => strtoupper(trim($bookingCode)),
             'bookingStatus' => $bookingStatus,
             'paymentStatus' => $paymentStatus,
@@ -91,6 +105,7 @@ function ws_emit_booking(string $courtId, string $date, string $bookingCode, str
         'event' => $event,
         'date' => $date,
         'courtId' => $courtId,
+        'ownerId' => $ownerId,
         'bookingCode' => strtoupper(trim($bookingCode)),
         'bookingStatus' => $bookingStatus,
         'paymentStatus' => $paymentStatus,

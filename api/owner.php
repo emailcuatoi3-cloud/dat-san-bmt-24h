@@ -294,6 +294,29 @@ function owner_blocked_list(array $ids): array
     ], $rows);
 }
 
+function my_recurring(array $ids): array
+{
+    if (!$ids) return [];
+    $rows = q_all('SELECT * FROM recurring_bookings WHERE court_id IN (' . in_list($ids) . ') ORDER BY created_at DESC', $ids);
+    return array_map(fn($r) => [
+        'id' => $r['id'],
+        'courtId' => $r['court_id'],
+        'courtName' => $r['court_name'],
+        'subCourt' => (string) ($r['sub_court'] ?: 'Sân 1'),
+        'customerName' => $r['customer_name'],
+        'customerPhone' => $r['customer_phone'],
+        'weekdays' => jd($r['weekdays']),
+        'startSlot' => $r['start_slot'],
+        'durationMinutes' => (int) $r['duration_minutes'],
+        'startDate' => $r['start_date'],
+        'endDate' => $r['end_date'],
+        'pricePerSession' => (int) $r['price_per_session'],
+        'status' => $r['status'],
+        'note' => $r['note'],
+        'createdAt' => iso($r['created_at']),
+    ], $rows);
+}
+
 run_api([
     // Toàn bộ dữ liệu cho bảng điều khiển
     'data' => function () {
@@ -316,6 +339,7 @@ run_api([
             'courts' => $courts,
             'trash' => $trash,
             'bookings' => my_bookings(),
+            'recurring' => my_recurring($ids),
             'blocked' => (object) blocked_slots_map(null, $ids),
             'blockedList' => owner_blocked_list($ids),
             'unreplied' => $unreplied,
@@ -486,19 +510,6 @@ run_api([
                 );
             }
         }
-        if ($status === 'cancelled' && function_exists('notify_admins')) {
-            $cancelKindLabel = empty($b['approved_at']) ? 'Chủ sân từ chối đơn' : 'Chủ sân hủy đơn';
-            notify_admins(
-                "{$cancelKindLabel} #{$b['code']}",
-                ($b['court_name'] ?: 'Sân thể thao') . ' · ' . ($b['customer_name'] ?: 'Khách hàng') . ($reason ? " · Lý do: {$reason}" : ''),
-                'booking',
-                '/quan-tri?tab=bookings',
-                'adm_ow_cancel:' . $b['code'],
-                ['kind' => 'booking_cancelled', 'bookingId' => $b['id'], 'bookingCode' => $b['code']],
-                'bookings'
-            );
-        }
-
         $updated = map_booking(q_one(BOOKING_SELECT . ' WHERE b.id = ?', [$b['id']]));
         $logTitle = $status === 'confirmed'
             ? 'Duyệt đơn đặt sân'
@@ -994,15 +1005,6 @@ run_api([
                     ['bookingId' => $id, 'bookingCode' => $code]
                 );
             }
-            notify_admins(
-                'Đơn tại quầy mới #' . $code,
-                owner_actor_label() . " vừa tạo đơn cho {$name} tại {$court['name']} (" . money($total) . ').',
-                'booking',
-                '/quan-tri?tab=bookings',
-                'adm_counter:' . $code,
-                ['bookingId' => $id, 'bookingCode' => $code],
-                'bookings'
-            );
         }
         owner_log_activity(
             'bookings',
@@ -1149,7 +1151,7 @@ run_api([
         $open = in_str('openTime') ?: '05:00';
         $close = in_str('closeTime') ?: '23:00';
         if ($close <= $open) fail('Giờ đóng cửa phải sau giờ mở cửa.');
-        $images = clean_list($d['images'] ?? []);
+        $images = save_court_images([], $d['images'] ?? []);
         $bands = [];
         $rawBands = $d['priceBands'] ?? [];
         if (!empty($rawBands) && is_array($rawBands)) {
@@ -1190,14 +1192,49 @@ run_api([
                 $bands = [['id' => 'all', 'label' => 'Cả ngày', 'shortLabel' => 'Cả ngày', 'start' => $open, 'end' => $close, 'price' => $price]];
             }
         }
+        $area = in_str('area');
+        $rawSubDetails = is_array($d['subCourtDetails'] ?? null) ? $d['subCourtDetails'] : [];
+        $subNames = [];
+        $subDetails = [];
+        $seenSub = [];
+        foreach ($rawSubDetails as $item) {
+            if (!is_array($item)) continue;
+            $sName = trim((string) ($item['name'] ?? ''));
+            if ($sName === '') continue;
+            $sName = mb_substr($sName, 0, 80);
+            $key = mb_strtolower($sName);
+            if (isset($seenSub[$key])) continue;
+            $seenSub[$key] = true;
+            $subNames[] = $sName;
+            $subDetails[] = [
+                'name' => $sName,
+                'area' => mb_substr(trim((string) ($item['area'] ?? '')), 0, 120),
+                'fieldType' => mb_substr(trim((string) ($item['fieldType'] ?? '')), 0, 120),
+            ];
+        }
+        if (!$subNames) {
+            foreach (clean_list($d['subCourts'] ?? []) as $sName) {
+                $sName = mb_substr($sName, 0, 80);
+                $key = mb_strtolower($sName);
+                if (isset($seenSub[$key])) continue;
+                $seenSub[$key] = true;
+                $subNames[] = $sName;
+                $subDetails[] = ['name' => $sName, 'area' => $area, 'fieldType' => ''];
+            }
+        }
+        if (!$subNames) {
+            $subNames = ['Sân 1'];
+            $subDetails = [['name' => 'Sân 1', 'area' => $area, 'fieldType' => '']];
+        }
+
         $fields = [
-            'name' => $name, 'sport' => $sport, 'sport_label' => sport_label($sport), 'area' => in_str('area'), 'address' => in_str('address'),
+            'name' => $name, 'sport' => $sport, 'sport_label' => sport_label($sport), 'area' => $area, 'address' => in_str('address'),
             'price_per_hour' => $price, 'peak_price' => $peak, 'price_bands' => j($bands),
             'price_note' => in_str('priceNote'), 'description' => in_str('description'),
             'highlights' => j(clean_list($d['highlights'] ?? [])), 'facilities' => j(clean_list($d['facilities'] ?? [])),
             'images' => j($images), 'open_time' => $open, 'close_time' => $close,
             'weekly_hours' => !empty($d['weeklyHours']) && is_array($d['weeklyHours']) ? j($d['weeklyHours']) : null,
-            'field_types' => j(clean_list($d['fieldTypes'] ?? [])), 'sub_courts' => j(court_sub_courts_list(['subCourts' => $d['subCourts'] ?? []])), 'status' => in_array(in_str('status'), ['active', 'maintenance', 'paused'], true) ? in_str('status') : 'active',
+            'field_types' => j(clean_list($d['fieldTypes'] ?? [])), 'sub_courts' => j($subNames), 'sub_court_details' => j($subDetails), 'status' => in_array(in_str('status'), ['active', 'maintenance', 'paused'], true) ? in_str('status') : 'active',
             'note' => in_str('note'), 'map_query' => in_str('address'),
         ];
         if ($id) {
@@ -1230,6 +1267,19 @@ run_api([
             $id
         );
         return map_court(q_one('SELECT * FROM courts WHERE id = ?', [$id]));
+    },
+
+    'court_upload_images' => function () {
+        staff_need('courts');
+        $files = $_FILES['images'] ?? ($_FILES['court_images'] ?? []);
+        $saved = save_court_images($files, []);
+        if (!$saved) {
+            fail('Vui lòng chọn ít nhất 1 file ảnh hợp lệ (JPG, PNG, WEBP, GIF dưới 8MB).');
+        }
+        return [
+            'paths' => $saved,
+            'urls' => array_map('court_public_image_url', $saved),
+        ];
     },
 
     'court_status' => function () {
@@ -1837,17 +1887,7 @@ run_api([
 
     // ---------------- Lịch cố định ----------------
     'recurring_list' => function () {
-        $ids = my_court_ids();
-        if (!$ids) return [];
-        $rows = q_all('SELECT * FROM recurring_bookings WHERE court_id IN (' . in_list($ids) . ') ORDER BY created_at DESC', $ids);
-        return array_map(fn($r) => [
-            'id' => $r['id'], 'courtId' => $r['court_id'], 'courtName' => $r['court_name'],
-            'customerName' => $r['customer_name'], 'customerPhone' => $r['customer_phone'],
-            'weekdays' => jd($r['weekdays']), 'startSlot' => $r['start_slot'],
-            'durationMinutes' => (int) $r['duration_minutes'], 'startDate' => $r['start_date'],
-            'endDate' => $r['end_date'], 'pricePerSession' => (int) $r['price_per_session'],
-            'status' => $r['status'], 'note' => $r['note'], 'createdAt' => iso($r['created_at']),
-        ], $rows);
+        return my_recurring(my_court_ids());
     },
 
     'recurring_save' => function () {
@@ -1864,14 +1904,18 @@ run_api([
         $startDate = in_str('startDate') ?: date('Y-m-d');
         $endDate = in_str('endDate') ?: date('Y-m-d', strtotime('+30 days'));
         $price = in_int('pricePerSession') ?: (int) round($court['pricePerHour'] * ($duration / 60));
+        $subList = !empty($court['subCourts']) && is_array($court['subCourts']) ? $court['subCourts'] : ['Sân 1'];
+        $reqSub = in_str('subCourt');
+        $subCourt = ($reqSub !== '' && in_array($reqSub, $subList, true)) ? $reqSub : $subList[0];
         $id = in_str('id');
         if ($id) {
-            q('UPDATE recurring_bookings SET court_id=?, court_name=?, customer_name=?, customer_phone=?, weekdays=?, start_slot=?, duration_minutes=?, start_date=?, end_date=?, price_per_session=?, note=? WHERE id=? AND owner_id=?',
-                [$court['id'], $court['name'], $name, in_str('customerPhone'), j($weekdays), $startSlot, $duration, $startDate, $endDate, $price, in_str('note'), $id, $OWNER['id']]);
+            q('UPDATE recurring_bookings SET court_id=?, court_name=?, sub_court=?, customer_name=?, customer_phone=?, weekdays=?, start_slot=?, duration_minutes=?, start_date=?, end_date=?, price_per_session=?, note=? WHERE id=? AND owner_id=?',
+                [$court['id'], $court['name'], $subCourt, $name, in_str('customerPhone'), j($weekdays), $startSlot, $duration, $startDate, $endDate, $price, in_str('note'), $id, $OWNER['id']]);
         } else {
-            q('INSERT INTO recurring_bookings (id, court_id, court_name, owner_id, customer_id, customer_name, customer_phone, weekdays, start_slot, duration_minutes, start_date, end_date, price_per_session, status, note) VALUES (?,?,?,?,NULL,?,?,?,?,?,?,?,?,?,?)',
-                [uid('rec-'), $court['id'], $court['name'], $OWNER['id'], $name, in_str('customerPhone'), j($weekdays), $startSlot, $duration, $startDate, $endDate, $price, 'active', in_str('note')]);
+            q('INSERT INTO recurring_bookings (id, court_id, court_name, sub_court, owner_id, customer_id, customer_name, customer_phone, weekdays, start_slot, duration_minutes, start_date, end_date, price_per_session, status, note) VALUES (?,?,?,?,?,NULL,?,?,?,?,?,?,?,?,?,?)',
+                [uid('rec-'), $court['id'], $court['name'], $subCourt, $OWNER['id'], $name, in_str('customerPhone'), j($weekdays), $startSlot, $duration, $startDate, $endDate, $price, 'active', in_str('note')]);
         }
+        ws_emit_slots($startDate, (string) $court['id'], 'recurring_updated');
         return true;
     },
 
@@ -1881,9 +1925,10 @@ run_api([
         if (!$ids) fail('Bạn chưa có sân nào để quản lý lịch cố định.');
         $status = in_str('status');
         if (!in_array($status, ['active', 'paused', 'cancelled'], true)) fail('Trạng thái không hợp lệ.');
-        $row = q_one('SELECT id FROM recurring_bookings WHERE id = ? AND court_id IN (' . in_list($ids) . ')', array_merge([in_str('id')], $ids));
+        $row = q_one('SELECT id, court_id, start_date FROM recurring_bookings WHERE id = ? AND court_id IN (' . in_list($ids) . ')', array_merge([in_str('id')], $ids));
         if (!$row) fail('Không tìm thấy lịch cố định thuộc sân của bạn.');
         q('UPDATE recurring_bookings SET status = ? WHERE id = ?', [$status, $row['id']]);
+        ws_emit_slots((string) ($row['start_date'] ?: date('Y-m-d')), (string) $row['court_id'], 'recurring_updated');
         return true;
     },
 

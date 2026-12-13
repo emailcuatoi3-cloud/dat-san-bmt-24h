@@ -16,7 +16,7 @@ if (!$court) {
     return;
 }
 
-$gallery = array_values(array_filter([$court['images'][0] ?? '', $court['images'][1] ?? '', FACILITY_IMAGES[0], FACILITY_IMAGES[1]]));
+$gallery = array_values(array_unique(array_filter(array_merge($court['images'] ?: [], [FACILITY_IMAGES[0], FACILITY_IMAGES[1]]))));
 $related = array_values(array_slice(array_filter(public_courts(), fn($c) => $c['sport'] === $court['sport'] && $c['id'] !== $court['id']), 0, 3));
 $bands = $court['priceBands'] ?: [['id' => 'all', 'label' => 'Cả ngày', 'shortLabel' => 'Cả ngày', 'start' => $court['openTime'], 'end' => $court['closeTime'], 'price' => $court['pricePerHour']]];
 $step = $court['fieldPriceStep'] ?? ($court['sport'] === 'football' ? 140000 : 30000);

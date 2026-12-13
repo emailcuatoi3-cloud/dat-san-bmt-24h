@@ -704,7 +704,7 @@ run_api([
                     '/chu-san?tab=bookings',
                     'ow_new:' . $bookingCode,
                     'owner',
-                    ['ownerPref' => 'new_booking', 'kind' => 'new_booking', 'bookingId' => $id, 'bookingCode' => $bookingCode]
+                    ['ownerPref' => 'new_booking', 'kind' => 'new_booking', 'bookingId' => $id, 'bookingCode' => $bookingCode, 'courtId' => $court['id']]
                 );
             }
             $custUid = $u ? (int) $u['id'] : resolve_booking_customer_id($created);
@@ -720,15 +720,6 @@ run_api([
                     ['kind' => 'booking_created', 'bookingId' => $id, 'bookingCode' => $bookingCode]
                 );
             }
-            notify_admins(
-                'Đơn đặt sân mới #' . $bookingCode,
-                "{$name} vừa đặt {$court['name']} lúc {$start} ngày " . date('d/m/Y', strtotime($date)) . ' (' . money($total) . ').',
-                'booking',
-                '/quan-tri?tab=bookings',
-                'adm_new:' . $bookingCode,
-                ['kind' => 'new_booking', 'bookingId' => $id, 'bookingCode' => $bookingCode],
-                'bookings'
-            );
             ws_emit_booking($court['id'], $date, $bookingCode, 'pending', 'unpaid', 'booking_created');
             @send_booking_request_email($created);
             @send_owner_booking_email($created, 'new_booking');
@@ -782,18 +773,9 @@ run_api([
                 '/chu-san?tab=bookings',
                 'ow_claim:' . $b['code'],
                 'owner',
-                ['kind' => 'deposit_claimed', 'bookingId' => $b['id'], 'bookingCode' => $b['code']]
+                ['kind' => 'deposit_claimed', 'bookingId' => $b['id'], 'bookingCode' => $b['code'], 'courtId' => $b['court_id']]
             );
         }
-        notify_admins(
-            'Khách báo chuyển cọc #' . $b['code'],
-            ($b['customer_name'] ?: 'Khách') . ' báo đã chuyển khoản đơn tại ' . ($b['court_name'] ?: 'sân thể thao') . '.',
-            'payment',
-            '/quan-tri?tab=bookings',
-            'adm_claim:' . $b['code'],
-            ['kind' => 'deposit_claimed', 'bookingId' => $b['id'], 'bookingCode' => $b['code']],
-            'payments'
-        );
         ws_emit_booking($b['court_id'], $b['booking_date'], $b['code'], $b['status'], 'deposit_claimed', 'payment_claimed');
         return ['autoConfirmSeconds' => AUTO_CONFIRM_SECONDS];
     },
@@ -846,18 +828,9 @@ run_api([
                 '/chu-san?tab=bookings',
                 'ow_cancel:' . $row['code'],
                 'owner',
-                ['ownerPref' => 'cancel', 'kind' => 'booking_cancelled', 'bookingId' => $id, 'bookingCode' => $row['code']]
+                ['ownerPref' => 'cancel', 'kind' => 'booking_cancelled', 'bookingId' => $id, 'bookingCode' => $row['code'], 'courtId' => $row['court_id']]
             );
         }
-        notify_admins(
-            'Khách hủy giữ sân #' . $row['code'],
-            ($row['customer_name'] ?: 'Khách') . ' đã hủy yêu cầu đặt tại ' . ($row['court_name'] ?: 'sân thể thao') . '.',
-            'booking',
-            '/quan-tri?tab=bookings',
-            'adm_cancel:' . $row['code'],
-            ['kind' => 'booking_cancelled', 'bookingId' => $id, 'bookingCode' => $row['code']],
-            'bookings'
-        );
         ws_emit_booking($row['court_id'], $row['booking_date'], $row['code'], 'cancelled', $row['payment_status'], 'booking_cancelled');
         $updated = booking_by_code($row['code']);
         if ($updated) {

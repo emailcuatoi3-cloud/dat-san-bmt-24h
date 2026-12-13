@@ -5,8 +5,9 @@ import { api, esc, toast, confirmBox, setBusy, formData, on, statusBadge, emptyS
 import { subscribeSlots } from '../core/realtime.js';
 import { mountDashboardNotificationBell } from '../core/notificationCenter.js?v=20261212_03';
 import { openInvoiceModal, invoiceBadge, filterByDate, exportInvoices } from '../core/invoice.js';
-import { mountStatsDashboard } from '../core/statsDashboard.js?v=20261212_01';
+import { mountStatsDashboard } from '../core/statsDashboard.js?v=20261213_01';
 import { describeDiscount, describeConditions, promotionState } from '../lib/promotions.js';
+import { mountSubCourtsOption, mountCourtImagesOption } from '../lib/courtFormFields.js?v=20261213_01';
 import {
   PAGE, TODAY, main, actions, BTN, BTN_OUT, BTN_SM, BTN_SM_PRI, BTN_SM_DANGER, INPUT, LABEL, CARD,
   chip, statCard, sectionTitle, modal, slotText, dateText, longDate, money, sourceBadge,
@@ -182,9 +183,11 @@ function smoothLinePath(pts) {
   return d;
 }
 
-function landingChartHtml(days, mode, maxRev) {
+function landingChartHtml(days, mode, maxRev, metric = 'platform') {
   const list = days || [];
   if (!list.length) return '<p class="py-12 text-center text-sm text-foreground-500">Chưa có dữ liệu.</p>';
+  const fbKey = metric === 'gmv' ? 'footballRevenue' : 'footballPlatformRevenue';
+  const bmKey = metric === 'gmv' ? 'badmintonRevenue' : 'badmintonPlatformRevenue';
   const labelEvery = list.length > 14 ? Math.ceil(list.length / 7) : (list.length > 10 ? 2 : 1);
 
   const W = 680;
@@ -208,8 +211,8 @@ function landingChartHtml(days, mode, maxRev) {
     const gap = Math.min(3, slotW * 0.08);
     const bars = list.map((s, idx) => {
       const cx = padL + (idx + 0.5) * slotW;
-      const fb = s.footballRevenue || 0;
-      const bm = s.badmintonRevenue || 0;
+      const fb = s[fbKey] || 0;
+      const bm = s[bmKey] || 0;
       const hFb = fb > 0 ? Math.max(3, (fb / maxRev) * plotH) : 2;
       const hBm = bm > 0 ? Math.max(3, (bm / maxRev) * plotH) : 2;
       const isToday = s.date === TODAY;
@@ -221,15 +224,15 @@ function landingChartHtml(days, mode, maxRev) {
         ${show ? `<text x="${cx.toFixed(1)}" y="${H - 8}" text-anchor="middle" font-size="10" font-weight="${isToday ? '700' : '500'}" fill="${isToday ? '#FF7A41' : '#64748b'}">${s.date.slice(8)}/${s.date.slice(5, 7)}</text>` : ''}
       </g>`;
     }).join('');
-    return `<svg viewBox="0 0 ${W} ${H}" class="h-64 w-full overflow-visible select-none" role="img" aria-label="Biểu đồ cột doanh thu Bóng đá và Cầu lông">${gridLines}${bars}</svg>`;
+    return `<svg viewBox="0 0 ${W} ${H}" class="h-64 w-full overflow-visible select-none" role="img" aria-label="Biểu đồ doanh thu Bóng đá và Cầu lông">${gridLines}${bars}</svg>`;
   }
 
   const toPts = (key) => list.map((s, idx) => [
     padL + (idx / Math.max(1, list.length - 1)) * plotW,
     padT + plotH - (((s[key] || 0) / maxRev) * plotH),
   ]);
-  const fbPts = toPts('footballRevenue');
-  const bmPts = toPts('badmintonRevenue');
+  const fbPts = toPts(fbKey);
+  const bmPts = toPts(bmKey);
   const fbLine = smoothLinePath(fbPts);
   const bmLine = smoothLinePath(bmPts);
   const fbArea = fbPts.length ? `${fbLine} L ${fbPts[fbPts.length - 1][0].toFixed(1)},${padT + plotH} L ${fbPts[0][0].toFixed(1)},${padT + plotH} Z` : '';
@@ -280,95 +283,233 @@ function landingChartHtml(days, mode, maxRev) {
   </svg>`;
 }
 
-async function renderOverview() {
-  const f = filter('overview', { range: '30d', mode: 'line' });
-  const cacheKey = `overview_${f.range}`;
-  if (!C[cacheKey]) {
-    main().innerHTML = `<div class="grid grid-cols-2 gap-4 lg:grid-cols-4">${Array(4).fill('<div class="h-24 animate-pulse rounded-xl bg-white border border-background-200"></div>').join('')}</div><div class="mt-5 h-72 animate-pulse rounded-xl bg-white border border-background-200"></div>`;
+async function openQuickPayoutModal(preselectedOwnerId = 0) {
+  let data;
+  try {
+    data = await get('payouts', 'payouts');
+  } catch (err) {
+    return toast(err.message, 'error');
   }
-  const d = await get(cacheKey, 'overview', { range: f.range });
+  const owners = data.owners || [];
+  if (!owners.length) return toast('Chưa có chủ sân nào để tạo phiếu đối soát.', 'error');
+  const selectedOwner = owners.find((o) => Number(o.id) === Number(preselectedOwnerId)) || owners[0];
+  const m = modal('Tạo phiếu đối soát chuyển tiền chủ sân', `<form id="ov-po-form" class="space-y-3">
+    <div><label class="${LABEL}">Chủ sân</label><select name="ownerId" class="${INPUT}">${owners.map((o) => `<option value="${o.id}" data-rev="${o.onlineRevenue}" ${Number(o.id) === Number(selectedOwner.id) ? 'selected' : ''}>${esc(o.name)} (Online: ${money(o.onlineRevenue)})</option>`).join('')}</select></div>
+    <div class="grid grid-cols-2 gap-3">
+      <div><label class="${LABEL}">Kỳ đối soát</label><input name="periodLabel" data-i18n-value value="Tháng ${TODAY.slice(5, 7)}/${TODAY.slice(0, 4)}" class="${INPUT}"></div>
+      <div><label class="${LABEL}">Phí nền tảng (%)</label><input type="number" name="commissionRate" min="0" max="50" value="5" class="${INPUT}"></div>
+    </div>
+    <div><label class="${LABEL}">Doanh thu đối soát (đ)</label><input type="number" name="grossAmount" min="10000" step="10000" value="${selectedOwner?.onlineRevenue || 1000000}" class="${INPUT}"></div>
+    <div><label class="${LABEL}">Ghi chú</label><input name="note" class="${INPUT}" placeholder="Số tài khoản nhận, mã giao dịch..."></div>
+  </form>`, `<button type="button" data-close class="${BTN_OUT}">Hủy</button><button type="button" data-ok class="${BTN}">Tạo phiếu đối soát</button>`, 'max-w-lg');
+  const sel = m.el.querySelector('[name=ownerId]');
+  sel.onchange = () => { m.el.querySelector('[name=grossAmount]').value = sel.selectedOptions[0]?.dataset.rev || 0; };
+  m.el.querySelector('[data-ok]').onclick = async () => {
+    const fd = formData(m.el.querySelector('#ov-po-form'));
+    const ok = await run(api('admin', 'payout_create', { ...fd, ownerId: Number(fd.ownerId), grossAmount: Number(fd.grossAmount), commissionRate: Number(fd.commissionRate) }), 'Đã tạo phiếu đối soát.', 'payouts');
+    if (ok) {
+      delete C.overview_7d; delete C.overview_30d; delete C.overview_month;
+      m.close();
+      render();
+    }
+  };
+}
+
+async function renderOverview() {
+  const f = filter('overview', { range: '30d', from: '', to: TODAY, mode: 'line', metric: 'platform' });
+  const cacheKey = f.range === 'custom' ? `overview_custom_${f.from || 'auto'}_${f.to || TODAY}` : `overview_${f.range}`;
+  const existingPanel = main().querySelector('#ov-chart-panel');
+  const existingControls = main().querySelector('#ov-chart-controls');
+  const savedScrollY = window.scrollY;
+  const savedCtrlTop = existingControls ? existingControls.getBoundingClientRect().top : null;
+  if (!C[cacheKey]) {
+    if (existingPanel) {
+      existingPanel.style.opacity = '0.6';
+      const spinIco = main().querySelector('#ov-refresh i');
+      if (spinIco) spinIco.classList.add('animate-spin');
+    } else {
+      main().innerHTML = `<div class="grid grid-cols-2 gap-4 lg:grid-cols-4">${Array(4).fill('<div class="h-24 animate-pulse rounded-xl bg-white border border-background-200"></div>').join('')}</div><div class="mt-5 h-72 animate-pulse rounded-xl bg-white border border-background-200"></div>`;
+    }
+  }
+  const ovParams = f.range === 'custom' ? { range: 'custom', from: f.from, to: f.to } : { range: f.range };
+  const d = await get(cacheKey, 'overview', ovParams);
   const t = d.totals;
   const p = d.period || {};
   const pp = d.prevPeriod || {};
+  const plat = d.platform || {};
+  const live = d.liveSummary || { nowHour: '--:00', busy: 0, free: 0, blocked: 0, closed: 0 };
+  const liveOwners = d.liveOwners || [];
+  const commRate = Number(plat.commissionRate ?? 5);
   const days = d.days || [];
-  const rangeLabel = { '7d': '7 ngày', '30d': '30 ngày', month: 'Tháng này' }[f.range] || '30 ngày';
+  const curFrom = d.from || f.from || days[0]?.date || TODAY;
+  const curTo = d.to || f.to || days[days.length - 1]?.date || TODAY;
+  if (!f.from) f.from = curFrom;
+  if (!f.to) f.to = curTo;
+  const rangeLabel = f.range === 'custom'
+    ? `${dateText(curFrom)} – ${dateText(curTo)}`
+    : ({ '7d': '7 ngày', '30d': '30 ngày', month: 'Tháng này' }[f.range] || '30 ngày');
+  const canAcc = PAGE.access.allowed.includes('accounts');
+  const canCourts = PAGE.access.allowed.includes('courts');
+  const canBook = PAGE.access.allowed.includes('bookings');
+  const canPay = PAGE.access.allowed.includes('payments');
+  const canRep = PAGE.access.allowed.includes('reports');
 
-  actions().innerHTML = `
-    <div class="inline-flex rounded-lg border border-background-200 bg-white p-1">
-      ${[['line', 'ri-line-chart-line', 'Đường xu hướng'], ['combo', 'ri-funds-line', 'Kết hợp'], ['bar', 'ri-bar-chart-fill', 'Biểu đồ cột']].map(([m, ic, lb]) =>
-        `<button type="button" data-ov-mode="${m}" class="cursor-pointer rounded-md px-2.5 py-1.5 text-xs font-semibold transition-colors ${f.mode === m ? 'bg-primary-500 text-white shadow-sm' : 'text-foreground-600 hover:bg-background-100'}"><i class="${ic} mr-1"></i>${lb}</button>`
-      ).join('')}
-    </div>
-    <div class="inline-flex rounded-lg border border-background-200 bg-white p-1">
-      ${[['7d', '7 ngày'], ['30d', '30 ngày'], ['month', 'Tháng này']].map(([k, lb]) =>
-        `<button type="button" data-ov-range="${k}" class="cursor-pointer rounded-md px-2.5 py-1.5 text-xs font-semibold transition-colors ${f.range === k ? 'bg-primary-500 text-white shadow-sm' : 'text-foreground-600 hover:bg-background-100'}">${lb}</button>`
-      ).join('')}
-    </div>
-    <button type="button" id="ov-refresh" class="${BTN_OUT} !px-3 !py-1.5 text-xs font-semibold" title="Làm mới dữ liệu"><i class="ri-refresh-line"></i></button>`;
+  actions().innerHTML = '';
 
-  const fbRev = p.footballRevenue || 0;
-  const bmRev = p.badmintonRevenue || 0;
-  const sumSportRev = Math.max(1, fbRev + bmRev);
-  const fbPct = Math.round((fbRev / sumSportRev) * 100);
-  const bmPct = Math.max(0, 100 - fbPct);
+  const onlineRev = p.onlineRevenue || 0;
+  const counterRev = p.counterRevenue || 0;
+  const sumChannel = Math.max(1, onlineRev + counterRev);
+  const onlinePct = Math.round((onlineRev / sumChannel) * 100);
+  const counterPct = Math.max(0, 100 - onlinePct);
   const avgPerOrder = (p.completed || 0) > 0 ? Math.round((p.revenue || 0) / p.completed) : 0;
-  const maxRev = Math.max(300000, ...days.map((x) => Math.max(x.footballRevenue || 0, x.badmintonRevenue || 0)));
+  const maxRev = f.metric === 'gmv'
+    ? Math.max(300000, ...days.map((x) => Math.max(x.footballRevenue || 0, x.badmintonRevenue || 0)))
+    : Math.max(30000, ...days.map((x) => Math.max(x.footballPlatformRevenue || 0, x.badmintonPlatformRevenue || 0)));
   const lvl = { info: 'bg-secondary-500', success: 'bg-primary-500', warning: 'bg-accent-400', danger: 'bg-accent-600' };
   const issueCount = (t.openReports || 0) + (t.pendingReviews || 0) + (t.openContacts || 0);
+  const pendingTotalAlert = (t.pendingOwnerRequests || 0) + (t.pendingCourts || 0) + (plat.pendingPayoutCount || 0) + (d.statuses.pending || 0);
+  const peakSorted = [...(d.peakHours || [])].sort((a, b) => Number(b.count || 0) - Number(a.count || 0));
+  const maxPeakCnt = Math.max(1, ...(d.peakHours || []).map((x) => Number(x.count || 0)));
 
   main().innerHTML = `
+  <!-- Thanh tác vụ nhanh (Quick Actions giống bên Chủ sân) -->
+  <div class="mb-5 flex flex-wrap items-center gap-2 rounded-lg border border-background-200 bg-white p-3">
+    <span class="mr-1 text-xs font-bold uppercase tracking-wider text-foreground-500"><i class="ri-flashlight-line text-accent-500"></i> Thao tác nhanh:</span>
+    ${canAcc ? `<button type="button" id="ov-qa-add-owner" class="${BTN_SM_PRI}"><i class="ri-user-add-line"></i>Thêm chủ sân / TK</button>` : ''}
+    ${canPay ? `<button type="button" id="ov-qa-payout" class="${BTN_SM}"><i class="ri-exchange-dollar-line text-primary-600"></i>Tạo phiếu đối soát</button>` : ''}
+    ${canAcc ? `<a href="?tab=accounts&sub=owners" class="${BTN_SM}"><i class="ri-store-2-line text-accent-600"></i>Duyệt chủ sân (${t.pendingOwnerRequests || 0})</a>` : ''}
+    ${canCourts ? `<a href="?tab=courts" class="${BTN_SM}"><i class="ri-football-line text-primary-600"></i>Duyệt sân (${t.pendingCourts || 0})</a>` : ''}
+    ${canBook ? `<a href="?tab=bookings" class="${BTN_SM}"><i class="ri-calendar-check-line text-secondary-600"></i>Đơn chờ duyệt (${d.statuses.pending || 0})</a>` : ''}
+    ${canRep ? `<a href="?tab=reports" class="${BTN_SM}"><i class="ri-bar-chart-2-line text-foreground-600"></i>Báo cáo khung giờ</a>` : ''}
+  </div>
+
+  ${pendingTotalAlert > 0 ? `
+    <div class="mb-5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-accent-300 bg-accent-50 px-4 py-2.5 text-xs text-accent-900">
+      <div class="flex items-center gap-2">
+        <i class="ri-notification-3-line text-base text-accent-600"></i>
+        <span>Hệ thống đang có <b>${d.statuses.pending || 0} đơn đặt sân</b>, <b>${plat.pendingPayoutCount || 0} phiếu đối soát</b>, <b>${t.pendingOwnerRequests || 0} ĐK chủ sân</b> và <b>${t.pendingCourts || 0} sân mới</b> chờ Admin xử lý ngay bên dưới.</span>
+      </div>
+      <a href="#ov-action-queues" class="font-bold underline hover:text-accent-700">Xử lý ngay ↓</a>
+    </div>` : ''}
+
+  <!-- Trạng thái toàn hệ thống trực tiếp lúc này (Realtime) -->
+  <section class="${CARD} mb-5 p-4">
+    <div class="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-background-200 pb-3">
+      <div>
+        <h3 class="flex items-center gap-2 font-heading text-sm font-bold text-foreground-950">
+          <span class="relative flex h-2.5 w-2.5">
+            <span class="absolute inline-flex h-full w-full animate-ping rounded-full bg-primary-400 opacity-75"></span>
+            <span class="relative inline-flex h-2.5 w-2.5 rounded-full bg-primary-500"></span>
+          </span>
+          Trạng thái toàn hệ thống lúc này (${esc(live.nowHour)})
+        </h3>
+        <p class="mt-0.5 text-xs text-foreground-500">Theo dõi trực tiếp tình trạng hoạt động từng chủ sân đối tác, số sân đang có khách, trống hoặc bảo trì</p>
+      </div>
+      <div class="flex flex-wrap items-center gap-3 text-xs text-foreground-700">
+        <span class="inline-flex items-center gap-1"><span class="h-2 w-2 rounded-full bg-primary-500"></span> Có khách (${live.busy || 0})</span>
+        <span class="inline-flex items-center gap-1"><span class="h-2 w-2 rounded-full bg-secondary-500"></span> Sẵn sàng (${live.free || 0})</span>
+        <span class="inline-flex items-center gap-1"><span class="h-2 w-2 rounded-full bg-accent-500"></span> Bảo trì/Khóa (${live.blocked || 0})</span>
+        <span class="inline-flex items-center gap-1"><span class="h-2 w-2 rounded-full bg-background-300"></span> Đóng/Ngưng (${live.closed || 0})</span>
+      </div>
+    </div>
+    <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 ${liveOwners.length >= 3 ? 'lg:grid-cols-3' : ''}">
+      ${liveOwners.map((ow) => `
+        <div class="rounded-lg border ${ow.busyNow > 0 ? 'border-primary-200 bg-primary-50/70' : 'border-background-200 bg-background-50'} p-3.5">
+          <div class="flex items-start justify-between gap-2">
+            <div class="min-w-0">
+              <p class="truncate text-sm font-bold text-foreground-950">${esc(ow.name)}</p>
+              <p class="truncate text-[11px] text-foreground-500">Chủ sân: ${esc(ow.ownerName)} · ${ow.activeCourts}/${ow.totalCourts} sân mở</p>
+            </div>
+            <span class="shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${ow.busyNow > 0 ? 'bg-primary-100 text-primary-800' : (ow.status === 'active' ? 'bg-secondary-100 text-secondary-800' : 'bg-accent-100 text-accent-800')}">${ow.busyNow > 0 ? `${ow.busyNow} sân đang đá` : (ow.status === 'active' ? 'Sẵn sàng' : 'Tạm khóa')}</span>
+          </div>
+          <div class="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-foreground-600">
+            <span><b class="text-primary-700">${ow.busyNow}</b> có khách</span>
+            <span><b class="text-secondary-700">${ow.freeNow}</b> trống</span>
+            <span><b class="text-accent-700">${ow.blockedNow}</b> khóa</span>
+            <span class="ml-auto font-semibold text-foreground-800">Hôm nay: ${ow.todayBookings} đơn · <b class="text-primary-700">+${money(ow.todayPlatformRevenue)}</b> phí</span>
+          </div>
+          ${(ow.activeMatches || []).length ? `
+            <div class="mt-2 space-y-1">
+              ${ow.activeMatches.map((m) => `<p class="truncate rounded bg-white px-2 py-1 text-[11px] text-primary-800 border border-primary-200"><i class="ri-play-circle-fill mr-1"></i><b>${esc(m.courtName)}</b> (${esc(m.timeRange)}) · ${esc(m.customerName)}</p>`).join('')}
+            </div>` : ''}
+          <div class="mt-3 flex flex-wrap gap-1.5">
+            ${canCourts ? `<a href="?tab=courts" class="${BTN_SM} flex-1 justify-center !py-1 !text-xs"><i class="ri-football-line"></i>Xem sân</a>` : ''}
+            ${canPay ? `<button type="button" data-ov-payout-owner="${ow.id}" class="${BTN_SM_PRI} flex-1 justify-center !py-1 !text-xs"><i class="ri-exchange-dollar-line"></i>Đối soát</button>` : ''}
+            ${canAcc ? `<a href="?tab=accounts&sub=owners" class="${BTN_SM} !py-1 !text-xs" title="Chi tiết chủ sân"><i class="ri-user-settings-line"></i></a>` : ''}
+          </div>
+        </div>`).join('') || '<p class="col-span-2 py-4 text-center text-xs text-foreground-500">Chưa có chủ sân nào trong hệ thống.</p>'}
+    </div>
+  </section>
+
+  <!-- 4 thẻ KPI trọng tâm của Admin -->
   <div class="grid grid-cols-2 gap-4 lg:grid-cols-4">
-    <a href="?tab=payments" class="${CARD} p-4 transition-all hover:-translate-y-0.5 hover:border-primary-300">
-      <div class="flex items-center justify-between text-xs text-foreground-500">
-        <span>Doanh thu ${rangeLabel}</span>
-        <i class="ri-money-dollar-circle-line text-base text-primary-600"></i>
+    <a href="?tab=payments&sub=payouts" class="${CARD} p-4 transition-all hover:-translate-y-0.5 hover:border-primary-300">
+      <div class="flex items-center justify-between gap-2 text-xs text-foreground-500">
+        <span>Doanh thu Admin (${rangeLabel})</span>
+        <span class="rounded-full bg-primary-50 px-2 py-0.5 text-[10px] font-bold text-primary-700">Phí ${commRate}%</span>
       </div>
-      <p class="mt-2 font-heading text-2xl font-extrabold text-foreground-950">${money(p.revenue || 0)}</p>
+      <p class="mt-2 font-heading text-2xl font-extrabold text-primary-700">${money(p.platformRevenue || 0)}</p>
       <div class="mt-1.5 flex items-center justify-between gap-2 text-xs text-foreground-500">
-        <span>Tháng: ${shortMoney(t.monthRevenue)}</span>${growthBadge(p.revenue || 0, pp.revenue || 0)}
+        <span>Đã thu đối soát: <b class="text-foreground-800">${shortMoney(plat.settledCommission || 0)}</b></span>${growthBadge(p.platformRevenue || 0, pp.platformRevenue || 0)}
       </div>
+      <p class="mt-1 truncate text-[11px] text-foreground-500">Từ ${shortMoney(onlineRev)} đơn online · GMV sàn ${shortMoney(p.revenue || 0)}</p>
+    </a>
+
+    <a href="?tab=accounts&sub=owners" class="${CARD} p-4 transition-all hover:-translate-y-0.5 hover:border-primary-300">
+      <div class="flex items-center justify-between gap-2 text-xs text-foreground-500">
+        <span>Số chủ sân đối tác</span>
+        <i class="ri-store-2-line text-base text-primary-600"></i>
+      </div>
+      <p class="mt-2 font-heading text-2xl font-extrabold text-foreground-950">${t.owners || 0} chủ sân</p>
+      <div class="mt-1.5 flex items-center justify-between gap-2 text-xs text-foreground-500">
+        <span>${t.activeCourts}/${t.courts} sân hoạt động</span>
+        <span class="inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold ${(t.pendingOwnerRequests || 0) > 0 ? 'bg-accent-50 text-accent-700' : 'bg-primary-50 text-primary-700'}">${(t.pendingOwnerRequests || 0) > 0 ? `${t.pendingOwnerRequests} ĐK chờ duyệt` : `${t.activeOwners ?? t.owners ?? 0} đang mở`}</span>
+      </div>
+      <p class="mt-1 truncate text-[11px] text-foreground-500">${t.pendingCourts || 0} sân chờ duyệt · ${t.suspendedOwners || 0} chủ sân tạm khóa</p>
+    </a>
+
+    <a href="?tab=accounts" class="${CARD} p-4 transition-all hover:-translate-y-0.5 hover:border-primary-300">
+      <div class="flex items-center justify-between gap-2 text-xs text-foreground-500">
+        <span>Khách hàng hệ thống</span>
+        <i class="ri-user-3-line text-base text-primary-600"></i>
+      </div>
+      <p class="mt-2 font-heading text-2xl font-extrabold text-foreground-950">${t.customers || 0} khách</p>
+      <div class="mt-1.5 flex items-center justify-between gap-2 text-xs text-foreground-500">
+        <span>+${t.newCustomers ?? t.newUsers ?? 0} mới (${rangeLabel})</span>${growthBadge(t.newCustomers ?? t.newUsers ?? 0, t.prevNewCustomers ?? t.prevNewUsers ?? 0)}
+      </div>
+      <p class="mt-1 truncate text-[11px] text-foreground-500">Tổng ${t.users} TK (${t.owners || 0} chủ sân · ${t.admins || 0} admin)</p>
     </a>
 
     <a href="?tab=bookings" class="${CARD} p-4 transition-all hover:-translate-y-0.5 hover:border-primary-300">
-      <div class="flex items-center justify-between text-xs text-foreground-500">
-        <span>Tổng đơn hợp lệ</span>
-        <i class="ri-calendar-check-line text-base text-primary-600"></i>
+      <div class="flex items-center justify-between gap-2 text-xs text-foreground-500">
+        <span>Đơn qua sàn (${rangeLabel})</span>
+        <i class="ri-calendar-check-line text-base text-accent-500"></i>
       </div>
       <p class="mt-2 font-heading text-2xl font-extrabold text-foreground-950">${p.completed || 0} đơn</p>
       <div class="mt-1.5 flex items-center justify-between gap-2 text-xs text-foreground-500">
-        <span>${d.statuses.pending || 0} chờ duyệt · Tổng ${p.bookings || 0}</span>${growthBadge(p.bookings || 0, pp.bookings || 0)}
+        <span>Online ${onlinePct}% · ${d.statuses.pending || 0} chờ duyệt</span>${growthBadge(p.bookings || 0, pp.bookings || 0)}
       </div>
-    </a>
-
-    <div class="${CARD} p-4">
-      <div class="flex items-center justify-between text-xs text-foreground-500">
-        <span>Trung bình / đơn</span>
-        <i class="ri-scales-3-line text-base text-primary-600"></i>
-      </div>
-      <p class="mt-2 font-heading text-2xl font-extrabold text-foreground-950">${money(avgPerOrder)}</p>
-      <p class="mt-1.5 text-xs text-foreground-500">Hoàn thành ${t.completionRate ?? 0}% · ${t.avgRating || '—'}★</p>
-    </div>
-
-    <a href="?tab=courts" class="${CARD} p-4 transition-all hover:-translate-y-0.5 hover:border-primary-300">
-      <div class="flex items-center justify-between text-xs text-foreground-500">
-        <span>Bóng đá / Cầu lông</span>
-        <i class="ri-football-line text-base text-accent-500"></i>
-      </div>
-      <p class="mt-2 font-heading text-2xl font-extrabold text-foreground-950">${fbPct}% / ${bmPct}%</p>
-      <p class="mt-1.5 truncate text-xs text-foreground-500">${shortMoney(fbRev)} · ${shortMoney(bmRev)} (${t.activeCourts}/${t.courts} sân)</p>
+      <p class="mt-1 truncate text-[11px] text-foreground-500">GMV ${shortMoney(p.revenue || 0)} · TB ${shortMoney(avgPerOrder)}/đơn · Hủy ${p.cancelled || 0}</p>
     </a>
   </div>
 
   <div class="mt-5 grid grid-cols-1 gap-5 lg:grid-cols-[1.6fr_1fr]">
-    <div class="rounded-2xl border border-background-200 bg-white p-5 md:p-6">
-      <div class="flex flex-wrap items-center justify-between gap-2">
+    <div id="ov-chart-panel" class="rounded-2xl border border-background-200 bg-white p-5 md:p-6">
+      <div class="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h3 class="font-heading text-base font-bold text-foreground-950">Biểu đồ doanh thu Bóng đá &amp; Cầu lông (${rangeLabel})</h3>
-          <p class="text-xs text-foreground-500">Tách riêng 2 bộ môn · Di chuột lên điểm dữ liệu hoặc cột để xem chi tiết</p>
+          <h3 class="font-heading text-base font-bold text-foreground-950">${f.metric === 'gmv' ? `Biểu đồ GMV toàn hệ thống (${rangeLabel})` : `Biểu đồ doanh thu Admin thu được (${rangeLabel})`}</h3>
+          <p class="text-xs text-foreground-500">${f.metric === 'gmv' ? 'Tổng giá trị đơn đặt sân toàn sàn (bao gồm doanh thu chủ sân)' : `Phí nền tảng ${commRate}% thu từ đơn đặt online · Tách Bóng đá & Cầu lông`}</p>
         </div>
-        <div class="flex items-center gap-4 text-[11px] font-semibold text-foreground-600">
-          <span class="inline-flex items-center gap-1.5"><span class="h-2.5 w-2.5 rounded-full" style="background:#0B9664"></span>Bóng đá</span>
-          <span class="inline-flex items-center gap-1.5"><span class="h-2.5 w-2.5 rounded-full" style="background:#FF7A41"></span>Cầu lông</span>
+        <div class="flex flex-wrap items-center gap-3">
+          <div class="inline-flex rounded-lg border border-background-200 bg-background-50 p-0.5 text-[11px]">
+            ${[['platform', 'Phí sàn Admin'], ['gmv', 'GMV toàn sàn']].map(([mk, ml]) =>
+              `<button type="button" data-ov-metric="${mk}" class="cursor-pointer rounded-md px-2 py-1 font-semibold transition-colors ${f.metric === mk ? 'bg-primary-500 text-white shadow-sm' : 'text-foreground-600 hover:text-foreground-900'}">${ml}</button>`
+            ).join('')}
+          </div>
+          <div class="flex items-center gap-3 text-[11px] font-semibold text-foreground-600">
+            <span class="inline-flex items-center gap-1.5"><span class="h-2.5 w-2.5 rounded-full" style="background:#0B9664"></span>Bóng đá</span>
+            <span class="inline-flex items-center gap-1.5"><span class="h-2.5 w-2.5 rounded-full" style="background:#FF7A41"></span>Cầu lông</span>
+          </div>
         </div>
       </div>
 
@@ -378,61 +519,201 @@ async function renderOverview() {
           <p id="ov-tt-money" class="mt-0.5 font-extrabold text-primary-600"></p>
           <p id="ov-tt-meta" class="text-[11px] text-foreground-500"></p>
         </div>
-        <div class="w-full">${landingChartHtml(days, f.mode, maxRev)}</div>
+        <div class="w-full">${landingChartHtml(days, f.mode, maxRev, f.metric)}</div>
       </div>
+
+      <div id="ov-chart-controls" class="mt-4 flex flex-wrap items-center justify-between gap-2.5 border-t border-background-200 pt-3.5">
+        <div class="inline-flex rounded-lg border border-background-200 bg-background-50 p-1">
+          ${[['line', 'ri-line-chart-line', 'Đường xu hướng'], ['combo', 'ri-funds-line', 'Kết hợp'], ['bar', 'ri-bar-chart-fill', 'Biểu đồ cột']].map(([m, ic, lb]) =>
+            `<button type="button" data-ov-mode="${m}" class="cursor-pointer rounded-md px-2.5 py-1.5 text-xs font-semibold transition-colors ${f.mode === m ? 'bg-primary-500 text-white shadow-sm' : 'text-foreground-600 hover:bg-background-100'}"><i class="${ic} mr-1"></i>${lb}</button>`
+          ).join('')}
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <div class="inline-flex flex-wrap rounded-lg border border-background-200 bg-background-50 p-1">
+            ${[['7d', '7 ngày'], ['30d', '30 ngày'], ['month', 'Tháng này'], ['custom', 'Tùy chỉnh ngày']].map(([k, lb]) =>
+              `<button type="button" data-ov-range="${k}" class="cursor-pointer rounded-md px-2.5 py-1.5 text-xs font-semibold transition-colors ${f.range === k ? 'bg-primary-500 text-white shadow-sm' : 'text-foreground-600 hover:bg-background-100'}">${k === 'custom' ? '<i class="ri-calendar-event-line mr-1"></i>' : ''}${lb}</button>`
+            ).join('')}
+          </div>
+          <button type="button" id="ov-refresh" class="${BTN_OUT} !px-3 !py-1.5 text-xs font-semibold" title="Làm mới dữ liệu"><i class="ri-refresh-line"></i></button>
+        </div>
+      </div>
+      ${f.range === 'custom' ? `
+        <form id="ov-custom-range" class="mt-2.5 flex flex-wrap items-center justify-end gap-2 rounded-lg border border-background-200 bg-background-50 px-3 py-2 text-xs">
+          <span class="font-semibold text-foreground-600">Khoảng ngày:</span>
+          <input type="date" id="ov-from" value="${esc(curFrom)}" class="${INPUT} !w-auto !py-1 !px-2 !text-xs">
+          <span class="text-foreground-400">→</span>
+          <input type="date" id="ov-to" value="${esc(curTo)}" class="${INPUT} !w-auto !py-1 !px-2 !text-xs">
+          <button type="submit" class="${BTN_SM_PRI}"><i class="ri-check-line"></i>Áp dụng</button>
+        </form>` : ''}
     </div>
 
     <div class="flex flex-col gap-5">
       <div class="rounded-2xl border border-background-200 bg-white p-5">
-        <h3 class="font-heading text-base font-bold text-foreground-950">Cơ cấu doanh thu theo bộ môn</h3>
-        <div class="mt-4 flex h-3.5 overflow-hidden rounded-full bg-background-200">
-          <div class="bg-primary-500 transition-all duration-500" style="width:${fbPct}%"></div>
-          <div class="bg-accent-500 transition-all duration-500" style="width:${bmPct}%"></div>
+        <div class="flex items-center justify-between gap-2">
+          <h3 class="font-heading text-base font-bold text-foreground-950">Dòng tiền Admin &amp; Đối soát</h3>
+          <a href="?tab=payments&sub=payouts" class="text-xs font-bold text-primary-600 hover:underline">Đối soát →</a>
         </div>
-        <div class="mt-4 space-y-2.5 text-xs">
-          <div class="flex items-center justify-between">
-            <span class="flex items-center gap-2 font-semibold text-foreground-800"><span class="h-2.5 w-2.5 rounded-full bg-primary-500"></span>Sân bóng đá (${p.footballCount || 0} đơn)</span>
-            <span class="font-bold text-primary-600">${money(fbRev)} (${fbPct}%)</span>
+        <div class="mt-3 grid grid-cols-2 gap-3 text-xs">
+          <div class="rounded-lg bg-primary-50/70 px-3 py-2.5 border border-primary-200">
+            <p class="text-[11px] text-foreground-500">Phí sàn tạm tính (${rangeLabel})</p>
+            <p class="mt-1 font-heading text-sm font-extrabold text-primary-700">${money(p.platformRevenue || 0)}</p>
           </div>
-          <div class="flex items-center justify-between">
-            <span class="flex items-center gap-2 font-semibold text-foreground-800"><span class="h-2.5 w-2.5 rounded-full bg-accent-500"></span>Sân cầu lông (${p.badmintonCount || 0} đơn)</span>
-            <span class="font-bold text-accent-600">${money(bmRev)} (${bmPct}%)</span>
+          <div class="rounded-lg bg-background-50 px-3 py-2.5 border border-background-200">
+            <p class="text-[11px] text-foreground-500">Đã thu qua đối soát (${plat.settledPayoutCount || 0})</p>
+            <p class="mt-1 font-heading text-sm font-extrabold text-foreground-950">${money(plat.settledCommission || 0)}</p>
+          </div>
+          <div class="rounded-lg bg-background-50 px-3 py-2.5 border border-background-200">
+            <p class="text-[11px] text-foreground-500">Phí chờ đối soát (${plat.pendingPayoutCount || 0})</p>
+            <p class="mt-1 font-heading text-sm font-extrabold text-accent-700">${money(plat.pendingCommission || 0)}</p>
+          </div>
+          <div class="rounded-lg bg-background-50 px-3 py-2.5 border border-background-200">
+            <p class="text-[11px] text-foreground-500">Chờ chuyển chủ sân</p>
+            <p class="mt-1 font-heading text-sm font-extrabold text-foreground-900">${money(plat.pendingPayoutNet || 0)}</p>
+          </div>
+        </div>
+        <div class="mt-3.5">
+          <div class="flex h-2.5 overflow-hidden rounded-full bg-background-200">
+            <div class="bg-primary-500 transition-all duration-500" style="width:${onlinePct}%"></div>
+            <div class="bg-accent-400 transition-all duration-500" style="width:${counterPct}%"></div>
+          </div>
+          <div class="mt-2 flex items-center justify-between text-[11px] text-foreground-500">
+            <span><b class="text-primary-700">Online (${p.onlineCount || 0} đơn):</b> ${shortMoney(onlineRev)}</span>
+            <span><b class="text-foreground-700">Tại quầy (${p.counterCount || 0}):</b> ${shortMoney(counterRev)}</span>
           </div>
         </div>
       </div>
 
       <div class="flex-1 rounded-2xl border border-background-200 bg-white p-5">
         <div class="flex items-center justify-between">
-          <h3 class="font-heading text-base font-bold text-foreground-950">Top sân doanh thu cao nhất</h3>
-          <a href="?tab=reports" class="text-xs font-bold text-primary-600 hover:underline">Chi tiết →</a>
+          <h3 class="font-heading text-base font-bold text-foreground-950">Top chủ sân đóng góp (${rangeLabel})</h3>
+          <a href="?tab=accounts&sub=owners" class="text-xs font-bold text-primary-600 hover:underline">Chủ sân →</a>
         </div>
         <div class="mt-3.5 space-y-2.5">
-          ${(d.topCourts || []).map((c, i) => `
+          ${(d.topOwners || []).map((o, i) => `
             <div class="flex items-center justify-between gap-2 rounded-lg bg-background-50 px-3 py-2 text-xs">
               <div class="flex min-w-0 items-center gap-2.5">
-                <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] font-bold ${i === 0 ? 'bg-accent-500 text-white' : 'bg-background-200 text-foreground-700'}">${i + 1}</span>
+                <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] font-bold ${i === 0 ? 'bg-primary-500 text-white' : 'bg-background-200 text-foreground-700'}">${i + 1}</span>
                 <div class="min-w-0">
-                  <p class="truncate font-semibold text-foreground-900">${esc(c.name)}</p>
-                  <p class="text-[11px] text-foreground-500">${esc(c.area)} · ${c.count} đơn</p>
+                  <p class="truncate font-semibold text-foreground-900">${esc(o.name)}</p>
+                  <p class="text-[11px] text-foreground-500">${o.courtsCount} sân · ${o.bookingsCount} đơn · GMV ${shortMoney(o.gmv)}</p>
                 </div>
               </div>
-              <span class="shrink-0 font-bold text-primary-700">${money(c.revenue)}</span>
-            </div>`).join('')}
+              <div class="shrink-0 text-right">
+                <span class="block font-bold text-primary-700">+${money(o.platformRevenue)}</span>
+                <span class="text-[10px] text-foreground-400">phí sàn</span>
+              </div>
+            </div>`).join('') || '<p class="py-4 text-center text-xs text-foreground-500">Chưa có chủ sân phát sinh giao dịch.</p>'}
         </div>
       </div>
     </div>
   </div>
 
-  <div class="mt-5 grid grid-cols-1 gap-5 lg:grid-cols-[380px_1fr]">
-    <div class="flex flex-col gap-3">
-      <a href="?tab=accounts" class="${CARD} flex items-center gap-3.5 p-4 transition-all hover:border-primary-300">
-        <span class="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-accent-50 text-accent-600"><i class="ri-store-2-line text-xl"></i></span>
-        <div class="min-w-0 flex-1">
-          <p class="text-xs font-medium text-foreground-500">Chủ sân chờ duyệt · Tài khoản (${t.users})</p>
-          <p class="font-heading text-base font-bold text-foreground-950">${t.pendingOwnerRequests || 0} yêu cầu mới</p>
+  <!-- Khu xử lý nhanh giống bên Chủ sân + Tỷ lệ lấp đầy & Khung giờ -->
+  <div id="ov-action-queues" class="mt-5 grid grid-cols-1 gap-5 lg:grid-cols-[1.4fr_1fr]">
+    <div class="space-y-5">
+      <section class="${CARD} overflow-hidden">
+        ${sectionTitle(`Đơn đặt sân chờ xử lý toàn sàn <span class="ml-1 rounded-full bg-accent-50 px-2 py-0.5 text-[11px] text-accent-800">${(d.pendingBookingsList || []).length}</span>`, '<a href="?tab=bookings" class="text-xs font-semibold text-primary-700 hover:underline">Xem tất cả →</a>')}
+        <div class="divide-y divide-background-200">
+          ${(d.pendingBookingsList || []).length ? d.pendingBookingsList.map((b) => {
+            const fee = b.source === 'online' ? Math.round((Number(b.totalPrice || 0) * commRate) / 100) : 0;
+            return `<div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs">
+              <div class="min-w-0 flex-1">
+                <div class="flex items-center gap-2">
+                  <button type="button" data-ov-booking-pending="${esc(b.id)}" class="cursor-pointer font-mono font-bold text-primary-700 hover:underline">${esc(b.code)}</button>
+                  <span class="truncate font-semibold text-foreground-900">${esc(b.customerName)}</span>
+                  ${fee > 0 ? `<span class="rounded bg-primary-50 px-1.5 py-0.5 text-[10px] font-bold text-primary-700">+${money(fee)} phí</span>` : ''}
+                </div>
+                <p class="mt-0.5 truncate text-[11px] text-foreground-500">${esc(b.courtName)} · ${dateText(b.date)} (${slotText(b)}) · <b class="text-foreground-800">${money(b.totalPrice)}</b></p>
+              </div>
+              ${canBook ? `<div class="flex shrink-0 items-center gap-1.5">
+                <button type="button" data-ov-bk-reject="${esc(b.id)}" class="${BTN_SM}">Từ chối</button>
+                <button type="button" data-ov-bk-approve="${esc(b.id)}" class="${BTN_SM_PRI}">Duyệt</button>
+              </div>` : ''}
+            </div>`;
+          }).join('') : '<p class="px-4 py-5 text-center text-sm text-foreground-500">Không có đơn đặt sân nào đang chờ duyệt.</p>'}
         </div>
-        <i class="ri-arrow-right-s-line text-foreground-400"></i>
-      </a>
+      </section>
+
+      <section class="${CARD} overflow-hidden">
+        ${sectionTitle(`Đối soát &amp; Hồ sơ chờ Admin duyệt`, '<a href="?tab=payments&sub=payouts" class="text-xs font-semibold text-primary-700 hover:underline">Đối soát →</a>')}
+        <div class="divide-y divide-background-200">
+          ${(d.pendingPayoutsList || []).map((po) => `
+            <div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs">
+              <div class="min-w-0 flex-1">
+                <p class="font-semibold text-foreground-950"><span class="rounded bg-primary-50 px-1.5 py-0.5 text-[10px] font-bold text-primary-700 mr-1.5">Đối soát</span>${esc(po.ownerName)} · ${esc(po.periodLabel)}</p>
+                <p class="mt-0.5 text-[11px] text-foreground-500">Thực chuyển: <b class="text-foreground-900">${money(po.netAmount)}</b> · Phí sàn thu: <b class="text-primary-700">${money(po.commissionAmount)} (${po.commissionRate}%)</b></p>
+              </div>
+              ${canPay ? `<button type="button" data-ov-po-pay="${esc(po.id)}" class="${BTN_SM_PRI}"><i class="ri-check-double-line"></i>Xác nhận đã chuyển</button>` : ''}
+            </div>`).join('')}
+          ${(d.pendingOwnerReqList || []).map((req) => `
+            <div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs">
+              <div class="min-w-0 flex-1">
+                <p class="font-semibold text-foreground-950"><span class="rounded bg-accent-50 px-1.5 py-0.5 text-[10px] font-bold text-accent-700 mr-1.5">ĐK Chủ sân</span>${esc(req.businessName)}</p>
+                <p class="mt-0.5 text-[11px] text-foreground-500">${esc(req.fullName)} · ${esc(req.phone || '—')} · ${esc(req.sportsLabel || req.sports || '')}</p>
+              </div>
+              ${canAcc ? `<div class="flex shrink-0 items-center gap-1.5">
+                <button type="button" data-ov-or-reject="${esc(req.id)}" class="${BTN_SM}">Từ chối</button>
+                <button type="button" data-ov-or-approve="${esc(req.id)}" class="${BTN_SM_PRI}">Duyệt</button>
+              </div>` : ''}
+            </div>`).join('')}
+          ${(d.pendingCourtsList || []).map((ct) => `
+            <div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs">
+              <div class="min-w-0 flex-1">
+                <p class="font-semibold text-foreground-950"><span class="rounded bg-secondary-50 px-1.5 py-0.5 text-[10px] font-bold text-secondary-700 mr-1.5">Sân mới</span>${esc(ct.name)}</p>
+                <p class="mt-0.5 text-[11px] text-foreground-500">Chủ sân: ${esc(ct.ownerName)} · ${esc(ct.sportLabel)} · ${esc(ct.area)}</p>
+              </div>
+              ${canCourts ? `<button type="button" data-ov-ct-approve="${esc(ct.id)}" class="${BTN_SM_PRI}">Duyệt mở sân</button>` : ''}
+            </div>`).join('')}
+          ${!(d.pendingPayoutsList || []).length && !(d.pendingOwnerReqList || []).length && !(d.pendingCourtsList || []).length
+            ? '<p class="px-4 py-5 text-center text-sm text-foreground-500">Tất cả phiếu đối soát, hồ sơ chủ sân và sân mới đã được xử lý.</p>'
+            : ''}
+        </div>
+      </section>
+
+      <section class="${CARD} overflow-hidden flex flex-col">
+        ${sectionTitle('Đơn đặt sân &amp; Giao dịch gần đây', '<a href="?tab=bookings" class="text-xs font-semibold text-primary-700 hover:underline">Xem tất cả →</a>')}
+        ${(d.recentBookings || []).length ? table(['Mã đơn', 'Khách hàng · Sân', 'Trạng thái', 'Ngày chơi', '>Giá trị / Phí sàn'], (d.recentBookings || []).map((b) => {
+          const fee = b.source === 'online' && b.status !== 'cancelled' ? Math.round((Number(b.totalPrice || 0) * commRate) / 100) : 0;
+          return `<tr class="hover:bg-background-50/80">
+            ${td(`<button type="button" data-ov-booking="${esc(b.id)}" class="cursor-pointer font-mono text-xs font-bold text-primary-700 hover:underline">${esc(b.code)}</button>`)}
+            ${td(`<p class="font-medium text-foreground-900">${esc(b.customerName)}</p><p class="text-xs text-foreground-500">${esc(b.courtName)}</p>`)}
+            ${td(statusBadge(b.status))}
+            ${td(`<span class="text-xs whitespace-nowrap">${dateText(b.date)}<br><span class="text-foreground-400">${slotText(b)}</span></span>`)}
+            ${td(`<b class="text-foreground-950">${money(b.totalPrice)}</b>${fee > 0 ? `<br><span class="text-[11px] font-semibold text-primary-700">+${money(fee)} phí</span>` : '<br><span class="text-[11px] text-foreground-400">Tại quầy / hủy</span>'}`, 'text-right')}
+          </tr>`;
+        }).join(''), 560) : '<p class="p-6 text-center text-sm text-foreground-500">Chưa có đơn đặt sân nào.</p>'}
+      </section>
+    </div>
+
+    <div class="flex flex-col gap-4">
+      <section class="${CARD}">
+        ${sectionTitle('Tỷ lệ lấp đầy tuần này theo Chủ sân', `<span class="text-[11px] text-foreground-500">${dateText(live.weekStart)} – ${dateText(live.weekEnd)}</span>`)}
+        <div class="space-y-3 p-4">
+          ${liveOwners.map((ow) => `
+            <div>
+              <div class="flex justify-between text-xs">
+                <span class="truncate font-medium text-foreground-800">${esc(ow.name)} <span class="text-foreground-400">(${ow.totalCourts} sân)</span></span>
+                <span class="font-semibold text-foreground-950">${ow.weekOccupancy}% <span class="font-normal text-foreground-500">(${ow.weekBookedHours}h)</span></span>
+              </div>
+              <div class="mt-1.5 h-2 rounded-full bg-background-200"><div class="h-2 rounded-full bg-primary-500" style="width:${ow.weekOccupancy}%"></div></div>
+            </div>`).join('') || '<p class="text-xs text-foreground-500">Chưa có dữ liệu tuần này.</p>'}
+        </div>
+      </section>
+
+      <section class="${CARD}">
+        ${sectionTitle(`Khung giờ đông khách (${rangeLabel})`, canRep ? '<a href="?tab=reports" class="text-xs font-semibold text-primary-700 hover:underline">Chi tiết →</a>' : '')}
+        <div class="space-y-2 p-4 text-xs">
+          ${peakSorted.slice(0, 5).map((ph, idx) => {
+            const w = Math.max(ph.count > 0 ? 6 : 0, Math.round((Number(ph.count || 0) / maxPeakCnt) * 100));
+            return `<div class="grid items-center gap-2" style="grid-template-columns:56px 1fr 44px">
+              <span class="font-semibold ${idx === 0 && ph.count > 0 ? 'text-primary-700' : 'text-foreground-700'}">${esc(ph.label)}</span>
+              <div class="h-2 overflow-hidden rounded-full bg-background-200"><div class="h-full rounded-full ${idx === 0 ? 'bg-primary-500' : 'bg-secondary-500'}" style="width:${w}%"></div></div>
+              <span class="text-right font-bold text-foreground-900">${ph.count} lượt</span>
+            </div>`;
+          }).join('') || '<p class="text-xs text-foreground-500">Chưa có dữ liệu khung giờ.</p>'}
+        </div>
+      </section>
+
       <a href="?tab=moderation" class="${CARD} flex items-center gap-3.5 p-4 transition-all hover:border-accent-300">
         <span class="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-accent-50 text-accent-600"><i class="ri-alarm-warning-line text-xl"></i></span>
         <div class="min-w-0 flex-1">
@@ -441,26 +722,24 @@ async function renderOverview() {
         </div>
         <i class="ri-arrow-right-s-line text-foreground-400"></i>
       </a>
+
       <section class="${CARD} flex-1">
         ${sectionTitle('Thao tác quản trị gần đây', PAGE.access.allowed.includes('settings') ? '<a href="?tab=settings&sub=audit" class="text-xs font-semibold text-primary-700 hover:underline">Xem nhật ký</a>' : '')}
         <ul class="divide-y divide-background-200">${(d.recentAudit || []).slice(0, 4).map((a) => `<li class="flex items-start gap-2.5 px-4 py-2.5"><span class="mt-1.5 h-2 w-2 shrink-0 rounded-full ${lvl[a.level] || 'bg-secondary-500'}"></span><div class="min-w-0"><p class="truncate text-xs"><b>${esc(a.actor)}</b> · ${esc(a.action)}</p><p class="truncate text-[11px] text-foreground-500">${esc(a.target)}</p></div></li>`).join('')}</ul>
       </section>
     </div>
-
-    <section class="${CARD} overflow-hidden flex flex-col">
-      ${sectionTitle('Đơn đặt sân & Giao dịch gần đây', '<a href="?tab=bookings" class="text-xs font-semibold text-primary-700 hover:underline">Xem tất cả →</a>')}
-      ${(d.recentBookings || []).length ? table(['Mã đơn', 'Khách hàng · Sân', 'Trạng thái', 'Ngày chơi', '>Tổng tiền'], (d.recentBookings || []).map((b) => `
-        <tr class="hover:bg-background-50/80">
-          ${td(`<button type="button" data-ov-booking="${esc(b.id)}" class="cursor-pointer font-mono text-xs font-bold text-primary-700 hover:underline">${esc(b.code)}</button>`)}
-          ${td(`<p class="font-medium text-foreground-900">${esc(b.customerName)}</p><p class="text-xs text-foreground-500">${esc(b.courtName)}</p>`)}
-          ${td(statusBadge(b.status))}
-          ${td(`<span class="text-xs whitespace-nowrap">${dateText(b.date)}<br><span class="text-foreground-400">${slotText(b)}</span></span>`)}
-          ${td(`<b class="text-foreground-950">${money(b.totalPrice)}</b>`, 'text-right')}
-        </tr>`).join(''), 560) : '<p class="p-6 text-center text-sm text-foreground-500">Chưa có đơn đặt sân nào.</p>'}
-    </section>
   </div>`;
 
   const root = main();
+  if (savedScrollY > 0 || savedCtrlTop !== null) {
+    const newCtrl = root.querySelector('#ov-chart-controls');
+    const nextTop = newCtrl ? newCtrl.getBoundingClientRect().top : null;
+    const targetY = savedCtrlTop !== null && nextTop !== null
+      ? Math.max(0, savedScrollY + (nextTop - savedCtrlTop))
+      : savedScrollY;
+    window.scrollTo(0, targetY);
+    requestAnimationFrame(() => window.scrollTo(0, targetY));
+  }
   const tt = root.querySelector('#ov-tooltip');
   const ttDate = root.querySelector('#ov-tt-date');
   const ttMoney = root.querySelector('#ov-tt-money');
@@ -470,32 +749,121 @@ async function renderOverview() {
     if (!item || !tt) return;
     el.addEventListener('mouseenter', () => {
       ttDate.textContent = dateText(item.date);
-      ttMoney.textContent = `Bóng đá: ${money(item.footballRevenue || 0)} (${item.footballCount || 0} đơn)`;
-      ttMeta.textContent = `Cầu lông: ${money(item.badmintonRevenue || 0)} (${item.badmintonCount || 0} đơn) · Tổng: ${money(item.revenue || 0)}`;
+      if (f.metric === 'gmv') {
+        ttMoney.textContent = `GMV toàn sàn: ${money(item.revenue || 0)} (${item.okCount || 0} đơn)`;
+        ttMeta.textContent = `Bóng đá ${money(item.footballRevenue || 0)} · Cầu lông ${money(item.badmintonRevenue || 0)} · Phí Admin: ${money(item.platformRevenue || 0)}`;
+      } else {
+        ttMoney.textContent = `Phí sàn Admin: ${money(item.platformRevenue || 0)} (${item.onlineCount || 0} đơn online)`;
+        ttMeta.textContent = `Bóng đá +${money(item.footballPlatformRevenue || 0)} · Cầu lông +${money(item.badmintonPlatformRevenue || 0)} · GMV: ${money(item.revenue || 0)}`;
+      }
       tt.classList.remove('hidden');
     });
     el.addEventListener('mouseleave', () => tt.classList.add('hidden'));
   });
 
-  actions().querySelectorAll('[data-ov-mode]').forEach((btn) => {
+  root.querySelectorAll('[data-ov-mode]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const m = btn.dataset.ovMode;
       if (m && m !== f.mode) { f.mode = m; render(); }
     });
   });
-  actions().querySelectorAll('[data-ov-range]').forEach((btn) => {
+  root.querySelectorAll('[data-ov-metric]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      const r = btn.dataset.ovRange;
-      if (r && r !== f.range) { f.range = r; render(); }
+      const mk = btn.dataset.ovMetric;
+      if (mk && mk !== f.metric) { f.metric = mk; render(); }
     });
   });
-  actions().querySelector('#ov-refresh')?.addEventListener('click', () => {
+  root.querySelectorAll('[data-ov-range]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const r = btn.dataset.ovRange;
+      if (!r) return;
+      if (r === 'custom') {
+        f.range = 'custom';
+        if (!f.from) f.from = curFrom;
+        if (!f.to) f.to = curTo;
+        render();
+        return;
+      }
+      if (r !== f.range) { f.range = r; render(); }
+    });
+  });
+  root.querySelector('#ov-custom-range')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const fv = root.querySelector('#ov-from')?.value || '';
+    const tv = root.querySelector('#ov-to')?.value || '';
+    if (!fv || !tv) return toast('Vui lòng chọn đầy đủ ngày bắt đầu và ngày kết thúc.', 'error');
+    if (fv > tv) return toast('Ngày bắt đầu không được lớn hơn ngày kết thúc.', 'error');
+    f.range = 'custom';
+    f.from = fv;
+    f.to = tv;
+    delete C[`overview_custom_${f.from}_${f.to}`];
+    render();
+  });
+  root.querySelector('#ov-refresh')?.addEventListener('click', () => {
     delete C[cacheKey];
     render();
+  });
+
+  root.querySelector('#ov-qa-add-owner')?.addEventListener('click', async () => {
+    try {
+      const accData = await get('accounts', 'accounts');
+      accountForm(accData, null, 'owner');
+    } catch (err) { toast(err.message, 'error'); }
+  });
+  root.querySelector('#ov-qa-payout')?.addEventListener('click', () => openQuickPayoutModal(0));
+  root.querySelectorAll('[data-ov-payout-owner]').forEach((btn) => {
+    btn.addEventListener('click', () => openQuickPayoutModal(Number(btn.dataset.ovPayoutOwner || 0)));
+  });
+
+  const reloadOverviewAll = async () => {
+    Object.keys(C).forEach((k) => { if (k.startsWith('overview_')) delete C[k]; });
+    delete C.bookings; delete C.payouts; delete C.owner_requests; delete C.courts;
+    await refreshAdminOverviewBadges();
+    render();
+  };
+
+  root.querySelectorAll('[data-ov-bk-approve]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      if (await run(api('admin', 'booking_status', { id: btn.dataset.ovBkApprove, status: 'confirmed' }), 'Đã duyệt đơn đặt sân.')) await reloadOverviewAll();
+    });
+  });
+  root.querySelectorAll('[data-ov-bk-reject]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const reason = await askNote('Từ chối đơn đặt sân', 'Lý do từ chối (gửi cho khách hàng)', { required: true, confirm: 'Từ chối đơn', danger: true });
+      if (reason && await run(api('admin', 'booking_status', { id: btn.dataset.ovBkReject, status: 'cancelled', reason }), 'Đã từ chối đơn đặt sân.')) await reloadOverviewAll();
+    });
+  });
+  root.querySelectorAll('[data-ov-po-pay]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const note = await askNote('Xác nhận đã chuyển tiền chủ sân', 'Mã tham chiếu / ghi chú chuyển khoản (không bắt buộc)', { confirm: 'Xác nhận đã chuyển' });
+      if (note !== null && await run(api('admin', 'payout_transfer', { id: btn.dataset.ovPoPay, note }), 'Đã xác nhận chuyển tiền và gửi thông báo cho chủ sân.')) await reloadOverviewAll();
+    });
+  });
+  root.querySelectorAll('[data-ov-or-approve]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      if (await run(api('admin', 'owner_request_review', { id: btn.dataset.ovOrApprove, decision: 'approve', note: 'Admin phê duyệt tại Tổng quan' }), 'Đã duyệt đăng ký chủ sân và tự động khởi tạo sân.')) await reloadOverviewAll();
+    });
+  });
+  root.querySelectorAll('[data-ov-or-reject]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const reason = await askNote('Từ chối đăng ký chủ sân', 'Ghi rõ lý do từ chối (tối thiểu 5 ký tự)', { required: true, confirm: 'Từ chối hồ sơ', danger: true });
+      if (reason && await run(api('admin', 'owner_request_review', { id: btn.dataset.ovOrReject, decision: 'reject', note: reason }), 'Đã từ chối hồ sơ đăng ký chủ sân.')) await reloadOverviewAll();
+    });
+  });
+  root.querySelectorAll('[data-ov-ct-approve]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      if (await run(api('admin', 'court_status', { id: btn.dataset.ovCtApprove, status: 'active' }), 'Đã duyệt mở sân hoạt động.')) await reloadOverviewAll();
+    });
   });
   root.querySelectorAll('[data-ov-booking]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const b = (d.recentBookings || []).find((x) => x.id === btn.dataset.ovBooking);
+      if (b) bookingDetail(b);
+    });
+  });
+  root.querySelectorAll('[data-ov-booking-pending]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const b = (d.pendingBookingsList || []).find((x) => x.id === btn.dataset.ovBookingPending);
       if (b) bookingDetail(b);
     });
   });
@@ -1180,10 +1548,8 @@ function courtForm(d, court = null) {
          </div>
        </div>
 
-       <div>
-         <label class="${LABEL}">URL Ảnh đại diện</label>
-         <input name="image" value="${esc(c.image)}" class="${INPUT}" placeholder="https://images.unsplash.com/...">
-       </div>
+       <div id="adm-subcourts-slot"></div>
+       <div id="adm-images-slot"></div>
 
        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
          <div>
@@ -1213,12 +1579,38 @@ function courtForm(d, court = null) {
               );
 
               const form = m.el.querySelector('#form-court');
+              const initialSubCourts = (Array.isArray(c.subCourtDetails) && c.subCourtDetails.length)
+                ? c.subCourtDetails
+                : ((Array.isArray(c.subCourts) && c.subCourts.length ? c.subCourts : ['Sân 1']).map((n) => ({ name: n, area: c.area || '', fieldType: '' })));
+
+              const subCtrl = mountSubCourtsOption({
+                container: m.el.querySelector('#adm-subcourts-slot'),
+                initialSubCourts,
+                getDefaultArea: () => form.area.value.trim(),
+                inputCls: INPUT,
+                btnPriCls: BTN_SM_PRI,
+                btnDangerCls: BTN_SM_DANGER,
+              });
+
+              const imgCtrl = mountCourtImagesOption({
+                container: m.el.querySelector('#adm-images-slot'),
+                initialImages: (Array.isArray(c.images) && c.images.length) ? c.images : (c.image ? [c.image] : []),
+                apiFile: 'admin',
+                inputCls: INPUT,
+                btnSmCls: BTN_SM,
+              });
+
               m.el.querySelector('[data-ok]').addEventListener('click', async (e) => {
                 const name = form.name.value.trim();
                 const price = Number(form.pricePerHour.value);
                 if (name.length < 3) return toast('Vui lòng nhập tên sân ít nhất 3 ký tự.', 'error');
                 if (price <= 0) return toast('Vui lòng nhập giá thuê hợp lệ.', 'error');
+                if (imgCtrl.isUploading()) return toast('Đang tải ảnh lên máy chủ, vui lòng chờ giây lát...', 'error');
+                const { subCourts, subCourtDetails, error: subDupError } = subCtrl.getValue();
+                if (subDupError) return toast(subDupError, 'error');
+                if (!subCourts.length) return toast('Vui lòng nhập ít nhất 1 sân con (VD: Sân 1).', 'error');
 
+                const imgs = imgCtrl.getImages();
                 setBusy(e.currentTarget, true, 'Đang lưu...');
                 const payload = {
                   id: c.id,
@@ -1229,7 +1621,10 @@ function courtForm(d, court = null) {
                   address: form.address.value.trim(),
                   pricePerHour: price,
                   peakPrice: Number(form.peakPrice.value) || price,
-                  image: form.image.value.trim(),
+                  images: imgs,
+                  image: imgs[0] || '',
+                  subCourts,
+                  subCourtDetails,
                   status: form.status.value,
                   featured: form.featured.checked ? 1 : 0,
                   description: form.description.value.trim(),
@@ -3426,7 +3821,7 @@ const adminBellCtrl = mountDashboardNotificationBell({
     const d = C.overview;
     if (!d) return { count: 0, html: '', subText: '' };
     const t = d.totals || {};
-    const st = d.statuses || {};
+    const plat = d.platform || {};
     const items = [];
     if (t.pendingOwnerRequests > 0) {
       items.push({
@@ -3436,6 +3831,22 @@ const adminBellCtrl = mountDashboardNotificationBell({
         href: '/quan-tri?tab=accounts&sub=owners',
       });
     }
+    if (t.pendingCourts > 0) {
+      items.push({
+        icon: 'ri-football-line text-primary-600',
+        title: `${t.pendingCourts} sân mới chờ duyệt hiển thị`,
+        desc: 'Kiểm tra thông tin sân và phê duyệt mở đặt lịch.',
+        href: '/quan-tri?tab=courts',
+      });
+    }
+    if (plat.pendingPayoutCount > 0) {
+      items.push({
+        icon: 'ri-exchange-dollar-line text-primary-600',
+        title: `${plat.pendingPayoutCount} phiếu đối soát chủ sân chờ chuyển`,
+        desc: `Tổng thực chuyển ${money(plat.pendingPayoutNet || 0)} · Phí sàn ${money(plat.pendingCommission || 0)}.`,
+        href: '/quan-tri?tab=payments&sub=payouts',
+      });
+    }
     const modCount = (t.openReports || 0) + (t.pendingReviews || 0) + (t.openContacts || 0);
     if (modCount > 0) {
       items.push({
@@ -3443,14 +3854,6 @@ const adminBellCtrl = mountDashboardNotificationBell({
         title: `${modCount} khiếu nại, đánh giá & liên hệ chờ xử lý`,
         desc: `${t.openReports || 0} khiếu nại · ${t.pendingReviews || 0} đánh giá · ${t.openContacts || 0} liên hệ mới.`,
         href: t.openContacts > 0 && !(t.openReports || t.pendingReviews) ? '/quan-tri?tab=moderation&sub=contacts' : '/quan-tri?tab=moderation',
-      });
-    }
-    if (st.pending > 0) {
-      items.push({
-        icon: 'ri-calendar-todo-line text-amber-600',
-        title: `${st.pending} đơn đặt sân toàn hệ thống chờ duyệt`,
-        desc: 'Theo dõi các đơn quá lâu chưa được chủ sân phản hồi.',
-        href: '/quan-tri?tab=bookings',
       });
     }
 
@@ -3463,8 +3866,9 @@ const adminBellCtrl = mountDashboardNotificationBell({
         </div>
       </a>`).join('');
 
-    const subText = items.length ? `${(t.pendingOwnerRequests || 0) + modCount} việc ưu tiên quản trị` : '';
-    return { count: 0, actionCount: (t.pendingOwnerRequests || 0) + modCount + (st.pending || 0), html, subText, dedupDbCodes: [] };
+    const priorityCount = (t.pendingOwnerRequests || 0) + (t.pendingCourts || 0) + (plat.pendingPayoutCount || 0) + modCount;
+    const subText = priorityCount ? `${priorityCount} việc ưu tiên quản trị` : '';
+    return { count: 0, actionCount: priorityCount, html, subText, dedupDbCodes: [] };
   },
   onAfterRender: ({ panel }) => {
     // Hiển thị các tổng hợp chờ xử lý nhưng ưu tiên badge chuông theo tin chưa đọc DB (nếu cần đồng bộ)

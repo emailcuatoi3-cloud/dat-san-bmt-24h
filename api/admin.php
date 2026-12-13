@@ -68,9 +68,20 @@ run_api([
         auto_complete_bookings();
 
         $range = in_str('range') ?: '7d';
-        if (!in_array($range, ['7d', '30d', 'month'], true)) $range = '7d';
+        if (!in_array($range, ['7d', '30d', 'month', 'custom'], true)) $range = '7d';
         $today = date('Y-m-d');
-        if ($range === '30d') {
+        $isDate = static fn(string $v): bool => (bool) preg_match('/^\d{4}-\d{2}-\d{2}$/', $v) && strtotime($v) !== false;
+        if ($range === 'custom') {
+            $rawFrom = in_str('from');
+            $rawTo = in_str('to');
+            $endDate = $isDate($rawTo) ? $rawTo : $today;
+            $startDate = $isDate($rawFrom) ? $rawFrom : date('Y-m-d', strtotime($endDate . ' -29 day'));
+            if ($startDate > $endDate) [$startDate, $endDate] = [$endDate, $startDate];
+            $spanDays = max(1, min(366, (int) floor((strtotime($endDate) - strtotime($startDate)) / 86400) + 1));
+            $startDate = date('Y-m-d', strtotime($endDate . ' -' . ($spanDays - 1) . ' day'));
+            $prevEnd = date('Y-m-d', strtotime($startDate . ' -1 day'));
+            $prevStart = date('Y-m-d', strtotime($prevEnd . ' -' . ($spanDays - 1) . ' day'));
+        } elseif ($range === '30d') {
             $startDate = date('Y-m-d', strtotime('-29 day'));
             $endDate = $today;
             $prevStart = date('Y-m-d', strtotime('-59 day'));
@@ -87,23 +98,30 @@ run_api([
             $prevEnd = date('Y-m-d', strtotime('-7 day'));
         }
 
+        $cfg = system_settings_all();
+        $commissionRate = max(0, min(50, (int) ($cfg['platform_commission_rate'] ?? 5)));
         $notExpired = "NOT (status = 'pending' AND payment_status = 'unpaid' AND hold_expires_at IS NOT NULL AND hold_expires_at <= NOW())";
+        $notExpiredB = "NOT (b.status = 'pending' AND b.payment_status = 'unpaid' AND b.hold_expires_at IS NOT NULL AND b.hold_expires_at <= NOW())";
 
-        // Chuỗi dữ liệu theo ngày trong khoảng chọn (tách rõ Bóng đá & Cầu lông)
+        // Chuỗi dữ liệu theo ngày trong khoảng chọn (tách GMV toàn hệ thống & Phí sàn Admin thu trên đơn online)
         $dailyRows = q_all(
             "SELECT b.booking_date AS dt,
                     COUNT(*) AS total_count,
                     SUM(CASE WHEN b.status IN ('confirmed','completed') THEN 1 ELSE 0 END) AS ok_count,
                     SUM(CASE WHEN b.status = 'cancelled' THEN 1 ELSE 0 END) AS cancel_count,
                     SUM(CASE WHEN b.status IN ('confirmed','completed') THEN b.total_price ELSE 0 END) AS revenue,
+                    SUM(CASE WHEN b.status IN ('confirmed','completed') AND b.source = 'online' THEN b.total_price ELSE 0 END) AS online_revenue,
                     SUM(CASE WHEN b.status = 'cancelled' THEN b.total_price ELSE 0 END) AS cancel_revenue,
+                    SUM(CASE WHEN b.status != 'cancelled' AND b.source = 'online' THEN 1 ELSE 0 END) AS online_count,
                     SUM(CASE WHEN b.status != 'cancelled' AND c.sport = 'football' THEN 1 ELSE 0 END) AS football_count,
                     SUM(CASE WHEN b.status != 'cancelled' AND c.sport = 'badminton' THEN 1 ELSE 0 END) AS badminton_count,
                     SUM(CASE WHEN b.status IN ('confirmed','completed') AND c.sport = 'football' THEN b.total_price ELSE 0 END) AS football_revenue,
-                    SUM(CASE WHEN b.status IN ('confirmed','completed') AND c.sport = 'badminton' THEN b.total_price ELSE 0 END) AS badminton_revenue
+                    SUM(CASE WHEN b.status IN ('confirmed','completed') AND c.sport = 'badminton' THEN b.total_price ELSE 0 END) AS badminton_revenue,
+                    SUM(CASE WHEN b.status IN ('confirmed','completed') AND b.source = 'online' AND c.sport = 'football' THEN b.total_price ELSE 0 END) AS football_online_revenue,
+                    SUM(CASE WHEN b.status IN ('confirmed','completed') AND b.source = 'online' AND c.sport = 'badminton' THEN b.total_price ELSE 0 END) AS badminton_online_revenue
              FROM bookings b
              LEFT JOIN courts c ON c.id = b.court_id
-             WHERE NOT (b.status = 'pending' AND b.payment_status = 'unpaid' AND b.hold_expires_at IS NOT NULL AND b.hold_expires_at <= NOW())
+             WHERE $notExpiredB
                AND b.booking_date BETWEEN ? AND ?
              GROUP BY b.booking_date",
             [$startDate, $endDate]
@@ -117,49 +135,73 @@ run_api([
         while ($curTs <= $endTs) {
             $d = date('Y-m-d', $curTs);
             $row = $dailyMap[$d] ?? null;
+            $onlineRevDay = (int) ($row['online_revenue'] ?? 0);
+            $fbOnlineDay = (int) ($row['football_online_revenue'] ?? 0);
+            $bmOnlineDay = (int) ($row['badminton_online_revenue'] ?? 0);
             $days[] = [
                 'date' => $d,
                 'revenue' => (int) ($row['revenue'] ?? 0),
+                'onlineRevenue' => $onlineRevDay,
+                'platformRevenue' => (int) round($onlineRevDay * $commissionRate / 100),
                 'cancelRevenue' => (int) ($row['cancel_revenue'] ?? 0),
                 'count' => (int) ($row['total_count'] ?? 0),
                 'okCount' => (int) ($row['ok_count'] ?? 0),
+                'onlineCount' => (int) ($row['online_count'] ?? 0),
                 'cancelCount' => (int) ($row['cancel_count'] ?? 0),
                 'footballCount' => (int) ($row['football_count'] ?? 0),
                 'badmintonCount' => (int) ($row['badminton_count'] ?? 0),
                 'footballRevenue' => (int) ($row['football_revenue'] ?? 0),
                 'badmintonRevenue' => (int) ($row['badminton_revenue'] ?? 0),
+                'footballPlatformRevenue' => (int) round($fbOnlineDay * $commissionRate / 100),
+                'badmintonPlatformRevenue' => (int) round($bmOnlineDay * $commissionRate / 100),
             ];
             $curTs = strtotime('+1 day', $curTs);
         }
 
         // Tổng hợp kỳ hiện tại & kỳ trước để tính % tăng trưởng
-        $aggPeriod = function (string $from, string $to): array {
+        $aggPeriod = function (string $from, string $to) use ($commissionRate, $notExpiredB): array {
             $r = q_one(
                 "SELECT COUNT(*) AS bookings,
                         SUM(CASE WHEN b.status = 'pending' THEN 1 ELSE 0 END) AS pending,
                         SUM(CASE WHEN b.status IN ('confirmed','completed') THEN 1 ELSE 0 END) AS completed,
                         SUM(CASE WHEN b.status = 'cancelled' THEN 1 ELSE 0 END) AS cancelled,
                         SUM(CASE WHEN b.status IN ('confirmed','completed') THEN b.total_price ELSE 0 END) AS revenue,
+                        SUM(CASE WHEN b.status IN ('confirmed','completed') AND b.source = 'online' THEN b.total_price ELSE 0 END) AS online_revenue,
+                        SUM(CASE WHEN b.status IN ('confirmed','completed') AND b.source != 'online' THEN b.total_price ELSE 0 END) AS counter_revenue,
+                        SUM(CASE WHEN b.status IN ('confirmed','completed') AND b.source = 'online' THEN 1 ELSE 0 END) AS online_count,
+                        SUM(CASE WHEN b.status IN ('confirmed','completed') AND b.source != 'online' THEN 1 ELSE 0 END) AS counter_count,
                         SUM(CASE WHEN b.status != 'cancelled' AND c.sport = 'football' THEN 1 ELSE 0 END) AS football_count,
                         SUM(CASE WHEN b.status != 'cancelled' AND c.sport = 'badminton' THEN 1 ELSE 0 END) AS badminton_count,
                         SUM(CASE WHEN b.status IN ('confirmed','completed') AND c.sport = 'football' THEN b.total_price ELSE 0 END) AS football_revenue,
-                        SUM(CASE WHEN b.status IN ('confirmed','completed') AND c.sport = 'badminton' THEN b.total_price ELSE 0 END) AS badminton_revenue
+                        SUM(CASE WHEN b.status IN ('confirmed','completed') AND c.sport = 'badminton' THEN b.total_price ELSE 0 END) AS badminton_revenue,
+                        SUM(CASE WHEN b.status IN ('confirmed','completed') AND b.source = 'online' AND c.sport = 'football' THEN b.total_price ELSE 0 END) AS football_online_revenue,
+                        SUM(CASE WHEN b.status IN ('confirmed','completed') AND b.source = 'online' AND c.sport = 'badminton' THEN b.total_price ELSE 0 END) AS badminton_online_revenue
                  FROM bookings b
                  LEFT JOIN courts c ON c.id = b.court_id
-                 WHERE NOT (b.status = 'pending' AND b.payment_status = 'unpaid' AND b.hold_expires_at IS NOT NULL AND b.hold_expires_at <= NOW())
+                 WHERE $notExpiredB
                    AND b.booking_date BETWEEN ? AND ?",
                 [$from, $to]
             ) ?: [];
+            $onlineRev = (int) ($r['online_revenue'] ?? 0);
+            $fbOnlineRev = (int) ($r['football_online_revenue'] ?? 0);
+            $bmOnlineRev = (int) ($r['badminton_online_revenue'] ?? 0);
             return [
                 'bookings' => (int) ($r['bookings'] ?? 0),
                 'pending' => (int) ($r['pending'] ?? 0),
                 'completed' => (int) ($r['completed'] ?? 0),
                 'cancelled' => (int) ($r['cancelled'] ?? 0),
                 'revenue' => (int) ($r['revenue'] ?? 0),
+                'onlineRevenue' => $onlineRev,
+                'counterRevenue' => (int) ($r['counter_revenue'] ?? 0),
+                'onlineCount' => (int) ($r['online_count'] ?? 0),
+                'counterCount' => (int) ($r['counter_count'] ?? 0),
+                'platformRevenue' => (int) round($onlineRev * $commissionRate / 100),
                 'footballCount' => (int) ($r['football_count'] ?? 0),
                 'badmintonCount' => (int) ($r['badminton_count'] ?? 0),
                 'footballRevenue' => (int) ($r['football_revenue'] ?? 0),
                 'badmintonRevenue' => (int) ($r['badminton_revenue'] ?? 0),
+                'footballPlatformRevenue' => (int) round($fbOnlineRev * $commissionRate / 100),
+                'badmintonPlatformRevenue' => (int) round($bmOnlineRev * $commissionRate / 100),
             ];
         };
         $curP = $aggPeriod($startDate, $endDate);
@@ -205,6 +247,37 @@ run_api([
             'revenue' => (int) $c['revenue'],
         ], $topRows);
 
+        // Top 5 chủ sân đóng góp phí sàn & giao dịch cao nhất trong kỳ
+        $topOwnerRows = q_all(
+            "SELECT u.id, u.full_name, u.business_name, u.status,
+                    COUNT(DISTINCT CASE WHEN c.deleted_at IS NULL THEN c.id END) AS courts_count,
+                    COUNT(DISTINCT CASE WHEN b.id IS NOT NULL AND $notExpiredB AND b.booking_date BETWEEN ? AND ? AND b.status IN ('confirmed','completed') THEN b.id END) AS booking_count,
+                    COALESCE(SUM(CASE WHEN b.id IS NOT NULL AND $notExpiredB AND b.booking_date BETWEEN ? AND ? AND b.status IN ('confirmed','completed') THEN b.total_price ELSE 0 END), 0) AS gmv,
+                    COALESCE(SUM(CASE WHEN b.id IS NOT NULL AND $notExpiredB AND b.booking_date BETWEEN ? AND ? AND b.status IN ('confirmed','completed') AND b.source = 'online' THEN b.total_price ELSE 0 END), 0) AS online_gmv
+             FROM users u
+             LEFT JOIN courts c ON c.owner_id = u.id
+             LEFT JOIN bookings b ON b.court_id = c.id
+             WHERE u.role = 'owner'
+             GROUP BY u.id, u.full_name, u.business_name, u.status
+             ORDER BY online_gmv DESC, gmv DESC, courts_count DESC
+             LIMIT 5",
+            [$startDate, $endDate, $startDate, $endDate, $startDate, $endDate]
+        );
+        $topOwners = array_map(function ($o) use ($commissionRate) {
+            $onlineGmv = (int) ($o['online_gmv'] ?? 0);
+            return [
+                'id' => (int) $o['id'],
+                'name' => $o['business_name'] ?: $o['full_name'],
+                'ownerName' => $o['full_name'],
+                'status' => $o['status'],
+                'courtsCount' => (int) ($o['courts_count'] ?? 0),
+                'bookingsCount' => (int) ($o['booking_count'] ?? 0),
+                'gmv' => (int) ($o['gmv'] ?? 0),
+                'onlineGmv' => $onlineGmv,
+                'platformRevenue' => (int) round($onlineGmv * $commissionRate / 100),
+            ];
+        }, $topOwnerRows);
+
         $roles = [];
         foreach (q_all('SELECT role, COUNT(*) n FROM users GROUP BY role') as $r) $roles[$r['role']] = (int) $r['n'];
         $monthPrefix = date('Y-m') . '%';
@@ -212,27 +285,230 @@ run_api([
             "SELECT COALESCE(SUM(total_price), 0) FROM bookings WHERE $notExpired AND status IN ('confirmed','completed') AND booking_date LIKE ?",
             [$monthPrefix]
         );
+        $monthOnlineRevenue = (int) q_val(
+            "SELECT COALESCE(SUM(total_price), 0) FROM bookings WHERE $notExpired AND status IN ('confirmed','completed') AND source = 'online' AND booking_date LIKE ?",
+            [$monthPrefix]
+        );
+        $payoutAgg = q_one(
+            "SELECT COALESCE(SUM(CASE WHEN status = 'transferred' THEN commission_amount ELSE 0 END), 0) AS settled_commission,
+                    COALESCE(SUM(CASE WHEN status = 'transferred' THEN gross_amount ELSE 0 END), 0) AS settled_gross,
+                    COALESCE(SUM(CASE WHEN status = 'transferred' THEN 1 ELSE 0 END), 0) AS settled_count,
+                    COALESCE(SUM(CASE WHEN status = 'pending' THEN commission_amount ELSE 0 END), 0) AS pending_commission,
+                    COALESCE(SUM(CASE WHEN status = 'pending' THEN net_amount ELSE 0 END), 0) AS pending_net,
+                    COALESCE(SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END), 0) AS pending_count
+             FROM payouts"
+        ) ?: [];
         $newUsers = (int) q_val('SELECT COUNT(*) FROM users WHERE DATE(created_at) BETWEEN ? AND ?', [$startDate, $endDate]);
         $prevNewUsers = (int) q_val('SELECT COUNT(*) FROM users WHERE DATE(created_at) BETWEEN ? AND ?', [$prevStart, $prevEnd]);
+        $newCustomers = (int) q_val("SELECT COUNT(*) FROM users WHERE role = 'customer' AND DATE(created_at) BETWEEN ? AND ?", [$startDate, $endDate]);
+        $prevNewCustomers = (int) q_val("SELECT COUNT(*) FROM users WHERE role = 'customer' AND DATE(created_at) BETWEEN ? AND ?", [$prevStart, $prevEnd]);
         $revAgg = q_one("SELECT COUNT(*) AS n, COALESCE(AVG(rating), 0) AS avg_rating FROM reviews WHERE moderation_status = 'approved'") ?: [];
 
         $recentRows = q_all(
-            BOOKING_SELECT . " WHERE NOT (b.status = 'pending' AND b.payment_status = 'unpaid' AND b.hold_expires_at IS NOT NULL AND b.hold_expires_at <= NOW())
+            BOOKING_SELECT . " WHERE $notExpiredB
              ORDER BY b.created_at DESC LIMIT 6"
         );
 
+        // Trạng thái trực tiếp toàn hệ thống lúc này & tỷ lệ lấp đầy tuần theo chủ sân
+        $nowHour = date('H') . ':00';
+        $nowMin = (int) date('H') * 60 + (int) date('i');
+        $nowPrefix = date('H') . ':';
+        $dowNow = (int) date('N'); // 1..7
+        $weekStart = date('Y-m-d', strtotime('-' . ($dowNow - 1) . ' days'));
+        $weekEnd = date('Y-m-d', strtotime('+' . (7 - $dowNow) . ' days'));
+
+        $allOwners = q_all("SELECT id, full_name, business_name, status FROM users WHERE role = 'owner' ORDER BY full_name");
+        $allCourts = q_all('SELECT id, owner_id, name, status, open_time, close_time FROM courts WHERE deleted_at IS NULL');
+        $todayBookings = q_all(
+            "SELECT b.id, b.code, b.court_id, b.customer_name, b.start_slot, b.duration_minutes, b.slots, b.status, b.source, b.total_price, c.owner_id, c.name AS court_name
+             FROM bookings b JOIN courts c ON c.id = b.court_id
+             WHERE $notExpiredB AND b.booking_date = ? AND b.status != 'cancelled'",
+            [$today]
+        );
+        $todayBlockedRows = q_all('SELECT court_id, slot FROM blocked_slots WHERE block_date = ?', [$today]);
+        $blockedByCourtNow = [];
+        foreach ($todayBlockedRows as $bl) {
+            $sl = (string) ($bl['slot'] ?? '');
+            if ($sl === $nowHour || str_starts_with($sl, $nowPrefix)) {
+                $blockedByCourtNow[$bl['court_id']] = true;
+            }
+        }
+        $weekHoursRows = q_all(
+            "SELECT c.owner_id,
+                    COALESCE(SUM(CASE WHEN b.duration_minutes > 0 THEN b.duration_minutes / 60 ELSE GREATEST(1, JSON_LENGTH(b.slots)) END), 0) AS booked_hours
+             FROM bookings b JOIN courts c ON c.id = b.court_id
+             WHERE $notExpiredB AND b.status IN ('confirmed','completed') AND b.booking_date BETWEEN ? AND ?
+             GROUP BY c.owner_id",
+            [$weekStart, $weekEnd]
+        );
+        $weekHoursByOwner = [];
+        foreach ($weekHoursRows as $wh) $weekHoursByOwner[(int) $wh['owner_id']] = (float) $wh['booked_hours'];
+
+        $toMin = static function (string $hhmm): int {
+            $parts = explode(':', $hhmm);
+            return ((int) ($parts[0] ?? 0)) * 60 + ((int) ($parts[1] ?? 0));
+        };
+        $activeBookingByCourt = [];
+        $todayStatsByOwner = [];
+        foreach ($todayBookings as $tb) {
+            $oid = (int) $tb['owner_id'];
+            if (!isset($todayStatsByOwner[$oid])) {
+                $todayStatsByOwner[$oid] = ['bookings' => 0, 'gmv' => 0, 'onlineGmv' => 0];
+            }
+            $todayStatsByOwner[$oid]['bookings']++;
+            if (in_array($tb['status'], ['confirmed', 'completed'], true)) {
+                $todayStatsByOwner[$oid]['gmv'] += (int) $tb['total_price'];
+                if ($tb['source'] === 'online') {
+                    $todayStatsByOwner[$oid]['onlineGmv'] += (int) $tb['total_price'];
+                }
+            }
+            $dur = max(30, (int) ($tb['duration_minutes'] ?: 60));
+            $bStart = $toMin((string) $tb['start_slot']);
+            $bEnd = $bStart + $dur;
+            if ($bStart <= $nowMin && $nowMin < $bEnd) {
+                $endStr = sprintf('%02d:%02d', intdiv($bEnd, 60) % 24, $bEnd % 60);
+                $activeBookingByCourt[$tb['court_id']] = [
+                    'code' => $tb['code'],
+                    'courtName' => $tb['court_name'],
+                    'customerName' => $tb['customer_name'],
+                    'timeRange' => $tb['start_slot'] . '–' . $endStr,
+                ];
+            }
+        }
+
+        $courtsByOwner = [];
+        foreach ($allCourts as $ct) $courtsByOwner[(int) $ct['owner_id']][] = $ct;
+        $liveTotals = ['busy' => 0, 'free' => 0, 'blocked' => 0, 'closed' => 0, 'total' => count($allCourts)];
+        $liveOwners = [];
+        foreach ($allOwners as $ow) {
+            $oid = (int) $ow['id'];
+            $oCourts = $courtsByOwner[$oid] ?? [];
+            $busy = 0; $free = 0; $blocked = 0; $closed = 0; $activeCount = 0; $weekOpenHours = 0.0;
+            $activeMatches = [];
+            foreach ($oCourts as $ct) {
+                if ($ct['status'] === 'active') $activeCount++;
+                $openM = $toMin((string) ($ct['open_time'] ?: '05:00'));
+                $closeM = $toMin((string) ($ct['close_time'] ?: '23:00'));
+                $weekOpenHours += max(0, ($closeM - $openM) / 60) * 7;
+                if (isset($activeBookingByCourt[$ct['id']])) {
+                    $busy++;
+                    if (count($activeMatches) < 2) $activeMatches[] = $activeBookingByCourt[$ct['id']];
+                } elseif (isset($blockedByCourtNow[$ct['id']]) || $ct['status'] === 'maintenance') {
+                    $blocked++;
+                } elseif ($ct['status'] !== 'active' || $nowMin < $openM || $nowMin >= $closeM) {
+                    $closed++;
+                } else {
+                    $free++;
+                }
+            }
+            $liveTotals['busy'] += $busy;
+            $liveTotals['free'] += $free;
+            $liveTotals['blocked'] += $blocked;
+            $liveTotals['closed'] += $closed;
+            $tdStat = $todayStatsByOwner[$oid] ?? ['bookings' => 0, 'gmv' => 0, 'onlineGmv' => 0];
+            $wkBooked = round($weekHoursByOwner[$oid] ?? 0, 1);
+            $wkPct = $weekOpenHours > 0 ? min(100, (int) round(($wkBooked / $weekOpenHours) * 100)) : 0;
+            $liveOwners[] = [
+                'id' => $oid,
+                'name' => $ow['business_name'] ?: $ow['full_name'],
+                'ownerName' => $ow['full_name'],
+                'status' => $ow['status'],
+                'totalCourts' => count($oCourts),
+                'activeCourts' => $activeCount,
+                'busyNow' => $busy,
+                'freeNow' => $free,
+                'blockedNow' => $blocked,
+                'closedNow' => $closed,
+                'todayBookings' => $tdStat['bookings'],
+                'todayPlatformRevenue' => (int) round($tdStat['onlineGmv'] * $commissionRate / 100),
+                'activeMatches' => $activeMatches,
+                'weekBookedHours' => $wkBooked,
+                'weekOccupancy' => $wkPct,
+            ];
+        }
+
+        // Hàng chờ cần Admin duyệt/xử lý ngay tại Tổng quan
+        $pendingBookingsList = array_map('map_booking', q_all(
+            BOOKING_SELECT . " WHERE $notExpiredB AND b.status = 'pending' ORDER BY b.created_at DESC LIMIT 5"
+        ));
+        $pendingPayoutsList = array_map(fn($r) => [
+            'id' => $r['id'],
+            'ownerName' => $r['owner_name'],
+            'periodLabel' => $r['period_label'],
+            'netAmount' => (int) $r['net_amount'],
+            'commissionAmount' => (int) $r['commission_amount'],
+            'commissionRate' => (int) $r['commission_rate'],
+        ], q_all("SELECT * FROM payouts WHERE status = 'pending' ORDER BY created_at DESC LIMIT 4"));
+        $pendingOwnerReqList = array_map('map_owner_request', q_all(
+            "SELECT r.*, u.role user_role, u.status user_status FROM owner_requests r JOIN users u ON u.id = r.user_id WHERE r.status = 'pending' ORDER BY r.created_at DESC LIMIT 4"
+        ));
+        $pendingCourtsList = array_map(fn($r) => [
+            'id' => $r['id'],
+            'name' => $r['name'],
+            'area' => $r['area'],
+            'sportLabel' => $r['sport_label'],
+            'ownerName' => $r['business_name'] ?: $r['owner_full_name'],
+        ], q_all(
+            "SELECT c.id, c.name, c.area, c.sport_label, u.full_name AS owner_full_name, u.business_name
+             FROM courts c LEFT JOIN users u ON u.id = c.owner_id
+             WHERE c.deleted_at IS NULL AND c.status = 'pending' ORDER BY c.created_at DESC LIMIT 4"
+        ));
+
+        // Thống kê khung giờ trong kỳ chọn (nhóm 2 giờ 05:00 -> 23:00)
+        $peakHourRows = q_all(
+            "SELECT start_slot FROM bookings b WHERE $notExpiredB AND b.status IN ('confirmed','completed') AND b.booking_date BETWEEN ? AND ?",
+            [$startDate, $endDate]
+        );
+        $hourCounts = [];
+        foreach ($peakHourRows as $pr) {
+            $hh = (int) substr((string) ($pr['start_slot'] ?? '00'), 0, 2);
+            $hourCounts[$hh] = ($hourCounts[$hh] ?? 0) + 1;
+        }
+        $peakHours = [];
+        for ($h = 5; $h < 23; $h += 2) {
+            $cnt = ($hourCounts[$h] ?? 0) + ($hourCounts[$h + 1] ?? 0);
+            $peakHours[] = ['label' => sprintf('%02dh–%02dh', $h, min(23, $h + 2)), 'count' => $cnt];
+        }
+
         return [
             'range' => $range,
+            'from' => $startDate,
+            'to' => $endDate,
             'days' => $days,
             'statuses' => $statuses,
             'topCourts' => $top,
+            'topOwners' => $topOwners,
+            'liveSummary' => array_merge($liveTotals, ['nowHour' => $nowHour, 'weekStart' => $weekStart, 'weekEnd' => $weekEnd]),
+            'liveOwners' => $liveOwners,
+            'pendingBookingsList' => $pendingBookingsList,
+            'pendingPayoutsList' => $pendingPayoutsList,
+            'pendingOwnerReqList' => $pendingOwnerReqList,
+            'pendingCourtsList' => $pendingCourtsList,
+            'peakHours' => $peakHours,
             'roles' => $roles,
             'period' => $curP,
             'prevPeriod' => $prevP,
+            'platform' => [
+                'commissionRate' => $commissionRate,
+                'monthRevenue' => (int) round($monthOnlineRevenue * $commissionRate / 100),
+                'settledCommission' => (int) ($payoutAgg['settled_commission'] ?? 0),
+                'settledGross' => (int) ($payoutAgg['settled_gross'] ?? 0),
+                'settledPayoutCount' => (int) ($payoutAgg['settled_count'] ?? 0),
+                'pendingCommission' => (int) ($payoutAgg['pending_commission'] ?? 0),
+                'pendingPayoutNet' => (int) ($payoutAgg['pending_net'] ?? 0),
+                'pendingPayoutCount' => (int) ($payoutAgg['pending_count'] ?? 0),
+            ],
             'totals' => [
                 'users' => array_sum($roles),
+                'owners' => (int) ($roles['owner'] ?? 0),
+                'activeOwners' => (int) q_val("SELECT COUNT(*) FROM users WHERE role = 'owner' AND status = 'active'"),
+                'suspendedOwners' => (int) q_val("SELECT COUNT(*) FROM users WHERE role = 'owner' AND status = 'suspended'"),
+                'customers' => (int) ($roles['customer'] ?? 0),
+                'admins' => (int) ($roles['admin'] ?? 0),
                 'newUsers' => $newUsers,
                 'prevNewUsers' => $prevNewUsers,
+                'newCustomers' => $newCustomers,
+                'prevNewCustomers' => $prevNewCustomers,
                 'suspended' => (int) q_val("SELECT COUNT(*) FROM users WHERE status = 'suspended'"),
                 'courts' => (int) q_val('SELECT COUNT(*) FROM courts WHERE deleted_at IS NULL'),
                 'activeCourts' => (int) q_val("SELECT COUNT(*) FROM courts WHERE deleted_at IS NULL AND status = 'active'"),
@@ -740,11 +1016,46 @@ run_api([
         if ($price <= 0) fail('Vui lòng nhập giá thuê mỗi giờ.');
         $area = in_str('area') ?: 'Tân Lợi';
         $address = in_str('address') ?: 'Buôn Ma Thuột';
+        $d = input();
         $ownerId = in_int('ownerId') ?: null;
-        $image = in_str('image') ?: 'https://images.unsplash.com/photo-1529900240041-22f114d18e40?w=1000';
+        $rawImages = is_array($d['images'] ?? null) ? $d['images'] : (in_str('image') !== '' ? [in_str('image')] : []);
+        $images = save_court_images([], $rawImages);
+        if (!$images) {
+            $images = ['https://images.unsplash.com/photo-1529900240041-22f114d18e40?w=1000'];
+        }
         $status = in_array(in_str('status'), ['active', 'pending', 'maintenance', 'paused'], true) ? in_str('status') : 'active';
         $featured = in_int('featured') ? 1 : 0;
         $desc = in_str('description') ?: 'Sân thể thao chất lượng cao tại Buôn Ma Thuột.';
+
+        $rawSubDetails = is_array($d['subCourtDetails'] ?? null) ? $d['subCourtDetails'] : [];
+        $subNames = [];
+        $subDetails = [];
+        $seenSub = [];
+        foreach ($rawSubDetails as $item) {
+            if (!is_array($item)) continue;
+            $sName = trim((string) ($item['name'] ?? ''));
+            if ($sName === '') continue;
+            $sName = mb_substr($sName, 0, 80);
+            $key = mb_strtolower($sName);
+            if (isset($seenSub[$key])) continue;
+            $seenSub[$key] = true;
+            $subNames[] = $sName;
+            $subDetails[] = [
+                'name' => $sName,
+                'area' => mb_substr(trim((string) ($item['area'] ?? '')), 0, 120),
+                'fieldType' => mb_substr(trim((string) ($item['fieldType'] ?? '')), 0, 120),
+            ];
+        }
+        if (!$subNames && is_array($d['subCourts'] ?? null)) {
+            foreach (array_filter(array_map('trim', $d['subCourts']), 'strlen') as $sName) {
+                $sName = mb_substr($sName, 0, 80);
+                $key = mb_strtolower($sName);
+                if (isset($seenSub[$key])) continue;
+                $seenSub[$key] = true;
+                $subNames[] = $sName;
+                $subDetails[] = ['name' => $sName, 'area' => $area, 'fieldType' => ''];
+            }
+        }
 
         $bands = [
             ['id' => 'morning', 'label' => 'Buổi sáng và chiều', 'shortLabel' => 'Sáng – chiều', 'start' => '05:00', 'end' => '17:00', 'price' => $price],
@@ -758,17 +1069,36 @@ run_api([
             if (q_val('SELECT id FROM courts WHERE slug = ?', [$slug])) {
                 $slug .= '-' . bin2hex(random_bytes(2));
             }
-            q('INSERT INTO courts (id, slug, owner_id, name, sport, sport_label, area, address, price_per_hour, peak_price, price_bands, images, description, status, featured, open_time, close_time, highlights, facilities) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-                [$id, $slug, $ownerId, $name, $sport, sport_label($sport), $area, $address, $price, $peak, j($bands), j([$image]), $desc, $status, $featured, '05:00', '23:00', j(['Mặt sân mới', 'Đèn LED chiếu sáng']), j(['Bãi giữ xe', 'Nước uống'])]);
+            if (!$subNames) {
+                $subNames = ['Sân 1'];
+                $subDetails = [['name' => 'Sân 1', 'area' => $area, 'fieldType' => '']];
+            }
+            q('INSERT INTO courts (id, slug, owner_id, name, sport, sport_label, area, address, price_per_hour, peak_price, price_bands, images, description, status, featured, open_time, close_time, highlights, facilities, sub_courts, sub_court_details) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                [$id, $slug, $ownerId, $name, $sport, sport_label($sport), $area, $address, $price, $peak, j($bands), j($images), $desc, $status, $featured, '05:00', '23:00', j(['Mặt sân mới', 'Đèn LED chiếu sáng']), j(['Bãi giữ xe', 'Nước uống']), j($subNames), j($subDetails)]);
             audit('courts', 'Thêm sân mới', $name, "Tạo sân {$name} ({$area})", 'success');
             return ['id' => $id, 'created' => true];
         } else {
             $c = q_one('SELECT * FROM courts WHERE id = ?', [$id]) ?: fail('Không tìm thấy sân.');
-            q('UPDATE courts SET name = ?, sport = ?, sport_label = ?, area = ?, address = ?, owner_id = ?, price_per_hour = ?, peak_price = ?, price_bands = ?, images = ?, description = ?, status = ?, featured = ? WHERE id = ?',
-                [$name, $sport, sport_label($sport), $area, $address, $ownerId, $price, $peak, j($bands), j([$image]), $desc, $status, $featured, $id]);
+            $finalSubNames = $subNames ?: court_sub_courts_list($c);
+            $finalSubDetails = $subDetails ?: court_sub_court_details_list($c);
+            q('UPDATE courts SET name = ?, sport = ?, sport_label = ?, area = ?, address = ?, owner_id = ?, price_per_hour = ?, peak_price = ?, price_bands = ?, images = ?, description = ?, status = ?, featured = ?, sub_courts = ?, sub_court_details = ? WHERE id = ?',
+                [$name, $sport, sport_label($sport), $area, $address, $ownerId, $price, $peak, j($bands), j($images), $desc, $status, $featured, j($finalSubNames), j($finalSubDetails), $id]);
             audit('courts', 'Cập nhật sân', $name, "Sửa thông tin sân {$name} (#{$id})", 'info');
             return ['id' => $id, 'created' => false];
         }
+    },
+
+    'court_upload_images' => function () {
+        need('courts');
+        $files = $_FILES['images'] ?? ($_FILES['court_images'] ?? []);
+        $saved = save_court_images($files, []);
+        if (!$saved) {
+            fail('Vui lòng chọn ít nhất 1 file ảnh hợp lệ (JPG, PNG, WEBP, GIF dưới 8MB).');
+        }
+        return [
+            'paths' => $saved,
+            'urls' => array_map('court_public_image_url', $saved),
+        ];
     },
 
     'court_delete_permanent' => function () {

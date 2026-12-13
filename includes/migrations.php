@@ -191,6 +191,9 @@ function ensure_sitemap_schema(): void
         if (!$pdo->query("SHOW COLUMNS FROM courts LIKE 'sub_courts'")->fetchColumn()) {
             $pdo->exec("ALTER TABLE courts ADD COLUMN sub_courts TEXT NULL AFTER field_types");
         }
+        if (!$pdo->query("SHOW COLUMNS FROM courts LIKE 'sub_court_details'")->fetchColumn()) {
+            $pdo->exec("ALTER TABLE courts ADD COLUMN sub_court_details TEXT NULL AFTER sub_courts");
+        }
         if (!$pdo->query("SHOW COLUMNS FROM bookings LIKE 'sub_court'")->fetchColumn()) {
             $pdo->exec("ALTER TABLE bookings ADD COLUMN sub_court VARCHAR(80) NULL DEFAULT NULL AFTER court_name, ADD KEY idx_bk_sub (court_id, booking_date, sub_court)");
         }
@@ -687,6 +690,9 @@ function ensure_sitemap_schema(): void
     try {
         if (!$pdo->query("SHOW COLUMNS FROM courts LIKE 'sub_courts'")->fetchColumn()) {
             $pdo->exec("ALTER TABLE courts ADD COLUMN sub_courts TEXT NULL AFTER field_types");
+        }
+        if (!$pdo->query("SHOW COLUMNS FROM courts LIKE 'sub_court_details'")->fetchColumn()) {
+            $pdo->exec("ALTER TABLE courts ADD COLUMN sub_court_details TEXT NULL AFTER sub_courts");
         }
         if (!$pdo->query("SHOW COLUMNS FROM bookings LIKE 'sub_court'")->fetchColumn()) {
             $pdo->exec("ALTER TABLE bookings ADD COLUMN sub_court VARCHAR(80) NULL DEFAULT NULL AFTER court_name, ADD KEY idx_bk_sub (court_id, booking_date, sub_court)");

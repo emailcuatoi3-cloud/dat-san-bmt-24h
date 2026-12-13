@@ -155,7 +155,7 @@ if ($targetUserId > 0) {
         '/don-dat-san/' . $bookingCode . '?ve=1',
         'paid_cust:' . $bookingCode,
         'customer',
-        ['kind' => 'deposit_paid', 'bookingId' => $updatedBooking['id'], 'bookingCode' => $bookingCode]
+        ['kind' => 'deposit_paid', 'bookingId' => $updatedBooking['id'], 'bookingCode' => $bookingCode, 'courtId' => $updatedBooking['court_id']]
     );
 }
 
@@ -170,7 +170,7 @@ if (!empty($court['owner_id'])) {
         '/chu-san?tab=bookings',
         'paid_owner:' . $bookingCode,
         'owner',
-        ['kind' => 'deposit_paid', 'bookingId' => $updatedBooking['id'], 'bookingCode' => $bookingCode]
+        ['kind' => 'deposit_paid', 'bookingId' => $updatedBooking['id'], 'bookingCode' => $bookingCode, 'courtId' => $updatedBooking['court_id']]
     );
 }
 
