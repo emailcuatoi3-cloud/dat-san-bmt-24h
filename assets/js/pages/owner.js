@@ -3,7 +3,7 @@
  */
 import { esc, errorBlock, loadingBlock, toast } from '../core/ui.js';
 import { subscribeSlots } from '../core/realtime.js';
-import { mountDashboardNotificationBell, playNotifTone, triggerBrowserPush, fetchNotifications, showBellFlyoutPush } from '../core/notificationCenter.js?v=20261212_03';
+import { mountDashboardNotificationBell, playNotifTone, triggerBrowserPush, fetchNotifications, showBellFlyoutPush } from '../core/notificationCenter.js?v=20261213_01';
 import { PAGE, S, main, loadData, dateText, slotText, money } from './owner-shared.js?v=20261204_01';
 import { openCounterBooking, openBookingDetail, approveBooking, resetInvoices } from './owner-ops.js?v=20261213_02';
 import {

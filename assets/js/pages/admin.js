@@ -3,7 +3,7 @@
  */
 import { api, esc, toast, confirmBox, setBusy, formData, on, statusBadge, emptyState, loadingBlock, errorBlock, formatDateTime, downloadCsv, url } from '../core/ui.js?v=20261123_04';
 import { subscribeSlots } from '../core/realtime.js';
-import { mountDashboardNotificationBell } from '../core/notificationCenter.js?v=20261212_03';
+import { mountDashboardNotificationBell } from '../core/notificationCenter.js?v=20261213_01';
 import { openInvoiceModal, invoiceBadge, filterByDate, exportInvoices } from '../core/invoice.js';
 import { mountStatsDashboard } from '../core/statsDashboard.js?v=20261213_01';
 import { describeDiscount, describeConditions, promotionState } from '../lib/promotions.js';

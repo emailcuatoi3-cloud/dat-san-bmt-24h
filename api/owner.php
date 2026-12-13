@@ -490,10 +490,10 @@ run_api([
                         'Đánh giá sân sau lượt chơi #' . $b['code'],
                         'Lượt chơi tại ' . ($b['court_name'] ?: 'sân thể thao') . ' đã hoàn thành. Chia sẻ cảm nhận của bạn nhé!',
                         'review',
-                        '/tai-khoan?tab=history&review=' . $b['code'],
+                        '/don-dat-san/' . $b['code'] . '?danh-gia=1#review-card',
                         'review_invite:' . $b['code'],
                         'customer',
-                        ['kind' => 'review_invite', 'action' => 'review', 'bookingId' => $b['id'], 'bookingCode' => $b['code']]
+                        ['kind' => 'review_invite', 'action' => 'review', 'bookingId' => $b['id'], 'bookingCode' => $b['code'], 'courtId' => $b['court_id']]
                     );
                 }
             } else {
@@ -529,6 +529,11 @@ run_api([
         ws_emit_booking($b['court_id'], $b['booking_date'], $b['code'], $status, $updated['paymentStatus'] ?? $b['payment_status'], 'booking_status');
         if (in_array($status, ['confirmed', 'cancelled'], true)) {
             @send_booking_status_email($updated, $status, (string) ($reason ?: ''), 'owner');
+        } elseif ($status === 'completed' && empty($b['review_invite_sent_at']) && (!empty($updated['customerEmail']) || !empty($b['customer_id'])) && !q_val('SELECT id FROM reviews WHERE booking_id = ?', [$b['id']])) {
+            $claimed = q('UPDATE bookings SET review_invite_sent_at = NOW() WHERE id = ? AND review_invite_sent_at IS NULL', [$b['id']]);
+            if ($claimed->rowCount() > 0) {
+                @send_review_invite_email($updated);
+            }
         }
         return $updated;
     },
