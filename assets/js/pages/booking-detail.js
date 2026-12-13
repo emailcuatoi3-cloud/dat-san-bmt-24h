@@ -13,6 +13,8 @@ import { copyTicketText, shareTicketNative } from '../lib/ticketShare.js';
 import { HOTLINE, HOLD_MINUTES, bankAccount, buildVietQrUrl, resolveRefundQrSrc } from '../lib/payment.js?v=20261208_01';
 import { formatCountdown, remainingHoldSeconds } from '../lib/booking.js?v=20261203_04';
 import { subscribeSlots } from '../core/realtime.js';
+import { openReviewModal } from '../core/reviewModal.js?v=20261213_01';
+import { readMyBookingCodes } from '../lib/myBookings.js';
 
 const b = PAGE.booking;
 if (b) {
@@ -37,6 +39,14 @@ if (b) {
   const cancelReasonText = b.rejectReason || b.cancelReason || 'Đơn đặt sân đã bị hủy';
   const secondsLeft = isApprovedWaitingDeposit ? remainingHoldSeconds(b.holdExpiresAt) : 0;
   const expired = isApprovedWaitingDeposit && secondsLeft <= 0;
+  const urlParams = new URLSearchParams(location.search);
+  const wantsQuickReview = urlParams.get('danh-gia') === '1';
+  const presetStars = Math.max(0, Math.min(5, Number(urlParams.get('stars') || 0))) || (wantsQuickReview ? 5 : 0);
+  const reviewSig = String(PAGE.reviewSig || '');
+  let curReview = PAGE.review || null;
+  const sessionWindowCheck = getSessionWindow({ ...b, address: b.address });
+  const isFinishedForReview = b.status === 'completed' || (b.status === 'confirmed' && Boolean(sessionWindowCheck && Date.now() >= sessionWindowCheck.end.getTime()));
+
   const extrasSum = Array.isArray(b.extras) ? b.extras.reduce((sum, x) => sum + (Number(x.total) || ((Number(x.price) || 0) * (Number(x.quantity) || 1))), 0) : 0;
   const courtFeeOnly = Math.max(0, (b.baseTotal || b.totalPrice) - extrasSum);
   const data = ticketData(b);
@@ -159,7 +169,8 @@ if (b) {
                  <button type="button" data-download-qr class="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-primary-300 bg-primary-50/70 px-3.5 py-2.5 text-xs font-semibold text-primary-800 transition-colors hover:bg-primary-100 disabled:opacity-70"><i class="ri-qr-code-line text-sm" aria-hidden="true"></i>Tải mã QR</button>
                  <button type="button" data-download class="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-background-300 px-3.5 py-2.5 text-xs font-semibold text-foreground-800 transition-colors hover:border-primary-400 hover:text-primary-700"><i class="ri-download-2-line text-sm" aria-hidden="true"></i>Tải ảnh vé</button>
                  <button type="button" onclick="window.print()" class="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-background-300 px-3.5 py-2.5 text-xs font-semibold text-foreground-800 transition-colors hover:border-primary-400 hover:text-primary-700"><i class="ri-printer-line text-sm" aria-hidden="true"></i>In vé</button>
-                 ${b.status === 'completed' ? `<a href="${url(`/dat-san/${encodeURIComponent(b.courtSlug || '')}?rebook=${encodeURIComponent(b.code)}&offset=7`)}" class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-accent-500 px-3.5 py-2.5 text-xs font-bold text-background-950 transition-colors hover:bg-accent-600"><i class="ri-refresh-line text-sm" aria-hidden="true"></i>Đặt lại sân</a>` : ''}`
+                 ${b.status === 'completed' ? `<a href="${url(`/dat-san/${encodeURIComponent(b.courtSlug || '')}?rebook=${encodeURIComponent(b.code)}&offset=7`)}" class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-accent-500 px-3.5 py-2.5 text-xs font-bold text-background-950 transition-colors hover:bg-accent-600"><i class="ri-refresh-line text-sm" aria-hidden="true"></i>Đặt lại sân</a>` : ''}
+                 ${isFinishedForReview ? (curReview ? `<a href="#review-card" class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-primary-200 bg-primary-50 px-3.5 py-2.5 text-xs font-semibold text-primary-800"><i class="ri-checkbox-circle-line text-sm" aria-hidden="true"></i>Đã đánh giá (${curReview.rating}★)</a>` : `<button type="button" data-open-review class="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-accent-300 bg-accent-50 px-3.5 py-2.5 text-xs font-bold text-accent-900 transition-colors hover:bg-accent-100"><i class="ri-star-smile-line text-sm" aria-hidden="true"></i>Đánh giá sân</button>`) : ''}`
               : isCancelled
               ? `<div class="flex flex-col gap-2.5 w-full">
                   <div class="flex flex-wrap items-center gap-2"><span class="inline-flex items-center gap-1.5 rounded-md bg-rose-50 px-3 py-2 text-xs leading-relaxed text-rose-700 border border-accent-200"><i class="ri-error-warning-line text-sm" aria-hidden="true"></i><b>${esc(cancelActorText)}:</b> ${esc(cancelReasonText)}</span>${refundHighlightBadge}</div>
@@ -176,6 +187,125 @@ if (b) {
     <p class="mt-4 flex items-start gap-1.5 rounded-md bg-background-50 px-3 py-2.5 text-[11px] leading-relaxed text-foreground-600"><i class="ri-information-line mt-0.5 text-sm" aria-hidden="true"></i><span>Có mặt trước giờ chơi 10 phút. Vé QR là căn cứ check-in tại sân, chỉ chia sẻ với người cùng đội.</span></p>
     <div data-ticket-note></div>
   </section>`;
+
+  // ---- Đánh giá 1-click sau lượt chơi ----
+  function renderReviewSection() {
+    const host = $('#review-card');
+    if (!host) return;
+    if (!isFinishedForReview) {
+      host.innerHTML = '';
+      return;
+    }
+    if (curReview) {
+      const starsHtml = [1, 2, 3, 4, 5].map((s) => `<i class="text-base ${s <= Number(curReview.rating || 0) ? 'ri-star-fill text-accent-500' : 'ri-star-line text-background-300'}" aria-hidden="true"></i>`).join('');
+      host.innerHTML = `<section class="rounded-lg border border-primary-200 bg-white p-5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h2 class="flex items-center gap-2 font-heading text-base font-bold text-foreground-950"><i class="ri-star-smile-fill text-accent-500" aria-hidden="true"></i>Đánh giá của bạn cho lượt chơi này</h2>
+          <span class="inline-flex items-center gap-1 rounded-full bg-primary-50 px-2.5 py-0.5 text-[11px] font-bold text-primary-700"><i class="ri-verified-badge-line" aria-hidden="true"></i>Đã ghi nhận</span>
+        </div>
+        <div class="mt-2.5 flex items-center gap-1">${starsHtml}<span class="ml-1.5 text-xs font-bold text-foreground-800">${curReview.rating}/5 sao</span></div>
+        ${curReview.comment ? `<p class="mt-2 text-sm leading-relaxed text-foreground-700">${esc(curReview.comment)}</p>` : ''}
+        ${Array.isArray(curReview.tags) && curReview.tags.length ? `<div class="mt-2 flex flex-wrap gap-1.5">${curReview.tags.map((tg) => `<span class="rounded-full bg-background-100 px-2.5 py-0.5 text-[11px] font-medium text-foreground-700">${esc(tg)}</span>`).join('')}</div>` : ''}
+        ${curReview.ownerReply ? `<div class="mt-3 rounded-md border border-primary-200 bg-primary-50 px-3 py-2 text-xs text-primary-900"><p class="font-bold">Phản hồi từ chủ sân:</p><p class="mt-0.5">${esc(curReview.ownerReply)}</p></div>` : ''}
+      </section>`;
+      return;
+    }
+
+    const QUICK_TAGS = ['Mặt sân tốt', 'Đèn sáng', 'Sạch sẽ', 'Nhân viên thân thiện', 'Giá hợp lý', 'Đặt sân nhanh'];
+    const STAR_TEXT = { 1: 'Chưa tốt', 2: 'Cần cải thiện', 3: 'Bình thường', 4: 'Tốt', 5: 'Tuyệt vời' };
+    const qState = { rating: presetStars || 5, tags: [] };
+    host.innerHTML = `<section class="rounded-lg border border-primary-300 bg-white p-5">
+      <div class="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h2 class="flex items-center gap-2 font-heading text-base font-bold text-foreground-950"><i class="ri-star-smile-line text-accent-500" aria-hidden="true"></i>Đánh giá trải nghiệm tại ${esc(b.courtName)}</h2>
+          <p class="mt-1 text-xs text-foreground-500">Chọn số sao và vài tiêu chí nhanh để góp ý cho chủ sân &amp; cộng đồng người chơi.</p>
+        </div>
+        <span class="rounded-full bg-primary-50 px-2.5 py-0.5 text-[11px] font-semibold text-primary-700">1 chạm</span>
+      </div>
+      <div class="mt-3 flex flex-wrap items-center gap-1.5" data-inline-stars>
+        ${[1, 2, 3, 4, 5].map((s) => `<button type="button" data-istar="${s}" aria-label="Chọn ${s} sao" class="flex h-9 w-9 cursor-pointer items-center justify-center rounded-md transition-colors hover:bg-accent-50"><i class="text-2xl ${s <= qState.rating ? 'ri-star-fill text-accent-500' : 'ri-star-line text-background-400'}" aria-hidden="true"></i></button>`).join('')}
+        <span data-istar-label class="ml-1.5 text-xs font-bold text-foreground-800">${STAR_TEXT[qState.rating] || 'Chọn số sao'}</span>
+      </div>
+      <div class="mt-3 flex flex-wrap gap-1.5" data-inline-tags>
+        ${QUICK_TAGS.map((tg) => `<button type="button" data-itag="${esc(tg)}" class="cursor-pointer rounded-full border border-background-300 bg-white px-3 py-1 text-xs font-medium text-foreground-700 transition-colors hover:border-primary-400 hover:text-primary-700">${esc(tg)}</button>`).join('')}
+      </div>
+      <div class="mt-3">
+        <textarea id="bd-review-comment" rows="2" maxlength="500" placeholder="Ví dụ: Sân đẹp, đèn sáng đều, nhận sân nhanh..." class="w-full rounded-md border border-background-300 bg-white px-3 py-2 text-sm text-foreground-950 placeholder:text-foreground-400 focus:border-primary-400 focus:outline-none"></textarea>
+        <div class="mt-2 flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap gap-1.5 text-[11px]">
+            ${['Sân đẹp, đèn sáng, phục vụ nhiệt tình!', 'Đặt sân nhanh, đúng giờ, sẽ quay lại.'].map((sample) => `<button type="button" data-isample="${esc(sample)}" class="cursor-pointer rounded bg-background-100 px-2 py-1 text-foreground-600 hover:bg-primary-50 hover:text-primary-700">+ ${esc(sample)}</button>`).join('')}
+          </div>
+          <button type="button" id="bd-review-submit" class="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md bg-primary-500 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-primary-600 disabled:opacity-70"><i class="ri-send-plane-line" aria-hidden="true"></i>Gửi đánh giá</button>
+        </div>
+      </div>
+      <p id="bd-review-err" class="mt-2 hidden text-xs font-semibold text-accent-700"></p>
+    </section>`;
+
+    const paintInlineStars = () => {
+      host.querySelectorAll('[data-istar]').forEach((btn) => {
+        const s = Number(btn.dataset.istar);
+        btn.firstElementChild.className = `text-2xl ${s <= qState.rating ? 'ri-star-fill text-accent-500' : 'ri-star-line text-background-400'}`;
+      });
+      const lbl = host.querySelector('[data-istar-label]');
+      if (lbl) lbl.textContent = STAR_TEXT[qState.rating] || 'Chọn số sao';
+    };
+
+    host.addEventListener('click', async (ev) => {
+      const sb = ev.target.closest('[data-istar]');
+      if (sb) {
+        qState.rating = Number(sb.dataset.istar);
+        paintInlineStars();
+        return;
+      }
+      const tb = ev.target.closest('[data-itag]');
+      if (tb) {
+        const val = tb.dataset.itag;
+        if (qState.tags.includes(val)) qState.tags = qState.tags.filter((x) => x !== val);
+        else if (qState.tags.length < 4) qState.tags.push(val);
+        host.querySelectorAll('[data-itag]').forEach((btn) => {
+          const on = qState.tags.includes(btn.dataset.itag);
+          btn.className = `cursor-pointer rounded-full border px-3 py-1 text-xs font-medium transition-colors ${on ? 'border-primary-400 bg-primary-50 text-primary-800' : 'border-background-300 bg-white text-foreground-700 hover:border-primary-400 hover:text-primary-700'}`;
+        });
+        return;
+      }
+      const smp = ev.target.closest('[data-isample]');
+      if (smp) {
+        const ta = host.querySelector('#bd-review-comment');
+        if (ta) { ta.value = smp.dataset.isample || ''; ta.focus(); }
+        return;
+      }
+      if (ev.target.closest('#bd-review-submit')) {
+        const errEl = host.querySelector('#bd-review-err');
+        const btn = host.querySelector('#bd-review-submit');
+        const comment = (host.querySelector('#bd-review-comment')?.value || '').trim();
+        if (!qState.rating) { errEl.textContent = 'Hãy chọn số sao cho lượt chơi này.'; errEl.classList.remove('hidden'); return; }
+        if (comment.length < 5) { errEl.textContent = 'Vui lòng nhập cảm nhận (tối thiểu 5 ký tự) hoặc chọn câu gợi ý nhanh.'; errEl.classList.remove('hidden'); return; }
+        errEl.classList.add('hidden');
+        btn.disabled = true;
+        btn.innerHTML = '<i class="ri-loader-4-line animate-spin"></i> Đang gửi...';
+        try {
+          const rvRes = await api('reviews', 'submit', {
+            courtSlug: b.courtSlug || '',
+            bookingCode: b.code,
+            codes: readMyBookingCodes(),
+            reviewSig,
+            rating: qState.rating,
+            comment,
+            tags: qState.tags,
+          });
+          curReview = rvRes;
+          toast('Cảm ơn bạn đã gửi đánh giá sân!');
+          renderReviewSection();
+        } catch (err) {
+          errEl.textContent = err.message || 'Không thể gửi đánh giá lúc này.';
+          errEl.classList.remove('hidden');
+          btn.disabled = false;
+          btn.innerHTML = '<i class="ri-send-plane-line" aria-hidden="true"></i>Gửi đánh giá';
+        }
+      }
+    });
+  }
+  renderReviewSection();
 
   // ---- Tóm tắt đơn ----
   const steps = [
@@ -440,6 +570,21 @@ if (b) {
       $('[data-share-note]').innerHTML = note(ok, ok ? 'Đã sao chép đường dẫn. Gửi vào nhóm Zalo hoặc Messenger của đội là mở được ngay.' : 'Chưa sao chép tự động được. Bấm giữ vào ô đường dẫn để chép tay.');
       return;
     }
+    if (t.closest('[data-open-review]')) {
+      if (curReview) return;
+      return openReviewModal({
+        courtName: b.courtName,
+        courtSlug: b.courtSlug || '',
+        bookingCode: b.code,
+        initialRating: presetStars || 5,
+        reviewSig,
+        onSubmitted: (rvRes) => {
+          curReview = rvRes;
+          toast('Cảm ơn bạn đã gửi đánh giá sân!');
+          renderReviewSection();
+        },
+      });
+    }
     if (t.closest('[data-share-link]')) {
       const outcome = await shareTicketNative({ title: `Đơn đặt sân ${b.code}`, text: `${b.courtName} · ${b.slots[0]} - ${endTime} · ${formatLongDate(b.date)}\n${shareUrl}` });
       if (outcome === 'shared') $('[data-share-note]').innerHTML = note(true, 'Đã mở hộp chia sẻ của thiết bị. Chọn ứng dụng để gửi đường dẫn đơn.');
@@ -452,6 +597,12 @@ if (b) {
   });
 
   if (new URLSearchParams(location.search).get('ve') === '1' && confirmed) openQrModal();
+  if (wantsQuickReview && isFinishedForReview && !curReview) {
+    setTimeout(() => {
+      document.getElementById('review-card')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      document.getElementById('bd-review-comment')?.focus();
+    }, 120);
+  }
 
   if (isPending || isApprovedWaitingDeposit) {
     let reloading = false;

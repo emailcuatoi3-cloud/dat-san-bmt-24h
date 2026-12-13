@@ -138,7 +138,7 @@ function ensure_sitemap_schema(): void
     $done = true;
 
     $pdo = db();
-    $schemaVersion = '20261213_01';
+    $schemaVersion = '20261213_02';
     try {
         $curVer = $pdo->query("SELECT svalue FROM system_settings WHERE skey = 'schema_version'")->fetchColumn();
         if ($curVer === $schemaVersion) {
@@ -468,6 +468,14 @@ function ensure_sitemap_schema(): void
         $hasPendingRem = (bool) $pdo->query("SHOW COLUMNS FROM bookings LIKE 'pending_reminder_sent_at'")->fetchColumn();
         if (!$hasPendingRem) {
             $pdo->exec("ALTER TABLE bookings ADD COLUMN pending_reminder_sent_at DATETIME NULL DEFAULT NULL AFTER checkin_reminder_sent_at");
+        }
+    } catch (Throwable $e) {}
+
+    // Bổ sung cột review_invite_sent_at để gửi email mời đánh giá 1-click đúng 1 lần sau trận
+    try {
+        $hasReviewInviteSent = (bool) $pdo->query("SHOW COLUMNS FROM bookings LIKE 'review_invite_sent_at'")->fetchColumn();
+        if (!$hasReviewInviteSent) {
+            $pdo->exec("ALTER TABLE bookings ADD COLUMN review_invite_sent_at DATETIME NULL DEFAULT NULL AFTER pending_reminder_sent_at");
         }
     } catch (Throwable $e) {}
 

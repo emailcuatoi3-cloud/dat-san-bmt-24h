@@ -8,7 +8,7 @@ import { readMyBookingCodes } from '../lib/myBookings.js';
 const TAGS = ['Mặt sân tốt', 'Đèn sáng', 'Sạch sẽ', 'Nhân viên thân thiện', 'Giá hợp lý', 'Dễ tìm', 'Có chỗ giữ xe', 'Đặt sân nhanh'];
 const LABELS = { 1: 'Chưa tốt', 2: 'Cần cải thiện', 3: 'Bình thường', 4: 'Tốt', 5: 'Tuyệt vời' };
 
-export function openReviewModal({ courtName = '', courtSlug = '', bookingCode = '', eligibleBookings = [], onSubmitted }) {
+export function openReviewModal({ courtName = '', courtSlug = '', bookingCode = '', eligibleBookings = [], initialRating = 0, reviewSig = '', onSubmitted }) {
   const bookings = bookingCode
     ? [{ code: bookingCode, label: `${bookingCode} · Đơn đã hoàn thành` }]
     : Array.isArray(eligibleBookings)
@@ -17,7 +17,8 @@ export function openReviewModal({ courtName = '', courtSlug = '', bookingCode = 
 
   if (!bookings.length) return;
 
-  const state = { rating: 0, hover: 0, tags: [], bookingCode: bookings[0].code };
+  const initStar = Math.max(0, Math.min(5, Number(initialRating || 0)));
+  const state = { rating: initStar, hover: 0, tags: [], bookingCode: bookings[0].code };
   const bookingPickerHtml =
     bookings.length === 1
       ? `<div class="mt-4 flex items-center gap-2 rounded-md border border-background-300 bg-background-50 px-3 py-2.5"><i class="ri-ticket-2-line text-foreground-500" aria-hidden="true"></i><span class="font-mono text-sm font-semibold text-foreground-950">${esc(bookings[0].code)}</span><span class="ml-auto text-[11px] font-medium text-primary-700">${esc(bookings[0].dateLabel ? `${bookings[0].dateLabel} · Đã trải nghiệm` : 'Đơn đã hoàn thành')}</span></div>`
@@ -93,6 +94,7 @@ export function openReviewModal({ courtName = '', courtSlug = '', bookingCode = 
     }).join('');
   };
   paintTags();
+  paintStars();
 
   el.addEventListener('click', async (event) => {
     const star = event.target.closest('[data-star]');
@@ -122,6 +124,7 @@ export function openReviewModal({ courtName = '', courtSlug = '', bookingCode = 
         courtSlug,
         bookingCode: selectedCode,
         codes: readMyBookingCodes(),
+        reviewSig,
         rating: state.rating,
         comment,
         tags: state.tags,

@@ -8,11 +8,31 @@
 $code = strtoupper(trim($params[0] ?? ''));
 $row = $code ? q_one(BOOKING_SELECT . ' WHERE b.code = ?', [$code]) : null;
 $booking = $row ? map_booking($row) : null;
+$existingReview = null;
+$reviewSig = '';
+if ($row) {
+    $rvRow = q_one('SELECT id, rating, comment, tags, owner_reply, moderation_status, created_at FROM reviews WHERE booking_id = ?', [$row['id']]);
+    if ($rvRow && ($rvRow['moderation_status'] ?? 'approved') !== 'hidden') {
+        $existingReview = [
+            'id' => $rvRow['id'],
+            'rating' => (int) $rvRow['rating'],
+            'comment' => $rvRow['comment'],
+            'tags' => jd($rvRow['tags']),
+            'ownerReply' => $rvRow['owner_reply'] ?? '',
+            'createdAt' => iso($rvRow['created_at']),
+        ];
+    }
+    $rsigIn = trim((string) ($_GET['rsig'] ?? ''));
+    $expectedSig = booking_review_token($row);
+    if ($rsigIn !== '' && $expectedSig !== '' && hash_equals($expectedSig, $rsigIn)) {
+        $reviewSig = $rsigIn;
+    }
+}
 
 render_page([
     'title' => ($booking ? 'Đơn ' . $booking['code'] : 'Chi tiết đơn đặt sân') . ' - ' . SITE_NAME,
     'script' => 'pages/booking-detail.js',
-    'data' => ['booking' => $booking],
+    'data' => ['booking' => $booking, 'review' => $existingReview, 'reviewSig' => $reviewSig],
 ], function () use ($booking) {
     page_hero(
         [['Trang chủ', '/'], ['Tài khoản của tôi', '/tai-khoan'], ['Chi tiết đơn đặt sân']],
@@ -37,7 +57,7 @@ render_page([
       </div>
     <?php else: ?>
       <div class="grid grid-cols-1 items-start gap-5 lg:grid-cols-[1fr_360px]">
-        <div class="flex min-w-0 flex-col gap-4"><div id="ticket-card"></div><div id="summary-card"></div></div>
+        <div class="flex min-w-0 flex-col gap-4"><div id="ticket-card"></div><div id="review-card"></div><div id="summary-card"></div></div>
         <aside class="flex min-w-0 flex-col gap-4 lg:sticky lg:top-[88px]">
           <div id="reminder-card"></div>
           <div id="share-card"></div>

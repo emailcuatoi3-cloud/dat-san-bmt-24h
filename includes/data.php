@@ -860,7 +860,7 @@ function auto_complete_bookings(): void
     auto_cancel_missed_checkins();
     process_checkin_reminders();
     process_pending_booking_reminders();
-    $rows = q_all("SELECT id, code, court_id, court_name, booking_date, slots, customer_id, customer_phone FROM bookings WHERE status = 'confirmed' AND booking_date <= CURDATE() AND NOT (source = 'online' AND payment_status = 'unpaid' AND deposit_amount > 0)");
+    $rows = q_all("SELECT id, code, court_id, court_name, booking_date, start_slot, duration_minutes, slots, customer_id, customer_name, customer_phone, customer_email, total_price, deposit_amount, review_invite_sent_at FROM bookings WHERE status = 'confirmed' AND booking_date <= CURDATE() AND NOT (source = 'online' AND payment_status = 'unpaid' AND deposit_amount > 0)");
     $doneRows = [];
     foreach ($rows as $r) {
         if (session_ended($r['booking_date'], jd($r['slots']))) $doneRows[] = $r;
@@ -868,9 +868,9 @@ function auto_complete_bookings(): void
     if (!$doneRows) return;
     $ids = array_column($doneRows, 'id');
     q('UPDATE bookings SET status = \'completed\' WHERE id IN (' . in_list($ids) . ')', $ids);
-    if (function_exists('push_notification') && function_exists('resolve_booking_customer_id')) {
-        foreach ($doneRows as $dr) {
-            if (q_val('SELECT id FROM reviews WHERE booking_id = ?', [$dr['id']])) continue;
+    foreach ($doneRows as $dr) {
+        if (q_val('SELECT id FROM reviews WHERE booking_id = ?', [$dr['id']])) continue;
+        if (function_exists('push_notification') && function_exists('resolve_booking_customer_id')) {
             $cid = resolve_booking_customer_id($dr);
             if ($cid > 0) {
                 push_notification(
@@ -878,11 +878,18 @@ function auto_complete_bookings(): void
                     'Đánh giá sân sau lượt chơi #' . $dr['code'],
                     'Lượt chơi tại ' . ($dr['court_name'] ?: 'sân thể thao') . ' đã kết thúc. Hãy để lại đánh giá sao giúp cộng đồng nhé!',
                     'review',
-                    '/tai-khoan?tab=history&review=' . $dr['code'],
+                    '/don-dat-san/' . $dr['code'] . '?danh-gia=1#review-card',
                     'review_invite:' . $dr['code'],
                     'customer',
                     ['kind' => 'review_invite', 'action' => 'review', 'bookingId' => $dr['id'], 'bookingCode' => $dr['code'], 'courtId' => $dr['court_id'], 'courtName' => $dr['court_name']]
                 );
+            }
+        }
+        if (empty($dr['review_invite_sent_at']) && (!empty($dr['customer_email']) || (int) ($dr['customer_id'] ?? 0) > 0)) {
+            $claimed = q('UPDATE bookings SET review_invite_sent_at = NOW() WHERE id = ? AND review_invite_sent_at IS NULL', [$dr['id']]);
+            if ($claimed->rowCount() > 0) {
+                require_once __DIR__ . '/mailer.php';
+                @send_review_invite_email($dr);
             }
         }
     }

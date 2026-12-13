@@ -19,9 +19,15 @@ function review_clean_phone(?string $phone): string
     return preg_replace('/\D/', '', (string) $phone);
 }
 
-/** Kiểm tra đơn đặt sân có thuộc về người đang thao tác (tài khoản đang đăng nhập hoặc mã đơn trên thiết bị) hay không. */
-function viewer_owns_booking(array $b, ?array $u, array $codes): bool
+/** Kiểm tra đơn đặt sân có thuộc về người đang thao tác (tài khoản, mã đơn trên thiết bị hoặc chữ ký email mời đánh giá) hay không. */
+function viewer_owns_booking(array $b, ?array $u, array $codes, string $reviewSig = ''): bool
 {
+    if ($reviewSig !== '' && function_exists('booking_review_token')) {
+        $expected = booking_review_token($b);
+        if ($expected !== '' && hash_equals($expected, $reviewSig)) {
+            return true;
+        }
+    }
     $code = strtoupper(trim((string) ($b['code'] ?? '')));
     $codes = array_map(fn($c) => strtoupper(trim((string) $c)), $codes);
     if ($u) {
@@ -148,7 +154,8 @@ run_api([
         }
 
         $u = current_user();
-        if (!viewer_owns_booking($b, $u, $codes)) {
+        $reviewSig = trim(in_str('reviewSig'));
+        if (!viewer_owns_booking($b, $u, $codes, $reviewSig)) {
             if ($b['customer_id'] !== null && !$u) {
                 fail('Vui lòng đăng nhập đúng tài khoản đã đặt sân để gửi đánh giá.');
             }

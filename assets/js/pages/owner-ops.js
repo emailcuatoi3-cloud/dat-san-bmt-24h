@@ -3,7 +3,7 @@
  */
 import { api, esc, toast, confirmBox, setBusy, formData, on, statusBadge, emptyState, loadingBlock, errorBlock, formatDateTime } from '../core/ui.js?v=20261123_04';
 import { openReportModal } from '../core/reportModal.js';
-import { broadcastNotificationPulse } from '../core/notificationCenter.js?v=20261212_03';
+import { broadcastNotificationPulse } from '../core/notificationCenter.js?v=20261213_01';
 import { openInvoiceModal, invoiceBadge, filterByDate, exportInvoices, bookingToInvoice, getMockInvoice } from '../core/invoice.js?v=20261123_04';
 import { detectBookingConflicts, collectConflictIds } from '../lib/bookingConflicts.js?v=20261123_04';
 import { parseTicketPayload } from '../lib/checkin.js?v=20261123_04';

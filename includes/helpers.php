@@ -271,3 +271,14 @@ function fail(string $message): void
 {
     throw new RuntimeException($message);
 }
+
+/** Tạo chữ ký HMAC-SHA256 để xác thực link mời đánh giá 1-click gửi qua Email. */
+function booking_review_token(array $booking): string
+{
+    $id = trim((string) ($booking['id'] ?? ''));
+    $code = strtoupper(trim((string) ($booking['code'] ?? '')));
+    if ($id === '' || $code === '') return '';
+    $appSecret = getenv('APP_KEY') ?: '';
+    $secret = $appSecret !== '' ? $appSecret : (DB_HOST . '|' . DB_NAME . '|' . DB_USER . '|bmt24h-review-secret-v1');
+    return substr(hash_hmac('sha256', "{$id}|{$code}", $secret), 0, 24);
+}

@@ -2042,3 +2042,61 @@ HTML;
     $html = render_email_layout('Phản hồi yêu cầu liên hệ', $body, 'green', $subject);
     return send_app_mail($toEmail, $subject, $html, "contact_{$id}_reply", $errorOut);
 }
+
+/**
+ * Gửi email mời Khách hàng đánh giá 1-click sau khi hoàn thành lượt chơi.
+ */
+function send_review_invite_email(array $booking): bool
+{
+    $info = mail_booking_extract($booking);
+    if ($info['customerEmail'] === '') return false;
+
+    $name = mail_esc($info['customerName']);
+    $code = mail_esc($info['code']);
+    $court = mail_esc($info['courtName']);
+    $token = function_exists('booking_review_token') ? booking_review_token($booking) : '';
+    $baseReviewPath = '/don-dat-san/' . $info['code'] . '?danh-gia=1' . ($token !== '' ? '&rsig=' . urlencode($token) : '');
+    $ctaUrl = mail_app_link($baseReviewPath . '&stars=5#review-card');
+
+    $starLabels = [
+        1 => '1 ★',
+        2 => '2 ★',
+        3 => '3 ★',
+        4 => '4 ★',
+        5 => '5 ★',
+    ];
+    $starButtonsHtml = '';
+    foreach ($starLabels as $starVal => $starText) {
+        $href = mail_app_link($baseReviewPath . '&stars=' . $starVal . '#review-card');
+        if ($href === '') continue;
+        $isTop = $starVal === 5;
+        $bg = $isTop ? '#059669' : '#fffbeb';
+        $bd = $isTop ? '#059669' : '#fde68a';
+        $fg = $isTop ? '#ffffff' : '#b45309';
+        $starButtonsHtml .= '<td style="padding:4px;"><a href="' . mail_esc($href) . '" style="display:inline-block;background-color:' . $bg . ';border:1px solid ' . $bd . ';color:' . $fg . ';text-decoration:none;padding:9px 12px;border-radius:8px;font-size:13px;font-weight:700;white-space:nowrap;">' . $starText . '</a></td>';
+    }
+
+    $ctaHtml = $ctaUrl !== ''
+        ? "<div style=\"margin-top:18px;text-align:center;\"><a href=\"" . mail_esc($ctaUrl) . "\" style=\"display:inline-block;background-color:#059669;color:#ffffff;text-decoration:none;padding:12px 24px;border-radius:8px;font-size:14px;font-weight:700;\">Viết đánh giá ngay →</a></div>"
+        : '';
+
+    $body = <<<HTML
+      <p style="margin:0 0 12px;font-size:15px;">Xin chào <strong>{$name}</strong>,</p>
+      <p style="margin:0 0 16px;font-size:14px;line-height:1.6;color:#475569;">
+        Cảm ơn bạn vừa hoàn thành lượt chơi tại <strong>{$court}</strong> (mã đơn <strong style="color:#059669;">#{$code}</strong> · {$info['startSlot']} ngày {$info['dateLabel']}).
+        Đánh giá của bạn giúp chủ sân cải thiện chất lượng mặt sân, ánh sáng và hỗ trợ người chơi khác chọn sân chuẩn xác hơn.
+      </p>
+      <div style="background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:16px;margin-bottom:18px;text-align:center;">
+        <p style="margin:0 0 10px;font-size:13px;font-weight:700;color:#0f172a;">Chọn nhanh mức độ hài lòng của bạn:</p>
+        <table role="presentation" align="center" style="border-collapse:collapse;margin:0 auto;">
+          <tr>{$starButtonsHtml}</tr>
+        </table>
+        <p style="margin:10px 0 0;font-size:11px;color:#64748b;">Bấm vào số sao bất kỳ để mở thẳng khung đánh giá chỉ trong 1 chạm.</p>
+      </div>
+      {$ctaHtml}
+HTML;
+
+    $subject = "Bạn thấy {$info['courtName']} hôm nay thế nào? (Đơn #{$info['code']}) - " . SITE_NAME;
+    $html = render_email_layout("Mời đánh giá lượt chơi · #{$info['code']}", $body, 'green', $subject);
+    return queue_app_mail($info['customerEmail'], $subject, $html, ($info['code'] ?: 'booking') . '_review_invite', '', true);
+}

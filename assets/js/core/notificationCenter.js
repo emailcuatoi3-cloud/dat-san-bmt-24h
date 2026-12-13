@@ -846,9 +846,80 @@ export function mountSiteNotificationBell() {
       setOpen(false);
     }
   });
+  const dismissReviewKey = (code) => `bmt_rv_prompt_dismissed_${String(code || '').toUpperCase()}`;
+  function syncFloatingReviewPrompt() {
+    const existing = document.getElementById('bmt-review-prompt');
+    if (window.location.pathname.includes('/don-dat-san/')) {
+      existing?.remove();
+      return;
+    }
+    if (ntStore.prefs?.review === false) {
+      existing?.remove();
+      return;
+    }
+    const candidate = ntStore.items.find((n) => {
+      if (n.isRead || n.type !== 'review' || n.meta?.kind !== 'review_invite') return false;
+      const code = n.meta?.bookingCode || '';
+      try {
+        if (code && sessionStorage.getItem(dismissReviewKey(code)) === '1') return false;
+      } catch {}
+      return true;
+    });
+    if (!candidate) {
+      existing?.remove();
+      return;
+    }
+    const code = String(candidate.meta?.bookingCode || '').toUpperCase();
+    const courtName = candidate.meta?.courtName || 'sân thể thao';
+    if (existing && existing.dataset.rvId === String(candidate.id)) return;
+    existing?.remove();
+
+    const box = document.createElement('div');
+    box.id = 'bmt-review-prompt';
+    box.dataset.rvId = String(candidate.id);
+    box.setAttribute('role', 'region');
+    box.setAttribute('aria-label', 'Nhắc đánh giá sân sau trận');
+    box.style.cssText = 'position:fixed;left:16px;bottom:16px;width:min(340px,calc(100vw - 92px));z-index:115;';
+    const targetBase = code ? `/don-dat-san/${encodeURIComponent(code)}?danh-gia=1` : (candidate.link || '/tai-khoan?tab=history');
+    box.innerHTML = `
+      <div class="relative overflow-hidden rounded-xl border border-primary-300 bg-background-50 p-3.5 text-foreground-900 shadow-2xl">
+        <button type="button" data-rv-dismiss aria-label="Đóng nhắc đánh giá" style="position:absolute;top:8px;right:8px;" class="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-foreground-400 hover:bg-background-200 hover:text-foreground-800"><i class="ri-close-line text-base"></i></button>
+        <div class="flex items-start gap-2.5 pr-6">
+          <span class="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-amber-200 bg-amber-50 text-amber-600"><i class="ri-star-smile-fill text-base" aria-hidden="true"></i></span>
+          <div class="min-w-0 flex-1">
+            <p class="text-xs font-extrabold text-foreground-950">Trận đấu đã kết thúc — Đánh giá ngay!</p>
+            <p class="mt-0.5 text-[11px] leading-relaxed text-foreground-600">Bạn thấy <b>${esc(courtName)}</b>${code ? ` (#${esc(code)})` : ''} hôm nay thế nào?</p>
+          </div>
+        </div>
+        <div class="mt-2.5 flex items-center justify-between gap-2 border-t border-background-200 pt-2.5">
+          <div class="flex items-center gap-0.5" title="Chọn nhanh số sao để đánh giá">
+            ${[1, 2, 3, 4, 5].map((s) => `<button type="button" data-rv-star="${s}" aria-label="Đánh giá ${s} sao" class="flex h-7 w-7 cursor-pointer items-center justify-center rounded text-amber-500 transition-colors hover:bg-accent-50"><i class="ri-star-fill text-base" aria-hidden="true"></i></button>`).join('')}
+          </div>
+          <button type="button" data-rv-go class="cursor-pointer whitespace-nowrap rounded-md bg-primary-500 px-3 py-1.5 text-[11px] font-bold text-white transition-colors hover:bg-primary-600">Viết đánh giá →</button>
+        </div>
+      </div>`;
+    box.addEventListener('click', async (ev) => {
+      if (ev.target.closest('[data-rv-dismiss]')) {
+        try { if (code) sessionStorage.setItem(dismissReviewKey(code), '1'); } catch {}
+        box.remove();
+        return;
+      }
+      const starBtn = ev.target.closest('[data-rv-star]');
+      const goBtn = ev.target.closest('[data-rv-go]');
+      if (starBtn || goBtn) {
+        const starVal = Number(starBtn?.dataset.rvStar || 5);
+        await markNotificationRead(candidate.id, 'customer');
+        const sep = targetBase.includes('?') ? '&' : '?';
+        window.location.href = url(`${targetBase}${sep}stars=${starVal}#review-card`);
+      }
+    });
+    document.body.appendChild(box);
+  }
+
   window.addEventListener('resize', () => ui.open && positionPanel(null));
   window.addEventListener('bmt24h-notifications', () => {
     if (ui.open) renderPanel();
+    syncFloatingReviewPrompt();
   });
   window.addEventListener('bmt24h-close-header-popovers', (e) => {
     if (e.detail?.except !== 'notif' && ui.open) {

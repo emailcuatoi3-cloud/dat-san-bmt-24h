@@ -364,7 +364,7 @@ function sync_user_notifications(array $user, bool $force = false): void
                 'Đánh giá sân sau lượt chơi #' . $rb['code'],
                 'Bạn vừa hoàn thành trận tại ' . $rb['court_name'] . ' ngày ' . date('d/m/Y', strtotime($rb['booking_date'])) . '. Chia sẻ cảm nhận để giúp người chơi khác nhé!',
                 'review',
-                '/tai-khoan?tab=history&review=' . $rb['code'],
+                '/don-dat-san/' . $rb['code'] . '?danh-gia=1#review-card',
                 'review_invite:' . $rb['code'],
                 'customer',
                 [
