@@ -165,6 +165,7 @@ notifPanel?.addEventListener('click', (e) => {
 // ==================== REAL-TIME ĐỒNG BỘ ĐƠN MỚI & HỦY ĐƠN CHO CHỦ SÂN ====================
 let lastBookingHash = '';
 let isInitialLoaded = false;
+let syncingRealtime = false;
 
 function computeBookingsHash(bookings = []) {
   return bookings.map((b) => `${b.id}:${b.status}:${b.paymentStatus}:${b.approvedAt || ''}:${b.cancelledBy || ''}`).join('|');
@@ -238,7 +239,9 @@ async function syncOwnerRealtime(forceBg = false) {
     ownerBellCtrl?.refresh();
     lastBookingHash = curHash;
     isInitialLoaded = true;
-  } catch (err) { }
+  } catch (err) { } finally {
+    syncingRealtime = false;
+  }
 }
 
 (async () => {

@@ -1734,14 +1734,19 @@ function renderSlots() {
     const activeSub = currentSubCourt(c);
     const sessions = buildCourtSessions(c, subCourts);
 
-    if (S.startSlot) {
-      const selM = timeToMinutes(S.startSlot);
-      const matchSess = sessions.find((ss) => selM >= ss.start && selM < ss.end);
-      if (matchSess) S.sessionTab = matchSess.id;
-    }
+    const selectedSessId = S.startSlot
+      ? (sessions.find((ss) => {
+          const selM = timeToMinutes(S.startSlot);
+          return selM >= ss.start && selM < ss.end;
+        })?.id || '')
+      : '';
     if (!sessions.some((ss) => ss.id === S.sessionTab)) {
-      const firstAvail = sessions.find((ss) => ss.freeHalfCount > 0);
-      S.sessionTab = (firstAvail || sessions[0])?.id || 'morning';
+      if (selectedSessId) {
+        S.sessionTab = selectedSessId;
+      } else {
+        const firstAvail = sessions.find((ss) => ss.freeHalfCount > 0);
+        S.sessionTab = (firstAvail || sessions[0])?.id || 'morning';
+      }
     }
     const activeSess = sessions.find((ss) => ss.id === S.sessionTab) || sessions[0];
     const halfSlots = activeSess ? activeSess.halfSlots : [];
@@ -1750,10 +1755,14 @@ function renderSlots() {
 
     const tabsHtml = `<div class="grid grid-cols-1 gap-2.5 sm:grid-cols-3">${sessions.map((ss) => {
       const onTab = ss.id === S.sessionTab;
+      const hasPickedHere = selectedSessId === ss.id;
       return `<button type="button" data-session-tab="${ss.id}" class="cursor-pointer rounded-xl border p-3 text-left transition-all ${onTab ? 'border-primary-500 bg-primary-50 ring-1 ring-primary-500/20 shadow-sm' : 'border-background-200 bg-white hover:border-primary-300'}">
-        <div class="flex items-baseline gap-1.5">
-          <span class="font-heading text-sm font-bold text-foreground-950">${ss.label}</span>
-          <span class="text-xs font-medium text-foreground-500">${ss.startStr}–${ss.endStr}</span>
+        <div class="flex items-center justify-between gap-1.5">
+          <div class="flex items-baseline gap-1.5">
+            <span class="font-heading text-sm font-bold text-foreground-950">${ss.label}</span>
+            <span class="text-xs font-medium text-foreground-500">${ss.startStr}–${ss.endStr}</span>
+          </div>
+          ${hasPickedHere && !onTab ? `<span class="rounded-full bg-primary-100 px-2 py-0.5 text-[10px] font-bold text-primary-800">Đã chọn ${esc(S.startSlot)}</span>` : ''}
         </div>
         <p class="mt-1 text-xs font-bold ${ss.isPeak ? 'text-accent-600' : 'text-primary-600'}">${formatVnd(ss.hourPrice)}/giờ${ss.isPeak ? ' · cao điểm' : ''}</p>
         <p class="mt-0.5 text-[11px] text-foreground-500">${ss.freeLabel}</p>
@@ -3791,6 +3800,7 @@ app.addEventListener('click', async (event) => {
     S.date = val;
     calViewYm = val.slice(0, 7);
     S.startSlot = '';
+    S.sessionTab = '';
     S.error = '';
     saveDraft();
     renderError();
@@ -3803,6 +3813,7 @@ app.addEventListener('click', async (event) => {
     S.date = el('[data-date]').dataset.date;
     calViewYm = S.date.slice(0, 7);
     S.startSlot = '';
+    S.sessionTab = '';
     S.error = '';
     saveDraft();
     renderError();
