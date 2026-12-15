@@ -1646,7 +1646,7 @@ function renderDates() {
     (o) => `<button type="button" data-duration="${o.value}" class="cursor-pointer whitespace-nowrap rounded-full px-3.5 py-1.5 text-xs font-semibold transition-colors ${S.duration === o.value ? 'bg-primary-600 text-white shadow-sm' : 'text-foreground-600 hover:text-foreground-950'}">${o.label}</button>`,
   ).join('');
   $('#today-note').innerHTML = isTodayIso(S.date)
-    ? `<p class="mt-3 flex items-start gap-2 rounded-md bg-white/80 px-3 py-2 text-xs leading-relaxed text-foreground-600 border border-background-200"><i class="ri-information-line mt-0.5 text-primary-600" aria-hidden="true"></i>Hôm nay chỉ đặt được từ khung giờ sắp tới. Các ô đã qua được đánh dấu xám.</p>`
+    ? `<p class="mt-3 flex items-start gap-2 rounded-md border border-background-300 bg-background-100 px-3 py-2 text-xs leading-relaxed text-foreground-700"><i class="ri-information-line mt-0.5 text-primary-500" aria-hidden="true"></i>Hôm nay chỉ đặt được từ khung giờ sắp tới. Các ô đã qua được đánh dấu xám.</p>`
     : '';
 }
 
@@ -1799,18 +1799,18 @@ function renderSlots() {
           </button>`;
         }
         if (past) {
-          return `<span title="${esc(`${subName} · ${slot} đã qua`)}" class="h-10 rounded-lg border border-transparent bg-background-200/80 cursor-not-allowed"></span>`;
+          return `<span title="${esc(`${subName} · ${slot} đã qua`)}" class="h-10 rounded-lg border border-transparent bg-background-200/70 opacity-60 cursor-not-allowed"></span>`;
         }
         if (occupied) {
           const pulse = isJustTaken ? 'ring-2 ring-accent-500 animate-pulse' : '';
-          return `<span title="${esc(`${subName} · ${slot} đã có người đặt`)}" class="h-10 rounded-lg border border-background-200 cursor-not-allowed ${pulse}" style="background-color:rgba(148,163,184,0.12);background-image:repeating-linear-gradient(-45deg,rgba(148,163,184,0.32) 0 4px,transparent 4px 8px)"></span>`;
+          return `<span title="${esc(`${subName} · ${slot} đã có người đặt`)}" class="h-10 rounded-lg border border-background-300 cursor-not-allowed ${pulse}" style="background-color:rgba(148,163,184,0.12);background-image:repeating-linear-gradient(-45deg,rgba(148,163,184,0.32) 0 4px,transparent 4px 8px)"></span>`;
         }
         if (!canStart) {
           return `<span title="${esc(conflict.reason || `${subName} · ${slot} không đủ ${S.duration} phút`)}" class="h-10 rounded-lg border border-dashed border-background-300 bg-background-50/70 cursor-not-allowed"></span>`;
         }
-        const freedCls = isJustFreed ? 'ring-2 ring-emerald-500 bg-emerald-50 animate-bounce' : 'border-background-300 bg-white hover:border-primary-500 hover:bg-primary-50/60';
+        const freedCls = isJustFreed ? 'ring-2 ring-emerald-500 bg-emerald-50 animate-bounce' : 'border-background-300 bg-background-50 hover:border-primary-500 hover:bg-primary-50/70';
         return `<button type="button" data-slot="${slot}" data-sub-court="${esc(subName)}" title="${esc(`${subName} · ${slot} - ${endTimeOf(slot, S.duration)} (${formatVnd(slotPrice(c, slot))})`)}" class="group flex h-10 cursor-pointer items-center justify-center rounded-lg border transition-all ${freedCls}">
-          <span class="text-[10px] font-medium text-foreground-400/60 transition-colors group-hover:font-semibold group-hover:text-primary-700">${slot}</span>
+          <span class="text-[11px] font-semibold text-foreground-700 transition-colors group-hover:text-primary-600">${slot}</span>
         </button>`;
       }).join('');
 
@@ -1821,10 +1821,10 @@ function renderSlots() {
     }).join('');
 
     const legendHtml = `<div class="mt-3.5 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-background-200 pt-3 text-[11px] text-foreground-600">
-      <span class="inline-flex items-center gap-1.5"><span class="inline-block h-4 w-4 shrink-0 rounded border border-background-300 bg-white"></span> Trống</span>
+      <span class="inline-flex items-center gap-1.5"><span class="inline-block h-4 w-4 shrink-0 rounded border border-background-300 bg-background-50"></span> Trống</span>
       <span class="inline-flex items-center gap-1.5"><span class="inline-block h-4 w-4 shrink-0 rounded border border-dashed border-background-300 bg-background-50"></span> Không đủ thời lượng</span>
-      <span class="inline-flex items-center gap-1.5"><span class="inline-block h-4 w-4 shrink-0 rounded border border-background-200" style="background-color:rgba(148,163,184,0.12);background-image:repeating-linear-gradient(-45deg,rgba(148,163,184,0.32) 0 3px,transparent 3px 6px)"></span> Đã có người đặt</span>
-      <span class="inline-flex items-center gap-1.5"><span class="inline-block h-4 w-4 shrink-0 rounded border border-transparent bg-background-200/80"></span> Đã qua</span>
+      <span class="inline-flex items-center gap-1.5"><span class="inline-block h-4 w-4 shrink-0 rounded border border-background-300" style="background-color:rgba(148,163,184,0.12);background-image:repeating-linear-gradient(-45deg,rgba(148,163,184,0.32) 0 3px,transparent 3px 6px)"></span> Đã có người đặt</span>
+      <span class="inline-flex items-center gap-1.5"><span class="inline-block h-4 w-4 shrink-0 rounded border border-transparent bg-background-200/70 opacity-60"></span> Đã qua</span>
       <span class="inline-flex items-center gap-1.5"><span class="inline-block h-4 w-4 shrink-0 rounded bg-primary-600"></span> Bạn đang chọn</span>
     </div>`;
 

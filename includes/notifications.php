@@ -249,8 +249,15 @@ function sync_user_notifications(array $user, bool $force = false): void
     $ranInRequest[$uid] = true;
     $_SESSION[$sessKey] = time();
 
-    if (function_exists('auto_cancel_expired_holds')) auto_cancel_expired_holds();
-    if (function_exists('auto_complete_bookings')) auto_complete_bookings();
+    if (function_exists('ensure_sitemap_schema')) {
+        try { ensure_sitemap_schema(); } catch (Throwable $e) {}
+    }
+    if (function_exists('auto_cancel_expired_holds')) {
+        try { auto_cancel_expired_holds(); } catch (Throwable $e) {}
+    }
+    if (function_exists('auto_complete_bookings')) {
+        try { auto_complete_bookings(); } catch (Throwable $e) {}
+    }
 
     $prefs = user_notify_prefs($user);
     $digits = normalize_phone_digits($user['phone'] ?? '');
@@ -345,20 +352,49 @@ function sync_user_notifications(array $user, bool $force = false): void
         }
     }
 
-    // 3. Mời đánh giá sân sau khi lượt chơi đã hoàn thành (trong 14 ngày gần nhất)
+    // 3. Mời đánh giá sân sau khi lượt chơi đã thực sự kết thúc (trong 14 ngày gần nhất)
     if ($prefs['review']) {
-        $toReview = q_all(
-            "SELECT b.id, b.code, b.court_id, b.court_name, b.booking_date
-             FROM bookings b
-             WHERE $custSql
-               AND b.status = 'completed'
-               AND b.booking_date >= DATE_SUB(CURDATE(), INTERVAL 14 DAY)
-               AND NOT EXISTS (SELECT 1 FROM reviews rv WHERE rv.booking_id = b.id)
-             ORDER BY b.booking_date DESC
-             LIMIT 5",
-            $custParams
-        );
+        $hasReviewInviteCol = true;
+        try {
+            $toReview = q_all(
+                "SELECT b.id, b.code, b.court_id, b.court_name, b.booking_date, b.start_slot, b.duration_minutes, b.slots,
+                        b.customer_id, b.customer_name, b.customer_phone, b.customer_email, b.total_price, b.deposit_amount, b.review_invite_sent_at
+                 FROM bookings b
+                 WHERE $custSql
+                   AND b.status = 'completed'
+                   AND b.booking_date <= CURDATE()
+                   AND b.booking_date >= DATE_SUB(CURDATE(), INTERVAL 14 DAY)
+                   AND NOT EXISTS (SELECT 1 FROM reviews rv WHERE rv.booking_id = b.id)
+                 ORDER BY b.booking_date DESC
+                 LIMIT 5",
+                $custParams
+            );
+        } catch (Throwable $e) {
+            $hasReviewInviteCol = false;
+            try {
+                $toReview = q_all(
+                    "SELECT b.id, b.code, b.court_id, b.court_name, b.booking_date, b.start_slot, b.duration_minutes, b.slots,
+                            b.customer_id, b.customer_name, b.customer_phone, b.customer_email, b.total_price, b.deposit_amount
+                     FROM bookings b
+                     WHERE $custSql
+                       AND b.status = 'completed'
+                       AND b.booking_date <= CURDATE()
+                       AND b.booking_date >= DATE_SUB(CURDATE(), INTERVAL 14 DAY)
+                       AND NOT EXISTS (SELECT 1 FROM reviews rv WHERE rv.booking_id = b.id)
+                     ORDER BY b.booking_date DESC
+                     LIMIT 5",
+                    $custParams
+                );
+            } catch (Throwable $e2) {
+                $toReview = [];
+            }
+        }
+        $recentCutoff = date('Y-m-d', strtotime('-2 days'));
+        $emailsSent = 0;
         foreach ($toReview as $rb) {
+            if (function_exists('session_ended') && !session_ended($rb['booking_date'], jd($rb['slots'] ?? '[]'), $rb['start_slot'] ?? null, (int) ($rb['duration_minutes'] ?? 0))) {
+                continue;
+            }
             push_notification(
                 $uid,
                 'Đánh giá sân sau lượt chơi #' . $rb['code'],
@@ -376,6 +412,16 @@ function sync_user_notifications(array $user, bool $force = false): void
                     'courtName' => $rb['court_name'],
                 ]
             );
+            if ($hasReviewInviteCol && $emailsSent < 2 && ($rb['booking_date'] ?? '') >= $recentCutoff && empty($rb['review_invite_sent_at'])) {
+                try {
+                    $claimed = q('UPDATE bookings SET review_invite_sent_at = NOW() WHERE id = ? AND review_invite_sent_at IS NULL', [$rb['id']]);
+                    if ($claimed->rowCount() > 0) {
+                        require_once __DIR__ . '/mailer.php';
+                        @send_review_invite_email($rb);
+                        $emailsSent++;
+                    }
+                } catch (Throwable $e) {}
+            }
         }
     }
 
@@ -500,14 +546,20 @@ function sync_user_notifications(array $user, bool $force = false): void
 }
 
 /** Đếm số chưa đọc theo tất cả và từng vai trò + trả về danh sách thông báo đã chuẩn hóa. */
-function fetch_user_notifications(array $user, string $scope = 'all', int $limit = 60, bool $forceSync = false): array
+function fetch_user_notifications(array $user, string $scope = 'all', int $limit = 60, bool $forceSync = false, bool $skipSync = false): array
 {
     $uid = (int) ($user['id'] ?? 0);
     if ($uid <= 0) {
         return ['items' => [], 'unreadCount' => 0, 'scopeCounts' => ['all' => 0, 'customer' => 0, 'owner' => 0, 'admin' => 0], 'prefs' => default_notify_prefs()];
     }
 
-    sync_user_notifications($user, $forceSync);
+    if (!$skipSync) {
+        try {
+            sync_user_notifications($user, $forceSync);
+        } catch (Throwable $e) {
+            // Không để lỗi đồng bộ nền làm hỏng danh sách thông báo của người dùng
+        }
+    }
 
     $scope = in_array($scope, NOTIFICATION_SCOPES, true) ? $scope : 'all';
     $limit = max(1, min(100, $limit));
@@ -562,8 +614,9 @@ function fetch_user_notifications(array $user, string $scope = 'all', int $limit
     // nếu đơn đã thanh toán hoặc đã hủy thì gỡ đếm ngược để chuông không hiện badge vàng ảo.
     $holdCodes = [];
     foreach ($mapped as $it) {
-        if (($it['meta']['kind'] ?? '') === 'hold_5m' && !empty($it['meta']['bookingCode'])) {
-            $holdCodes[] = (string) $it['meta']['bookingCode'];
+        $m = is_array($it['meta'] ?? null) ? $it['meta'] : [];
+        if (($m['kind'] ?? '') === 'hold_5m' && !empty($m['bookingCode'])) {
+            $holdCodes[] = (string) $m['bookingCode'];
         }
     }
     if ($holdCodes) {
@@ -577,7 +630,7 @@ function fetch_user_notifications(array $user, string $scope = 'all', int $limit
             $bMap[strtoupper((string) $br['code'])] = $br;
         }
         foreach ($mapped as &$it) {
-            if (($it['meta']['kind'] ?? '') !== 'hold_5m') continue;
+            if (!is_array($it['meta'] ?? null) || ($it['meta']['kind'] ?? '') !== 'hold_5m') continue;
             $code = strtoupper((string) ($it['meta']['bookingCode'] ?? ''));
             $bk = $bMap[$code] ?? null;
             $stillWaiting = $bk

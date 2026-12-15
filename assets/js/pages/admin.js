@@ -2,8 +2,8 @@
  * TRANG QUẢN TRỊ — vẽ từng mục theo ?tab=, dữ liệu lấy từ api/admin.php.
  */
 import { api, esc, toast, confirmBox, setBusy, formData, on, statusBadge, emptyState, loadingBlock, errorBlock, formatDateTime, downloadCsv, url } from '../core/ui.js?v=20261123_04';
-import { subscribeSlots } from '../core/realtime.js';
-import { mountDashboardNotificationBell } from '../core/notificationCenter.js?v=20261213_01';
+import { subscribeSlots } from '../core/realtime.js?v=20261215_01';
+import { mountDashboardNotificationBell } from '../core/notificationCenter.js?v=20261215_02';
 import { openInvoiceModal, invoiceBadge, filterByDate, exportInvoices } from '../core/invoice.js';
 import { mountStatsDashboard } from '../core/statsDashboard.js?v=20261213_01';
 import { describeDiscount, describeConditions, promotionState } from '../lib/promotions.js';
@@ -1150,7 +1150,9 @@ async function showAccountDetailModal(userId) {
 function ownerRequestsBlock(reqs, showAll) {
               const RS = { pending: ['Chờ duyệt', 'bg-accent-100 text-accent-800'], approved: ['Đã duyệt', 'bg-primary-50 text-primary-700'], rejected: ['Từ chối', 'bg-background-200 text-foreground-700'] };
               const pending = reqs.filter((r) => r.status === 'pending');
-              const list = showAll ? reqs : pending;
+              const list = showAll
+                ? [...reqs].sort((a, b) => Number(a.status !== 'pending') - Number(b.status !== 'pending'))
+                : pending;
               return `<section class="${CARD} mb-5 ${pending.length ? 'border-accent-300' : ''}">
     ${sectionTitle(`<i class="ri-store-2-line text-accent-600"></i> Yêu cầu đăng ký chủ sân ${pending.length ? `<span class="ml-1 rounded-full bg-accent-500 px-2 py-0.5 text-[11px] text-white">${pending.length} chờ duyệt</span>` : ''}`,
                 reqs.length > pending.length ? `<button type="button" data-or-all class="text-xs font-semibold text-primary-700">${showAll ? 'Chỉ xem chờ duyệt' : `Xem cả đã xử lý (${reqs.length - pending.length})`}</button>` : '')}
@@ -1645,7 +1647,11 @@ async function renderCourts() {
               const f = filter('courts', { status: 'all', sport: 'all', q: '' });
               const q = f.q.toLowerCase();
               const st = (c) => (c.deletedAt ? 'removed' : c.status);
-              const list = d.courts.filter((c) => f.status === 'all' || st(c) === f.status).filter((c) => f.sport === 'all' || c.sport === f.sport).filter((c) => !q || `${c.name} ${c.address} ${c.ownerName} ${c.area}`.toLowerCase().includes(q));
+              const list = d.courts
+                .filter((c) => f.status === 'all' || st(c) === f.status)
+                .filter((c) => f.sport === 'all' || c.sport === f.sport)
+                .filter((c) => !q || `${c.name} ${c.address} ${c.ownerName} ${c.area}`.toLowerCase().includes(q))
+                .sort((a, b) => Number(st(a) !== 'pending') - Number(st(b) !== 'pending'));
               const count = (s) => d.courts.filter((c) => st(c) === s).length;
               actions().innerHTML = `
     <button type="button" id="ct-new" class="${BTN_SM_PRI} !px-3.5 !py-2 text-xs font-semibold">
@@ -1794,7 +1800,22 @@ async function renderBookings() {
               const list0 = await get('bookings', 'bookings');
               const f = filter('bookings', { status: 'all', source: 'all', q: '', from: '', to: '' });
               const q = f.q.toLowerCase();
-              const list = list0.filter((b) => f.status === 'all' || b.status === f.status).filter((b) => f.source === 'all' || b.source === f.source).filter((b) => (!f.from || b.date >= f.from) && (!f.to || b.date <= f.to)).filter((b) => !q || `${b.code} ${b.customerName} ${b.customerPhone} ${b.courtName}`.toLowerCase().includes(q));
+              const bookingPriority = (b) => {
+                if (b.status === 'pending') return 0;
+                if (b.paymentStatus === 'refund_pending' || b.paymentStatus === 'deposit_claimed') return 1;
+                if (b.status === 'confirmed') return 2;
+                return 3;
+              };
+              const list = list0
+                .filter((b) => f.status === 'all' || b.status === f.status)
+                .filter((b) => f.source === 'all' || b.source === f.source)
+                .filter((b) => (!f.from || b.date >= f.from) && (!f.to || b.date <= f.to))
+                .filter((b) => !q || `${b.code} ${b.customerName} ${b.customerPhone} ${b.courtName}`.toLowerCase().includes(q))
+                .sort((a, b) =>
+                  bookingPriority(a) - bookingPriority(b)
+                  || (b.createdAt || b.date || '').localeCompare(a.createdAt || a.date || '')
+                  || (b.date || '').localeCompare(a.date || ''),
+                );
               const cnt = (s) => list0.filter((b) => s === 'all' || b.status === s).length;
               actions().innerHTML = `<button type="button" id="bk-csv" class="${BTN_OUT}"><i class="ri-file-excel-2-line"></i>Xuất Excel</button>`;
               actions().querySelector('#bk-csv').onclick = () => downloadCsv([['Mã đơn', 'Nguồn', 'Sân', 'Khách', 'Điện thoại', 'Ngày', 'Khung giờ', 'Tổng tiền', 'Trạng thái'], ...list.map((b) => [b.code, b.source === 'online' ? 'Online' : 'Tại quầy', b.courtName, b.customerName, b.customerPhone, b.date, slotText(b), b.totalPrice, b.status])], `don-dat-san-${TODAY}.csv`);
@@ -2157,18 +2178,23 @@ const KIND = {banner: ['Banner', 'ri-image-line'], news: ['Tin tức', 'ri-newsp
   const reviews = d.reviews
     .filter((r) => f.rs === 'all' || r.moderationStatus === f.rs)
     .filter((r) => f.rr === 'all' || String(r.rating) === f.rr)
-    .filter((r) => !reviewQuery || `${r.name} ${r.courtName} ${r.comment} ${r.bookingCode || ''} ${(r.tags || []).join(' ')}`.toLowerCase().includes(reviewQuery));
+    .filter((r) => !reviewQuery || `${r.name} ${r.courtName} ${r.comment} ${r.bookingCode || ''} ${(r.tags || []).join(' ')}`.toLowerCase().includes(reviewQuery))
+    .sort((a, b) => Number(a.moderationStatus !== 'pending') - Number(b.moderationStatus !== 'pending'));
 
   const reportQuery = (f.pq || '').trim().toLowerCase();
+  const repRank = (s) => (s === 'open' ? 0 : s === 'reviewing' ? 1 : 2);
   const reports = d.reports
     .filter((r) => f.pt === 'all' || r.targetType === f.pt)
     .filter((r) => f.ps === 'all' || r.status === f.ps)
-    .filter((r) => !reportQuery || `${r.id} ${r.reporterName} ${r.targetLabel} ${r.reason} ${r.detail}`.toLowerCase().includes(reportQuery));
+    .filter((r) => !reportQuery || `${r.id} ${r.reporterName} ${r.targetLabel} ${r.reason} ${r.detail}`.toLowerCase().includes(reportQuery))
+    .sort((a, b) => repRank(a.status) - repRank(b.status));
 
   const cq = (f.cq || '').trim().toLowerCase();
+  const contactRank = (s) => (s === 'new' ? 0 : s !== 'resolved' ? 1 : 2);
   const contacts = allContacts
     .filter((c) => f.cs === 'all' || (f.cs === 'resolved' ? c.status === 'resolved' : c.status !== 'resolved'))
-    .filter((c) => !cq || `${c.name} ${c.email} ${c.phone} ${c.topic} ${c.message}`.toLowerCase().includes(cq));
+    .filter((c) => !cq || `${c.name} ${c.email} ${c.phone} ${c.topic} ${c.message}`.toLowerCase().includes(cq))
+    .sort((a, b) => contactRank(a.status) - contactRank(b.status));
 
   const pendingRevCount = d.reviews.filter((r) => r.moderationStatus === 'pending').length;
   const openRepCount = d.reports.filter((r) => ['open', 'reviewing'].includes(r.status)).length;
@@ -2588,9 +2614,12 @@ const KIND = {banner: ['Banner', 'ri-image-line'], news: ['Tin tức', 'ri-newsp
   const rows = d.promotions.map((p) => { const l = valid.filter((r) => hasCode(r.code, p.code)); return {p, uses: l.length, discount: l.reduce((s, r) => s + r.discount, 0), revenue: l.reduce((s, r) => s + r.paidTotal, 0), st: promotionState(p, TODAY) }; }).sort((a, b) => b.revenue - a.revenue);
   const totalDisc = valid.reduce((s, r) => s + r.discount, 0);
   const totalRev = valid.reduce((s, r) => s + r.paidTotal, 0);
+  const promoBtn = 'inline-flex cursor-pointer items-center justify-center gap-1 whitespace-nowrap rounded-md border border-background-300 bg-white px-2 py-1 text-xs font-semibold text-foreground-800 transition-colors hover:border-primary-400 hover:text-primary-700 disabled:opacity-60';
+  const promoBtnDanger = 'inline-flex cursor-pointer items-center justify-center gap-1 whitespace-nowrap rounded-md border border-accent-200 bg-accent-50 px-2 py-1 text-xs font-semibold text-accent-800 transition-colors hover:border-accent-400 disabled:opacity-60';
+  const promoTable = rows.length ? `<div class="overflow-x-auto"><table class="w-full text-sm" style="min-width:920px"><thead class="bg-background-100 text-left text-xs font-semibold uppercase tracking-wide text-foreground-500"><tr><th class="px-3 py-3 whitespace-nowrap">#</th><th class="px-3 py-3">Mã · chương trình</th><th class="px-3 py-3">Đơn vị phát hành</th><th class="px-3 py-3">Điều kiện</th><th class="px-3 py-3 text-right whitespace-nowrap">Lượt dùng</th><th class="px-3 py-3 text-right whitespace-nowrap">Đã giảm</th><th class="px-3 py-3 text-right whitespace-nowrap">Doanh thu</th><th class="px-3 py-3 whitespace-nowrap">Trạng thái</th><th class="px-3 py-3 text-right whitespace-nowrap">Thao tác</th></tr></thead><tbody class="divide-y divide-background-200">${rows.map((r, i) => `<tr><td class="px-3 py-3 whitespace-nowrap"><b>${i + 1}</b></td><td class="px-3 py-3"><p class="font-mono font-bold text-primary-700 whitespace-nowrap">${esc(r.p.code)}</p><p class="text-xs leading-snug">${esc(r.p.title)}</p></td><td class="px-3 py-3"><span class="text-xs leading-snug">${esc(r.p.ownerName || 'Hệ thống')}</span></td><td class="px-3 py-3" style="max-width:220px"><p class="text-xs font-semibold text-accent-700 leading-snug">${esc(describeDiscount(r.p))}</p><p class="text-[11px] leading-snug text-foreground-500">${esc(describeConditions(r.p))}</p></td><td class="px-3 py-3 text-right whitespace-nowrap">${r.uses}${r.p.usageLimit ? `/${r.p.usageLimit}` : ''}</td><td class="px-3 py-3 text-right whitespace-nowrap">${money(r.discount)}</td><td class="px-3 py-3 text-right whitespace-nowrap font-semibold">${money(r.revenue)}</td><td class="px-3 py-3 whitespace-nowrap"><span class="inline-flex items-center whitespace-nowrap rounded-full px-2 py-1 text-[11px] font-semibold ${PSTATE[r.st][1]}">${PSTATE[r.st][0]}</span></td><td class="px-3 py-3 text-right whitespace-nowrap"><div class="inline-flex items-center justify-end gap-1.5 whitespace-nowrap"><button type="button" data-extend-promo="${r.p.id}" class="${promoBtn}">Mở thêm ngày</button><button type="button" data-toggle="${r.p.id}" class="${promoBtn}">${r.p.status === 'paused' ? 'Mở lại' : 'Tạm dừng'}</button><button type="button" data-del-promo="${r.p.id}" class="${promoBtnDanger}">Xóa</button></div></td></tr>`).join('')}</tbody></table></div>` : `<div class="p-4">${emptyState('ri-coupon-3-line', 'Chưa có mã giảm giá')}</div>`;
           main().innerHTML = `
           <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">${statCard('ri-coupon-3-line', 'Mã đang chạy', rows.filter((r) => r.st === 'active').length, `${rows.length} mã trên hệ thống`)}${statCard('ri-shopping-bag-3-line', 'Lượt sử dụng', valid.length, '', 'secondary')}${statCard('ri-price-tag-3-line', 'Ngân sách đã giảm', money(totalDisc), '', 'accent')}${statCard('ri-money-dollar-circle-line', 'Doanh thu mang lại', money(totalRev), totalDisc ? `ROI ≈ ${(totalRev / totalDisc).toFixed(1)} lần` : '', 'neutral')}</div>
-          <section class="${CARD} mt-5 overflow-hidden">${sectionTitle('Xếp hạng hiệu quả mã giảm giá')}${rows.length ? table(['#', 'Mã · chương trình', 'Đơn vị phát hành', 'Điều kiện', '>Lượt dùng', '>Đã giảm', '>Doanh thu', 'Trạng thái', ''], rows.map((r, i) => `<tr>${td(`<b>${i + 1}</b>`)}${td(`<p class="font-mono font-bold text-primary-700">${esc(r.p.code)}</p><p class="text-xs">${esc(r.p.title)}</p>`)}${td(`<span class="text-xs">${esc(r.p.ownerName || 'Hệ thống')}</span>`)}${td(`<p class="text-xs font-semibold text-accent-700">${esc(describeDiscount(r.p))}</p><p class="text-[11px] text-foreground-500">${esc(describeConditions(r.p))}</p>`)}${td(`${r.uses}${r.p.usageLimit ? `/${r.p.usageLimit}` : ''}`, 'text-right')}${td(money(r.discount), 'text-right')}${td(money(r.revenue), 'text-right font-semibold')}${td(`<span class="rounded-full px-2 py-1 text-[11px] font-semibold ${PSTATE[r.st][1]}">${PSTATE[r.st][0]}</span>`)}${td(`<div class="inline-flex flex-wrap justify-end gap-1.5"><button type="button" data-extend-promo="${r.p.id}" class="${BTN_SM}">Mở thêm ngày</button><button type="button" data-toggle="${r.p.id}" class="${BTN_SM}">${r.p.status === 'paused' ? 'Mở lại' : 'Tạm dừng'}</button><button type="button" data-del-promo="${r.p.id}" class="${BTN_SM_DANGER}">Xóa</button></div>`, 'text-right')}</tr>`).join(''), 1180) : `<div class="p-4">${emptyState('ri-coupon-3-line', 'Chưa có mã giảm giá')}</div>`}</section>
+          <section class="${CARD} mt-5 overflow-hidden">${sectionTitle('Xếp hạng hiệu quả mã giảm giá')}${promoTable}</section>
           <section class="${CARD} mt-5 overflow-hidden">${sectionTitle('Lượt dùng mã gần đây')}${d.redemptions.length ? table(['Mã', 'Đơn', 'Khách', 'Sân · ngày', '>Đã giảm', '>Khách trả', 'Trạng thái'], d.redemptions.slice(0, 20).map((r) => `<tr>${td(`<span class="font-mono text-xs font-bold text-primary-700">${esc(r.code)}</span>`)}${td(`<span class="font-mono text-xs">${esc(r.bookingCode)}</span>`)}${td(esc(r.customerName))}${td(`<span class="text-xs">${esc(r.courtName)}<br>${dateText(r.bookingDate)}</span>`)}${td(`-${money(r.discount)}`, 'text-right text-accent-700')}${td(money(r.paidTotal), 'text-right font-semibold')}${td(statusBadge(r.status))}</tr>`).join(''), 820) : '<p class="px-4 py-5 text-sm text-foreground-500">Chưa có lượt dùng mã.</p>'}</section>`;
   on(main(), 'click', '[data-toggle]', (e, el) => {
     const p = d.promotions.find((x) => x.id === el.dataset.toggle);
@@ -3894,7 +3923,10 @@ const adminBellCtrl = mountDashboardNotificationBell({
     const items = [];
     if (t.pendingOwnerRequests > 0) {
       items.push({
-        icon: 'ri-store-2-line text-primary-600',
+        icon: 'ri-store-2-line',
+        badgeCls: 'nt-badge-booking',
+        tone: 'primary',
+        pill: `${t.pendingOwnerRequests} hồ sơ`,
         title: `${t.pendingOwnerRequests} hồ sơ đăng ký chủ sân chờ duyệt`,
         desc: 'Kiểm tra thông tin cơ sở và phê duyệt tài khoản đối tác.',
         href: '/quan-tri?tab=accounts&sub=owners',
@@ -3902,7 +3934,10 @@ const adminBellCtrl = mountDashboardNotificationBell({
     }
     if (t.pendingCourts > 0) {
       items.push({
-        icon: 'ri-football-line text-primary-600',
+        icon: 'ri-football-line',
+        badgeCls: 'nt-badge-booking',
+        tone: 'primary',
+        pill: `${t.pendingCourts} sân mới`,
         title: `${t.pendingCourts} sân mới chờ duyệt hiển thị`,
         desc: 'Kiểm tra thông tin sân và phê duyệt mở đặt lịch.',
         href: '/quan-tri?tab=courts',
@@ -3910,7 +3945,10 @@ const adminBellCtrl = mountDashboardNotificationBell({
     }
     if (plat.pendingPayoutCount > 0) {
       items.push({
-        icon: 'ri-exchange-dollar-line text-primary-600',
+        icon: 'ri-exchange-dollar-line',
+        badgeCls: 'nt-badge-booking',
+        tone: 'primary',
+        pill: 'Đối soát',
         title: `${plat.pendingPayoutCount} phiếu đối soát chủ sân chờ chuyển`,
         desc: `Tổng thực chuyển ${money(plat.pendingPayoutNet || 0)} · Phí sàn ${money(plat.pendingCommission || 0)}.`,
         href: '/quan-tri?tab=payments&sub=payouts',
@@ -3919,7 +3957,10 @@ const adminBellCtrl = mountDashboardNotificationBell({
     const modCount = (t.openReports || 0) + (t.pendingReviews || 0) + (t.openContacts || 0);
     if (modCount > 0) {
       items.push({
-        icon: 'ri-shield-check-line text-accent-600',
+        icon: 'ri-shield-check-line',
+        badgeCls: 'nt-badge-payment',
+        tone: 'urgent',
+        pill: `${modCount} chờ xử lý`,
         title: `${modCount} khiếu nại, đánh giá & liên hệ chờ xử lý`,
         desc: `${t.openReports || 0} khiếu nại · ${t.pendingReviews || 0} đánh giá · ${t.openContacts || 0} liên hệ mới.`,
         href: t.openContacts > 0 && !(t.openReports || t.pendingReviews) ? '/quan-tri?tab=moderation&sub=contacts' : '/quan-tri?tab=moderation',
@@ -3927,11 +3968,17 @@ const adminBellCtrl = mountDashboardNotificationBell({
     }
 
     const html = items.map((it) => `
-      <a href="${url(it.href)}" class="flex items-start gap-2.5 bg-background-50 px-3.5 py-2.5 hover:bg-background-200/70 transition-colors">
-        <span class="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-background-100"><i class="${it.icon} text-base" aria-hidden="true"></i></span>
+      <a href="${url(it.href)}" class="nt-action-row ${it.tone === 'primary' ? 'nt-action-row-primary' : ''} group">
+        <span class="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border ${it.badgeCls}"><i class="${it.icon} text-base" aria-hidden="true"></i></span>
         <div class="min-w-0 flex-1">
-          <p class="truncate text-xs font-bold text-foreground-950">${esc(it.title)}</p>
-          <p class="mt-0.5 text-[11px] text-foreground-500">${esc(it.desc)}</p>
+          <div class="flex items-start justify-between gap-2">
+            <p class="nt-action-title">${esc(it.title)}</p>
+            <i class="ri-arrow-right-s-line mt-0.5 shrink-0 text-base opacity-70 transition-transform group-hover:translate-x-0.5" aria-hidden="true"></i>
+          </div>
+          <p class="nt-action-desc">${esc(it.desc)}</p>
+          <div class="mt-1.5 flex items-center gap-1.5">
+            <span class="nt-action-pill">${esc(it.pill || 'Cần xử lý')}</span>
+          </div>
         </div>
       </a>`).join('');
 

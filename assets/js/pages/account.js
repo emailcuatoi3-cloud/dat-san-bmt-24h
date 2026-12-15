@@ -2,8 +2,8 @@
 import { $, $$, APP, PAGE, api, esc, url, toast, openModal, confirmBox, statusBadge, setBusy, formatVnd, loadingBlock, copyText, formatDateTime } from '../core/ui.js';
 import {
   ntStore, NOTIF_TYPE_META, SCOPE_LABEL, fetchNotifications, markNotificationRead, clearReadNotifications,
-  saveNotifyPrefs, formatRelativeTime, updatePushBtnElement, handlePushPermissionClick,
-} from '../core/notificationCenter.js?v=20261213_01';
+  saveNotifyPrefs, formatRelativeTime, updatePushBtnElement, handlePushPermissionClick, sortActionableNotifications,
+} from '../core/notificationCenter.js?v=20261215_02';
 import { bindFavoriteButtons, courtCard, getFavorites } from '../core/components.js';
 import { openReviewModal } from '../core/reviewModal.js';
 import { openReportModal } from '../core/reportModal.js';
@@ -547,12 +547,14 @@ function renderNotifications() {
   const unreadInScope = byScope.filter((n) => !n.isRead).length;
   const readCount = byScope.filter((n) => n.isRead).length;
   const q = st.notifSearch.trim().toLowerCase();
-  const list = byScope.filter((n) => {
-    if (st.notifFilter === 'unread' && n.isRead) return false;
-    if (st.notifFilter !== 'all' && st.notifFilter !== 'unread' && n.type !== st.notifFilter) return false;
-    if (q && !`${n.title} ${n.body} ${n.meta?.bookingCode || ''}`.toLowerCase().includes(q)) return false;
-    return true;
-  });
+  const list = sortActionableNotifications(
+    byScope.filter((n) => {
+      if (st.notifFilter === 'unread' && n.isRead) return false;
+      if (st.notifFilter !== 'all' && st.notifFilter !== 'unread' && n.type !== st.notifFilter) return false;
+      if (q && !`${n.title} ${n.body} ${n.meta?.bookingCode || ''}`.toLowerCase().includes(q)) return false;
+      return true;
+    }),
+  );
 
   const roleTabs = showRoles
     ? [
@@ -624,18 +626,18 @@ function renderNotifications() {
       const activeHold = Boolean(holdExp && holdLeft > 0);
       const reviewCode = n.meta?.kind === 'review_invite' ? n.meta?.bookingCode : '';
       const canReviewHere = Boolean(reviewCode && st.bookings.some((b) => b.code === reviewCode) && !st.reviewed.has(reviewCode));
-      return `<div class="flex items-start gap-3 p-4 transition-colors ${n.isRead ? '' : 'bg-primary-50/40'}">
+      return `<div class="nt-item ${n.isRead ? 'nt-item-read' : 'nt-item-unread'} flex items-start gap-3 p-4">
         <span class="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border ${meta.badgeCls}"><i class="${meta.icon} text-lg" aria-hidden="true"></i></span>
         <div class="min-w-0 flex-1">
           <div class="flex flex-wrap items-center gap-2">
-            <p class="text-sm font-bold text-foreground-950">${esc(n.title)}</p>
-            ${!n.isRead ? `<span class="h-2 w-2 rounded-full ${activeHold ? 'bg-accent-500 animate-pulse' : meta.dotCls}"></span>` : ''}
-            <span class="rounded border px-1.5 py-0.5 text-[10px] font-semibold ${meta.badgeCls}">${meta.label}</span>
-            ${showRoles && n.roleScope ? `<span class="rounded bg-background-100 px-1.5 py-0.5 text-[10px] font-semibold text-foreground-600">${SCOPE_LABEL[n.roleScope] || n.roleScope}</span>` : ''}
-            ${activeHold ? `<span class="inline-flex items-center gap-1 rounded-full bg-accent-500 px-2 py-0.5 text-[11px] font-bold text-background-950 animate-pulse"><i class="ri-time-line"></i>Còn <span data-countdown="${esc(holdExp)}">${formatCountdown(holdLeft)}</span></span>` : ''}
+            <p class="nt-item-title text-sm font-bold">${esc(n.title)}</p>
+            ${!n.isRead ? `<span class="h-2.5 w-2.5 rounded-full ${activeHold ? 'bg-amber-400 animate-pulse' : meta.dotCls}"></span>` : ''}
+            <span class="rounded-full border px-2 py-0.5 text-[10px] font-bold ${meta.badgeCls}">${meta.label}</span>
+            ${showRoles && n.roleScope ? `<span class="rounded-full bg-background-200/80 px-2 py-0.5 text-[10px] font-semibold text-foreground-700">${SCOPE_LABEL[n.roleScope] || n.roleScope}</span>` : ''}
+            ${activeHold ? `<span class="inline-flex items-center gap-1 rounded-full bg-amber-400 px-2 py-0.5 text-[11px] font-bold text-[#1c1917] animate-pulse"><i class="ri-time-line"></i>Còn <span data-countdown="${esc(holdExp)}">${formatCountdown(holdLeft)}</span></span>` : ''}
           </div>
-          ${n.body ? `<p class="mt-1 text-xs leading-relaxed text-foreground-600">${esc(n.body)}</p>` : ''}
-          <div class="mt-2.5 flex flex-wrap items-center gap-3 text-[11px] text-foreground-400">
+          ${n.body ? `<p class="nt-item-body mt-1 text-xs leading-relaxed">${esc(n.body)}</p>` : ''}
+          <div class="nt-item-time mt-2.5 flex flex-wrap items-center gap-3 text-[11px]">
             <span title="${formatDateTime(n.createdAt)}">${formatRelativeTime(n.createdAt)} (${formatDateTime(n.createdAt)})</span>
             ${canReviewHere ? `<button type="button" data-nt-review="${esc(reviewCode)}" data-nt-id="${esc(n.id)}" class="cursor-pointer rounded-md bg-primary-500 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-primary-600"><i class="ri-star-line mr-1"></i>Đánh giá ngay</button>` : ''}
             ${n.link ? `<a href="${url(n.link)}" data-nt-follow="${esc(n.id)}" class="font-semibold ${activeHold ? 'text-accent-700' : 'text-primary-600'} hover:underline">${activeHold ? 'Chuyển cọc ngay' : n.meta?.kind === 'reminder' ? 'Mở vé QR' : 'Xem chi tiết'} &rarr;</a>` : ''}

@@ -100,7 +100,7 @@ run_api([
             $rows = q_all($sql, $params);
             foreach ($rows as $b) {
                 $slots = jd($b['slots']);
-                $finished = $b['status'] === 'completed' || ($b['status'] === 'confirmed' && session_ended($b['booking_date'], $slots));
+                $finished = $b['status'] === 'completed' || ($b['status'] === 'confirmed' && session_ended($b['booking_date'], $slots, $b['start_slot'] ?? null, (int) ($b['duration_minutes'] ?? 0)));
                 if ($finished) {
                     if (!empty($b['review_id'])) {
                         $reviewedCount++;
@@ -166,7 +166,7 @@ run_api([
         if ($b['status'] === 'cancelled' || is_expired_hold($b)) {
             fail('Đơn này đã bị hủy nên không thể đánh giá. Bạn đặt lượt chơi mới để chia sẻ cảm nhận nhé.');
         }
-        $finished = $b['status'] === 'completed' || ($b['status'] === 'confirmed' && session_ended($b['booking_date'], $slots));
+        $finished = $b['status'] === 'completed' || ($b['status'] === 'confirmed' && session_ended($b['booking_date'], $slots, $b['start_slot'] ?? null, (int) ($b['duration_minutes'] ?? 0)));
         if (!$finished) {
             fail('Bạn chỉ có thể đánh giá sau khi đã trải nghiệm (lượt chơi kết thúc). Hãy quay lại sau giờ chơi nhé.');
         }
@@ -206,7 +206,22 @@ run_api([
             );
         }
 
-        return map_review(q_one(REVIEW_SELECT . ' WHERE r.id = ?', [$id]));
+        $savedReviewRow = q_one(REVIEW_SELECT . ' WHERE r.id = ?', [$id]);
+        require_once __DIR__ . '/../includes/mailer.php';
+        @send_review_submitted_emails(
+            $savedReviewRow ?: [
+                'id' => $id,
+                'customer_name' => $reviewerName,
+                'booking_label' => $label,
+                'rating' => $rating,
+                'comment' => $comment,
+                'tags' => $tags,
+            ],
+            $b,
+            $courtRow ?: []
+        );
+
+        return map_review($savedReviewRow);
     },
 
     // Mã đơn (trong danh sách) đã được đánh giá — để ẩn nút đánh giá lần 2

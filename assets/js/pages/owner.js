@@ -2,10 +2,10 @@
  * KÊNH CHỦ SÂN — điểm vào theo 9 nhóm của Sitemap Chủ sân.
  */
 import { esc, errorBlock, loadingBlock, toast } from '../core/ui.js';
-import { subscribeSlots } from '../core/realtime.js';
-import { mountDashboardNotificationBell, playNotifTone, triggerBrowserPush, fetchNotifications, showBellFlyoutPush } from '../core/notificationCenter.js?v=20261213_01';
+import { subscribeSlots } from '../core/realtime.js?v=20261215_01';
+import { mountDashboardNotificationBell, playNotifTone, triggerBrowserPush, fetchNotifications, showBellFlyoutPush } from '../core/notificationCenter.js?v=20261215_02';
 import { PAGE, S, main, loadData, dateText, slotText, money } from './owner-shared.js?v=20261204_01';
-import { openCounterBooking, openBookingDetail, approveBooking, resetInvoices, openQuickScanCheckIn } from './owner-ops.js?v=20261213_02';
+import { openCounterBooking, openBookingDetail, approveBooking, resetInvoices, openQuickScanCheckIn } from './owner-ops.js?v=20261215_01';
 import {
   clearSubBar,
   renderSitemapOverview,
@@ -19,7 +19,7 @@ import {
   renderSitemapSettings,
   renderSitemapAccount,
   renderSitemapLogs,
-} from './owner-sitemap.js?v=20261213_02';
+} from './owner-sitemap.js?v=20261215_01';
 
 const RENDER = {
   overview: renderSitemapOverview,
@@ -85,27 +85,27 @@ ownerBellCtrl = mountDashboardNotificationBell({
 
     pending.slice(0, 6).forEach((b) => {
       rows.push(`
-        <div class="flex items-start justify-between gap-2.5 bg-accent-50/35 px-3.5 py-2.5 hover:bg-background-200/70 transition-colors">
+        <div class="nt-action-row items-center justify-between gap-2.5">
           <button type="button" data-notif-bk="${esc(b.id)}" class="min-w-0 flex-1 cursor-pointer text-left">
             <div class="flex items-center gap-1.5">
-              <span class="h-2 w-2 shrink-0 rounded-full st-dot-pending animate-pulse"></span>
-              <p class="truncate text-xs font-bold text-foreground-950">#${esc(b.code)} · ${esc(b.customerName)}</p>
+              <span class="h-2 w-2 shrink-0 rounded-full bg-amber-400 animate-pulse"></span>
+              <p class="nt-action-title truncate">#${esc(b.code)} · ${esc(b.customerName)}</p>
             </div>
-            <p class="mt-0.5 truncate text-[11px] text-foreground-600">${esc(b.courtName)}</p>
-            <p class="mt-0.5 text-[11px] text-foreground-500">${dateText(b.date)} · ${slotText(b)} · <b class="text-primary-700">${money(b.totalPrice)}</b></p>
+            <p class="nt-action-desc truncate">${esc(b.courtName)}</p>
+            <p class="mt-1 text-[11px] text-foreground-500">${dateText(b.date)} · ${slotText(b)} · <b class="text-primary-600">${money(b.totalPrice)}</b></p>
           </button>
-          <button type="button" data-notif-approve="${esc(b.id)}" class="shrink-0 cursor-pointer rounded-md bg-primary-500 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-primary-600">Duyệt</button>
+          <button type="button" data-notif-approve="${esc(b.id)}" class="shrink-0 cursor-pointer rounded-md bg-primary-500 px-3 py-1.5 text-xs font-bold text-white shadow-sm hover:bg-primary-600">Duyệt</button>
         </div>`);
     });
 
     if (waitingDeposit.length) {
       waitingDeposit.slice(0, 3).forEach((b) => {
         rows.push(`
-          <button type="button" data-notif-bk="${esc(b.id)}" class="flex w-full cursor-pointer items-start gap-2.5 px-3.5 py-2.5 text-left hover:bg-background-200/70 transition-colors">
-            <span class="mt-1.5 h-2 w-2 shrink-0 rounded-full st-dot-hold animate-pulse"></span>
+          <button type="button" data-notif-bk="${esc(b.id)}" class="nt-action-row nt-action-row-primary w-full cursor-pointer text-left">
+            <span class="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border nt-badge-payment"><i class="ri-time-line text-base" aria-hidden="true"></i></span>
             <div class="min-w-0 flex-1">
-              <p class="truncate text-xs font-semibold text-foreground-950">#${esc(b.code)} · Chờ khách cọc 15p</p>
-              <p class="mt-0.5 truncate text-[11px] text-foreground-500">${esc(b.customerName)} · ${dateText(b.date)} · ${slotText(b)}</p>
+              <p class="nt-action-title truncate">#${esc(b.code)} · Chờ khách cọc 15p</p>
+              <p class="nt-action-desc truncate">${esc(b.customerName)} · ${dateText(b.date)} · ${slotText(b)}</p>
             </div>
           </button>`);
       });
@@ -167,13 +167,19 @@ notifPanel?.addEventListener('click', (e) => {
 let lastBookingHash = '';
 let isInitialLoaded = false;
 let syncingRealtime = false;
+let pendingRealtimeSync = false;
 
 function computeBookingsHash(bookings = []) {
-  return bookings.map((b) => `${b.id}:${b.status}:${b.paymentStatus}:${b.approvedAt || ''}:${b.cancelledBy || ''}`).join('|');
+  return bookings.map((b) => `${b.id}:${b.status}:${b.paymentStatus}:${b.approvedAt || ''}:${b.checkedInAt || ''}:${b.cancelledBy || ''}`).join('|');
 }
 
 async function syncOwnerRealtime(forceBg = false) {
   if (!forceBg && document.hidden) return;
+  if (syncingRealtime) {
+    pendingRealtimeSync = true;
+    return;
+  }
+  syncingRealtime = true;
   const isModalOpen = Boolean(document.querySelector('.modal-wrapper'));
   const isTyping = Boolean(document.activeElement && ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName));
 
@@ -203,6 +209,18 @@ async function syncOwnerRealtime(forceBg = false) {
           playNotifTone(587.33);
           triggerBrowserPush(`Đơn mới chờ duyệt #${b.code}`, msg, openThisBooking, b.id);
           addLiveNotif('new', `Đơn mới #${b.code}`, msg, b);
+        } else if (!prev && b.status === 'confirmed' && b.source === 'online') {
+          const msg = `${b.customerName} đặt ${b.courtName} (${slotText(b)} · ${dateText(b.date)})`;
+          showBellFlyoutPush({
+            dedupFlyoutKey: `ow:new:${b.code}`,
+            type: 'booking',
+            title: `Đơn đặt sân mới #${b.code}`,
+            body: msg,
+            meta: { bookingCode: b.code },
+          }, { anchorEl: ownerBell, onClick: openThisBooking, durationMs: 6500 });
+          playNotifTone(587.33);
+          triggerBrowserPush(`Đơn đặt sân mới #${b.code}`, msg, openThisBooking, b.id);
+          addLiveNotif('new', `Đơn mới #${b.code}`, msg, b);
         } else if (prev && prev.status !== 'cancelled' && b.status === 'cancelled' && b.cancelledBy !== 'owner') {
           const who = b.cancelledBy === 'system' ? 'Hệ thống tự hủy (quá hạn cọc 15p)' : 'Khách hàng vừa hủy đơn';
           const msg = `${who}: ${b.customerName} · ${b.courtName} (${slotText(b)})`;
@@ -216,7 +234,19 @@ async function syncOwnerRealtime(forceBg = false) {
           playNotifTone(392.0);
           triggerBrowserPush(`${who} #${b.code}`, msg, openThisBooking, b.id);
           addLiveNotif('cancel', `${who} #${b.code}`, msg, b);
-        } else if (prev && prev.paymentStatus === 'unpaid' && ['deposit_paid', 'paid'].includes(b.paymentStatus)) {
+        } else if (prev && prev.paymentStatus === 'unpaid' && b.paymentStatus === 'deposit_claimed') {
+          const msg = `${b.customerName} vừa báo đã chuyển khoản ${money(b.depositAmount || b.totalPrice)} cho #${b.code}`;
+          showBellFlyoutPush({
+            dedupFlyoutKey: `ow:claim:${b.code}`,
+            type: 'payment',
+            title: `Khách báo đã chuyển cọc #${b.code}`,
+            body: msg,
+            meta: { bookingCode: b.code },
+          }, { anchorEl: ownerBell, onClick: openThisBooking, durationMs: 6500 });
+          playNotifTone(622.25);
+          triggerBrowserPush(`Khách báo đã chuyển cọc #${b.code}`, msg, openThisBooking, b.id);
+          addLiveNotif('paid', `Khách báo chuyển cọc #${b.code}`, msg, b);
+        } else if (prev && !['deposit_paid', 'paid'].includes(prev.paymentStatus) && ['deposit_paid', 'paid'].includes(b.paymentStatus)) {
           const msg = `${b.customerName} đã chuyển khoản ${money(b.depositAmount || b.totalPrice)} cho #${b.code}`;
           showBellFlyoutPush({
             dedupFlyoutKey: `ow:paid:${b.code}`,
@@ -234,6 +264,7 @@ async function syncOwnerRealtime(forceBg = false) {
 
     if (isInitialLoaded && curHash !== lastBookingHash) {
       fetchNotifications({ scope: 'owner', limit: 40, force: true, quiet: true });
+      window.dispatchEvent(new CustomEvent('bmt24h-owner-data-updated'));
       if (!isModalOpen && !isTyping) render();
     }
 
@@ -242,6 +273,10 @@ async function syncOwnerRealtime(forceBg = false) {
     isInitialLoaded = true;
   } catch (err) { } finally {
     syncingRealtime = false;
+    if (pendingRealtimeSync) {
+      pendingRealtimeSync = false;
+      setTimeout(() => syncOwnerRealtime(true), 120);
+    }
   }
 }
 
@@ -269,6 +304,7 @@ async function syncOwnerRealtime(forceBg = false) {
       onNotifUpdate: (d) => {
         const myId = S.user?.id || window.APP?.user?.id || '';
         if (!d?.userId || !myId || String(d.userId) === String(myId)) {
+          fetchNotifications({ scope: 'owner', limit: 40, force: true, quiet: false });
           syncOwnerRealtime(true);
         }
       },

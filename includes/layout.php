@@ -22,12 +22,21 @@ function app_config(): array
 {
     $cfg = system_settings_all();
     $u = current_user();
+    $initialNotifs = null;
     if ($u && function_exists('sync_user_notifications')) {
-        sync_user_notifications($u);
+        try {
+            sync_user_notifications($u);
+        } catch (Throwable $e) {}
+    }
+    if ($u && function_exists('fetch_user_notifications')) {
+        try {
+            $initialNotifs = fetch_user_notifications($u, 'all', 25, false, true);
+        } catch (Throwable $e) {}
     }
     return [
         'base' => base_path(),
         'user' => public_profile($u),
+        'initialNotifications' => $initialNotifs,
         'favoriteCourts' => ($u && !is_staff() && function_exists('favorite_courts_for')) ? favorite_courts_for(jd($u['favorites'])) : [],
         'siteName' => $cfg['site_name'] ?: SITE_NAME,
         'hotline' => $cfg['hotline'] ?: HOTLINE,

@@ -138,7 +138,16 @@ function ensure_sitemap_schema(): void
     $done = true;
 
     $pdo = db();
-    $schemaVersion = '20261213_02';
+    // Nếu DB chưa được import (thiếu bảng lõi `users`), dừng ngay để tránh tự tạo bảng lẻ gây lỗi khi import database.sql
+    try {
+        if (!$pdo->query("SHOW TABLES LIKE 'users'")->fetchColumn()) {
+            return;
+        }
+    } catch (Throwable $e) {
+        return;
+    }
+
+    $schemaVersion = '20261215_01';
     try {
         $curVer = $pdo->query("SELECT svalue FROM system_settings WHERE skey = 'schema_version'")->fetchColumn();
         if ($curVer === $schemaVersion) {
@@ -456,26 +465,44 @@ function ensure_sitemap_schema(): void
     } catch (Throwable $e) {}
 
     // Bổ sung cột checkin_reminder_sent_at để gửi email nhắc khách đúng 1 lần khi mở cửa check-in (trước giờ chơi 30 phút)
+    $hasCheckinRem = false;
     try {
         $hasCheckinRem = (bool) $pdo->query("SHOW COLUMNS FROM bookings LIKE 'checkin_reminder_sent_at'")->fetchColumn();
         if (!$hasCheckinRem) {
-            $pdo->exec("ALTER TABLE bookings ADD COLUMN checkin_reminder_sent_at DATETIME NULL DEFAULT NULL AFTER checked_in_at");
+            try {
+                $pdo->exec("ALTER TABLE bookings ADD COLUMN checkin_reminder_sent_at DATETIME NULL DEFAULT NULL AFTER checked_in_at");
+            } catch (Throwable $e2) {
+                $pdo->exec("ALTER TABLE bookings ADD COLUMN checkin_reminder_sent_at DATETIME NULL DEFAULT NULL");
+            }
+            $hasCheckinRem = true;
         }
     } catch (Throwable $e) {}
 
     // Bổ sung cột pending_reminder_sent_at để gửi email nhắc chủ sân & admin đúng 1 lần khi đơn mới chờ duyệt quá 15 phút
+    $hasPendingRem = false;
     try {
         $hasPendingRem = (bool) $pdo->query("SHOW COLUMNS FROM bookings LIKE 'pending_reminder_sent_at'")->fetchColumn();
         if (!$hasPendingRem) {
-            $pdo->exec("ALTER TABLE bookings ADD COLUMN pending_reminder_sent_at DATETIME NULL DEFAULT NULL AFTER checkin_reminder_sent_at");
+            try {
+                $pdo->exec("ALTER TABLE bookings ADD COLUMN pending_reminder_sent_at DATETIME NULL DEFAULT NULL AFTER checkin_reminder_sent_at");
+            } catch (Throwable $e2) {
+                $pdo->exec("ALTER TABLE bookings ADD COLUMN pending_reminder_sent_at DATETIME NULL DEFAULT NULL");
+            }
+            $hasPendingRem = true;
         }
     } catch (Throwable $e) {}
 
     // Bổ sung cột review_invite_sent_at để gửi email mời đánh giá 1-click đúng 1 lần sau trận
+    $hasReviewInviteSent = false;
     try {
         $hasReviewInviteSent = (bool) $pdo->query("SHOW COLUMNS FROM bookings LIKE 'review_invite_sent_at'")->fetchColumn();
         if (!$hasReviewInviteSent) {
-            $pdo->exec("ALTER TABLE bookings ADD COLUMN review_invite_sent_at DATETIME NULL DEFAULT NULL AFTER pending_reminder_sent_at");
+            try {
+                $pdo->exec("ALTER TABLE bookings ADD COLUMN review_invite_sent_at DATETIME NULL DEFAULT NULL AFTER pending_reminder_sent_at");
+            } catch (Throwable $e2) {
+                $pdo->exec("ALTER TABLE bookings ADD COLUMN review_invite_sent_at DATETIME NULL DEFAULT NULL");
+            }
+            $hasReviewInviteSent = true;
         }
     } catch (Throwable $e) {}
 
@@ -483,7 +510,7 @@ function ensure_sitemap_schema(): void
     try {
         $hasSport = $pdo->query("SHOW COLUMNS FROM owner_services LIKE 'sport'")->fetchColumn();
         $hasShared = $pdo->query("SHOW COLUMNS FROM owner_services LIKE 'is_shared'")->fetchColumn();
-        if ($hasSport && $hasShared && $hasSvcCourtIds && $hasShowOnBooking && $hasOwnerSvcPrefs && $hasRefundPendingEnum && $hasRefundInfoCol && $hasActionLog && $hasNotifDedup && $hasUserNotifyPrefs && $hasContactStatus && $hasOwnerActivityLogs) {
+        if ($hasSport && $hasShared && $hasSvcCourtIds && $hasShowOnBooking && $hasOwnerSvcPrefs && $hasRefundPendingEnum && $hasRefundInfoCol && $hasActionLog && $hasNotifDedup && $hasUserNotifyPrefs && $hasContactStatus && $hasOwnerActivityLogs && $hasCheckinRem && $hasPendingRem && $hasReviewInviteSent) {
             $markSchemaDone();
             return;
         }

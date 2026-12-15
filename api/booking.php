@@ -933,7 +933,7 @@ run_api([
                                 '/don-dat-san/' . $b['code'] . '?ve=1',
                                 'paid_cust:' . $b['code'],
                                 'customer',
-                                ['kind' => 'deposit_paid', 'bookingId' => $b['id'], 'bookingCode' => $b['code']]
+                                ['kind' => 'deposit_paid', 'bookingId' => $b['id'], 'bookingCode' => $b['code'], 'courtId' => $updatedBooking['court_id']]
                             );
                         }
 
@@ -948,7 +948,7 @@ run_api([
                                 '/chu-san?tab=bookings',
                                 'paid_owner:' . $b['code'],
                                 'owner',
-                                ['kind' => 'deposit_paid', 'bookingId' => $b['id'], 'bookingCode' => $b['code']]
+                                ['kind' => 'deposit_paid', 'bookingId' => $b['id'], 'bookingCode' => $b['code'], 'courtId' => $updatedBooking['court_id']]
                             );
                         }
 
@@ -989,7 +989,7 @@ run_api([
                 }
                 $court = q_one('SELECT owner_id FROM courts WHERE id = ?', [$updated['court_id']]);
                 if (!empty($court['owner_id'])) {
-                    push_notification((int) $court['owner_id'], 'Đơn #' . $b['code'] . ' đã xác nhận cọc', 'Khách ' . ($updated['customer_name'] ?: 'Khách') . ' đã hoàn tất thanh toán.', 'payment', '/chu-san?tab=bookings', 'paid_owner:' . $b['code'], 'owner', ['bookingId' => $b['id'], 'bookingCode' => $b['code']]);
+                    push_notification((int) $court['owner_id'], 'Đơn #' . $b['code'] . ' đã xác nhận cọc', 'Khách ' . ($updated['customer_name'] ?: 'Khách') . ' đã hoàn tất thanh toán.', 'payment', '/chu-san?tab=bookings', 'paid_owner:' . $b['code'], 'owner', ['kind' => 'deposit_paid', 'bookingId' => $b['id'], 'bookingCode' => $b['code'], 'courtId' => $updated['court_id']]);
                 }
                 @send_booking_ticket_email($updated);
                 @send_owner_booking_email($updated, 'deposit_paid');

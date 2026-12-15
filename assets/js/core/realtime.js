@@ -50,6 +50,9 @@ export function subscribeSlots({
   let currentUserId = userId ? String(userId) : '';
   const isSlotsChannel = channel !== 'owner' && channel !== 'notifications' && channel !== 'admin';
   let lastHash = '';
+  let lastNotifHash = '';
+  let lastBookingHash = '';
+  let controlInitialized = false;
   let prevCourtTaken = null;
   let isUnsubscribed = false;
 
@@ -65,7 +68,7 @@ export function subscribeSlots({
   let pollAbortController = null;
   let pollSeq = 0;
   let isPollingFallback = false;
-  let pollIntervalMs = 3000;
+  let pollIntervalMs = isSlotsChannel ? 3000 : 3500;
 
   function extractCourtTaken(occupied = {}, blocked = {}) {
     if (!currentCourtId) {
@@ -159,10 +162,18 @@ export function subscribeSlots({
     }
   }
 
+  function startFallbackTransport() {
+    if (isSlotsChannel) {
+      startSse();
+    } else {
+      startControlPollingFallback();
+    }
+  }
+
   function startWebSocket() {
     if (isUnsubscribed) return;
     if (typeof window.WebSocket === 'undefined') {
-      if (isSlotsChannel) startSse();
+      startFallbackTransport();
       return;
     }
 
@@ -180,11 +191,11 @@ export function subscribeSlots({
         lastHash,
       });
       if (!wsUrl) {
-        if (isSlotsChannel) startSse();
+        startFallbackTransport();
         return;
       }
     } catch {
-      if (isSlotsChannel) startSse();
+      startFallbackTransport();
       return;
     }
 
@@ -192,7 +203,7 @@ export function subscribeSlots({
     try {
       socket = new WebSocket(wsUrl);
     } catch {
-      if (isSlotsChannel) startSse();
+      startFallbackTransport();
       return;
     }
 
@@ -244,10 +255,13 @@ export function subscribeSlots({
 
       wsAttemptCount++;
       if (!isSlotsChannel) {
-        cleanupWs();
-        emitStatus(wsConnectedOnce ? 'reconnecting' : 'disconnected', 'poll');
-        const retryDelay = Math.min(15000, 1500 * Math.max(1, wsAttemptCount));
-        wsReconnectTimer = setTimeout(() => startWebSocket(), retryDelay);
+        if (!wsConnectedOnce || wsAttemptCount >= 2) {
+          cleanupWs();
+          startControlPollingFallback();
+          return;
+        }
+        emitStatus('reconnecting', 'ws');
+        wsReconnectTimer = setTimeout(() => startWebSocket(), 2000);
         return;
       }
 
@@ -325,6 +339,71 @@ export function subscribeSlots({
     scheduleNextPoll(100);
   }
 
+  function startControlPollingFallback() {
+    if (isUnsubscribed || isPollingFallback) return;
+    isPollingFallback = true;
+    transportMode = 'poll';
+    cleanupWs();
+    cleanupSse();
+    emitStatus('connected', 'poll');
+    scheduleNextPoll(120);
+  }
+
+  async function executeControlPoll() {
+    if (isUnsubscribed) return;
+
+    const seq = ++pollSeq;
+    if (pollAbortController) {
+      try { pollAbortController.abort(); } catch { }
+    }
+    pollAbortController = typeof AbortController !== 'undefined' ? new AbortController() : null;
+
+    try {
+      const pollUrl = url(
+        `/api/realtime-slots.php?channel=${encodeURIComponent(channel)}&lastHash=${encodeURIComponent(lastHash)}&lastNotifHash=${encodeURIComponent(lastNotifHash)}&lastBookingHash=${encodeURIComponent(lastBookingHash)}&_t=${Date.now()}`
+      );
+      const res = await fetch(pollUrl, {
+        credentials: 'same-origin',
+        cache: 'no-store',
+        signal: pollAbortController ? pollAbortController.signal : undefined,
+      });
+      if (isUnsubscribed || seq !== pollSeq) return;
+      if (res.ok) {
+        const json = await res.json();
+        if (!isUnsubscribed && seq === pollSeq && json && json.success && json.authenticated !== false) {
+          const prevInit = controlInitialized;
+          const notifDiff = prevInit && Boolean(json.notifChanged || (lastNotifHash && json.notifHash && json.notifHash !== lastNotifHash));
+          const bookingDiff = prevInit && Boolean(json.bookingChanged || (lastBookingHash && json.bookingHash && json.bookingHash !== lastBookingHash));
+
+          if (json.hash) lastHash = json.hash;
+          if (json.notifHash) lastNotifHash = json.notifHash;
+          if (json.bookingHash) lastBookingHash = json.bookingHash;
+          controlInitialized = true;
+
+          if (bookingDiff && typeof onBookingUpdate === 'function') {
+            onBookingUpdate({
+              reason: 'poll_sync',
+              ownerId: currentUserId,
+              timestamp: json.timestamp || Math.floor(Date.now() / 1000),
+            });
+          }
+          if (notifDiff && typeof onNotifUpdate === 'function') {
+            onNotifUpdate({
+              userId: currentUserId,
+              roleScope: channel === 'notifications' ? '' : channel,
+              timestamp: json.timestamp || Math.floor(Date.now() / 1000),
+            });
+          }
+        }
+      }
+    } catch { }
+
+    if (!isUnsubscribed && seq === pollSeq) {
+      const delay = document.hidden ? 12000 : pollIntervalMs;
+      scheduleNextPoll(delay);
+    }
+  }
+
   async function executePoll() {
     if (isUnsubscribed) return;
 
@@ -363,7 +442,7 @@ export function subscribeSlots({
   function scheduleNextPoll(delay) {
     if (isUnsubscribed) return;
     clearTimeout(pollTimer);
-    pollTimer = setTimeout(executePoll, delay);
+    pollTimer = setTimeout(isSlotsChannel ? executePoll : executeControlPoll, delay);
   }
 
   function cleanupSse() {
@@ -386,11 +465,11 @@ export function subscribeSlots({
 
   const handleVisibilityChange = () => {
     if (document.hidden) {
-      pollIntervalMs = 8000;
+      pollIntervalMs = isSlotsChannel ? 8000 : 12000;
     } else {
-      pollIntervalMs = 3000;
+      pollIntervalMs = isSlotsChannel ? 3000 : 3500;
       if (isPollingFallback) {
-        scheduleNextPoll(50);
+        scheduleNextPoll(isSlotsChannel ? 50 : 150);
       } else if (transportMode === 'ws' && (!socket || socket.readyState !== WebSocket.OPEN)) {
         wsAttemptCount = 0;
         startWebSocket();

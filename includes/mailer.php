@@ -1055,6 +1055,9 @@ function mail_booking_extract(array $b): array
     if (!is_array($slots)) $slots = [];
     $customerId = (int) ($b['customerId'] ?? $b['customer_id'] ?? 0);
     $toEmail = trim((string) ($b['customerEmail'] ?? $b['customer_email'] ?? ''));
+    if (!$toEmail && $customerId <= 0 && function_exists('resolve_booking_customer_id')) {
+        $customerId = resolve_booking_customer_id($b);
+    }
     if (!$toEmail && $customerId > 0) {
         $toEmail = trim((string) q_val('SELECT email FROM users WHERE id = ?', [$customerId]));
     }
@@ -2099,4 +2102,154 @@ HTML;
     $subject = "Bạn thấy {$info['courtName']} hôm nay thế nào? (Đơn #{$info['code']}) - " . SITE_NAME;
     $html = render_email_layout("Mời đánh giá lượt chơi · #{$info['code']}", $body, 'green', $subject);
     return queue_app_mail($info['customerEmail'], $subject, $html, ($info['code'] ?: 'booking') . '_review_invite', '', true);
+}
+
+/**
+ * Gửi email thông báo cho Chủ sân và Quản trị viên ngay khi khách hàng gửi đánh giá sân.
+ */
+function send_review_submitted_emails(array $review, array $booking, array $court = []): array
+{
+    $info = mail_booking_extract($booking);
+    $rating = max(1, min(5, (int) ($review['rating'] ?? 5)));
+    $starsStr = str_repeat('★', $rating) . str_repeat('☆', 5 - $rating);
+    $tone = $rating <= 2 ? 'rose' : ($rating === 3 ? 'amber' : 'green');
+    $starColor = $rating <= 2 ? '#e11d48' : ($rating === 3 ? '#d97706' : '#059669');
+
+    $reviewId = (string) ($review['id'] ?? uid('rv-'));
+    $courtId = (string) ($court['id'] ?? $booking['court_id'] ?? $info['courtId'] ?? '');
+    $courtNameRaw = (string) ($court['name'] ?? $info['courtName'] ?? 'Sân thể thao');
+    $reviewerRaw = (string) ($review['customer_name'] ?? $review['customerName'] ?? $info['customerName'] ?? 'Khách hàng');
+    $commentRaw = (string) ($review['comment'] ?? '');
+    $bookingLabelRaw = (string) ($review['booking_label'] ?? $review['bookingLabel'] ?? ($info['startSlot'] . ' · ' . $info['dateLabel']));
+    $tags = $review['tags'] ?? [];
+    if (is_string($tags)) $tags = json_decode($tags, true) ?: [];
+    if (!is_array($tags)) $tags = [];
+
+    $courtName = mail_esc($courtNameRaw);
+    $reviewer = mail_esc($reviewerRaw);
+    $code = mail_esc($info['code']);
+    $bookingLabel = mail_esc($bookingLabelRaw);
+    $commentHtml = nl2br(mail_esc($commentRaw));
+    $tagsHtml = '';
+    if ($tags) {
+        $pills = [];
+        foreach ($tags as $t) {
+            $t = trim((string) $t);
+            if ($t === '') continue;
+            $pills[] = '<span style="display:inline-block;margin:2px 4px 2px 0;padding:3px 9px;border-radius:999px;background:#ecfdf5;border:1px solid #a7f3d0;color:#065f46;font-size:11px;font-weight:600;">' . mail_esc($t) . '</span>';
+        }
+        if ($pills) {
+            $tagsHtml = '<tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;vertical-align:top;">Điểm nổi bật:</td><td style="padding:8px 0;">' . implode('', $pills) . '</td></tr>';
+        }
+    }
+
+    $summaryTable = <<<HTML
+      <table role="presentation" width="100%" style="border-collapse:collapse;font-size:13px;margin:14px 0;">
+        <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;width:135px;">Sân thể thao:</td><td style="padding:8px 0;font-weight:700;color:#0f172a;">{$courtName}</td></tr>
+        <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;">Khách đánh giá:</td><td style="padding:8px 0;font-weight:600;">{$reviewer}</td></tr>
+        <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;">Mã đơn &amp; giờ chơi:</td><td style="padding:8px 0;">#{$code} · {$bookingLabel}</td></tr>
+        <tr style="border-bottom:1px solid #f1f5f9;"><td style="padding:8px 0;color:#64748b;">Số sao:</td><td style="padding:8px 0;font-weight:800;font-size:15px;color:{$starColor};">{$starsStr} ({$rating}/5)</td></tr>
+        {$tagsHtml}
+        <tr><td style="padding:8px 0;color:#64748b;vertical-align:top;">Nội dung nhận xét:</td><td style="padding:8px 0;line-height:1.6;color:#334155;">"{$commentHtml}"</td></tr>
+      </table>
+HTML;
+
+    $result = ['owner' => false, 'admin' => false];
+    $ownerSentEmailLower = '';
+
+    // 1. Gửi email cho Chủ sân
+    $owner = null;
+    if (!empty($court['owner_id'])) {
+        $owner = q_one('SELECT id, email, full_name, business_name FROM users WHERE id = ? LIMIT 1', [(int) $court['owner_id']]);
+    } elseif ($courtId !== '') {
+        $owner = q_one(
+            'SELECT u.id, u.email, u.full_name, u.business_name FROM courts c JOIN users u ON u.id = c.owner_id WHERE c.id = ? LIMIT 1',
+            [$courtId]
+        );
+    }
+    if ($owner && !empty($owner['email'])) {
+        $ownerId = (int) $owner['id'];
+        $allowOwner = !function_exists('owner_allows_notif') || owner_allows_notif($ownerId, 'review');
+        if ($allowOwner) {
+            $ownerName = mail_esc((string) ($owner['full_name'] ?: $owner['business_name'] ?: 'Chủ sân'));
+            $ownerUrl = mail_app_link('/chu-san?tab=customers&sub=reviews');
+            $ownerCta = $ownerUrl !== ''
+                ? "<div style=\"margin-top:18px;text-align:center;\"><a href=\"" . mail_esc($ownerUrl) . "\" style=\"display:inline-block;background-color:#059669;color:#ffffff;text-decoration:none;padding:11px 22px;border-radius:8px;font-size:13px;font-weight:700;\">Xem &amp; phản hồi đánh giá →</a></div>"
+                : '';
+            $ownerSubject = "Đánh giá mới {$rating}★ tại {$courtNameRaw} từ {$reviewerRaw} - " . SITE_NAME;
+            $ownerBody = <<<HTML
+              <p style="margin:0 0 12px;font-size:15px;">Xin chào <strong>{$ownerName}</strong>,</p>
+              <p style="margin:0 0 14px;font-size:14px;line-height:1.6;color:#475569;">
+                Khách hàng <strong>{$reviewer}</strong> vừa gửi đánh giá <strong>{$rating}/5 sao</strong> cho sân <strong>{$courtName}</strong>.
+                Bạn có thể phản hồi công khai đánh giá này trong Kênh chủ sân để tăng uy tín cho cơ sở.
+              </p>
+              {$summaryTable}
+              {$ownerCta}
+HTML;
+            $ownerHtml = render_email_layout("Đánh giá mới {$rating}★ · {$courtNameRaw}", $ownerBody, $tone, $ownerSubject);
+            $result['owner'] = queue_app_mail((string) $owner['email'], $ownerSubject, $ownerHtml, $reviewId . '_owner_review', '', true);
+            if ($result['owner'] && !mail_is_dummy_address((string) $owner['email'])) {
+                $ownerSentEmailLower = strtolower(trim((string) $owner['email']));
+            }
+        }
+    }
+
+    // 2. Gửi email cho Quản trị viên (Admin)
+    $adminMap = [];
+    foreach (mail_admin_recipients() as $em) {
+        $adminMap[strtolower($em)] = $em;
+    }
+    if (function_exists('q_all')) {
+        try {
+            $admins = q_all(
+                "SELECT u.email, a.role_key, r.permissions
+                 FROM users u
+                 LEFT JOIN admin_role_assignments a ON a.user_id = u.id
+                 LEFT JOIN admin_roles r ON r.`key` = a.role_key
+                 WHERE u.role = 'admin' AND u.status = 'active' AND u.email <> ''"
+            );
+            foreach ($admins as $adm) {
+                $em = trim((string) ($adm['email'] ?? ''));
+                if ($em === '' || !filter_var($em, FILTER_VALIDATE_EMAIL) || mail_is_dummy_address($em)) continue;
+                $roleKey = (string) ($adm['role_key'] ?? '');
+                if ($roleKey !== '' && $roleKey !== 'super_admin') {
+                    $perms = jd($adm['permissions'] ?? '[]');
+                    if ($perms && !in_array('moderation', $perms, true)) continue;
+                }
+                $adminMap[strtolower($em)] = $em;
+            }
+        } catch (Throwable $e) {}
+    }
+
+    if ($ownerSentEmailLower !== '' && isset($adminMap[$ownerSentEmailLower]) && count($adminMap) > 1) {
+        unset($adminMap[$ownerSentEmailLower]);
+    }
+
+    $adminRecipients = array_values($adminMap);
+    if ($adminRecipients) {
+        $adminUrl = mail_app_link('/quan-tri?tab=moderation');
+        $adminCta = $adminUrl !== ''
+            ? "<div style=\"margin-top:18px;text-align:center;\"><a href=\"" . mail_esc($adminUrl) . "\" style=\"display:inline-block;background-color:#059669;color:#ffffff;text-decoration:none;padding:11px 22px;border-radius:8px;font-size:13px;font-weight:700;\">Kiểm duyệt đánh giá trong Quản trị →</a></div>"
+            : '';
+        $adminSubject = "[Đánh giá {$rating}★] {$reviewerRaw} vừa đánh giá {$courtNameRaw} - " . SITE_NAME;
+        $adminBody = <<<HTML
+          <p style="margin:0 0 12px;font-size:15px;">Xin chào <strong>Quản trị viên</strong>,</p>
+          <p style="margin:0 0 14px;font-size:14px;line-height:1.6;color:#475569;">
+            Hệ thống vừa ghi nhận một đánh giá mới <strong>{$rating}/5 sao</strong> từ khách hàng <strong>{$reviewer}</strong> cho sân <strong>{$courtName}</strong>.
+          </p>
+          {$summaryTable}
+          {$adminCta}
+HTML;
+        $adminHtml = render_email_layout("Thông báo đánh giá mới · {$rating}★", $adminBody, $tone, $adminSubject);
+        foreach ($adminRecipients as $idx => $to) {
+            if ($ownerSentEmailLower !== '' && strtolower($to) === $ownerSentEmailLower) {
+                $result['admin'] = true;
+                continue;
+            }
+            $ok = queue_app_mail($to, $adminSubject, $adminHtml, $idx === 0 ? ($reviewId . '_admin_review') : '', '', true);
+            if ($ok) $result['admin'] = true;
+        }
+    }
+
+    return $result;
 }
