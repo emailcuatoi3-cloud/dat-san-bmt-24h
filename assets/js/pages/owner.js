@@ -5,7 +5,7 @@ import { esc, errorBlock, loadingBlock, toast } from '../core/ui.js';
 import { subscribeSlots } from '../core/realtime.js';
 import { mountDashboardNotificationBell, playNotifTone, triggerBrowserPush, fetchNotifications, showBellFlyoutPush } from '../core/notificationCenter.js?v=20261213_01';
 import { PAGE, S, main, loadData, dateText, slotText, money } from './owner-shared.js?v=20261204_01';
-import { openCounterBooking, openBookingDetail, approveBooking, resetInvoices } from './owner-ops.js?v=20261213_02';
+import { openCounterBooking, openBookingDetail, approveBooking, resetInvoices, openQuickScanCheckIn } from './owner-ops.js?v=20261213_02';
 import {
   clearSubBar,
   renderSitemapOverview,
@@ -57,6 +57,7 @@ const toggleMenu = (open) => {
 document.getElementById('owner-menu-btn')?.addEventListener('click', () => toggleMenu(true));
 overlay?.addEventListener('click', () => toggleMenu(false));
 
+document.getElementById('quick-scan-btn')?.addEventListener('click', () => openQuickScanCheckIn());
 document.getElementById('counter-btn')?.addEventListener('click', () => openCounterBooking());
 
 // ==================== THÔNG BÁO ĐẨY & HỢP NHẤT VỚI TRUNG TÂM THÔNG BÁO ====================

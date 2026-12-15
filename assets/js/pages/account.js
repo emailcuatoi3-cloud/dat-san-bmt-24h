@@ -823,7 +823,7 @@ function openDetail(b) {
       </div>
       <p class="mt-4 text-xs font-bold uppercase tracking-wide text-foreground-500">Trạng thái đơn</p>
       <ol class="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-3">${steps.map(([t, n, done], i) => `<li class="flex gap-2.5"><span class="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full ${b.status === 'cancelled' && i === 2 ? 'bg-accent-100 text-accent-700' : done ? 'bg-primary-100 text-primary-700' : 'bg-background-200 text-foreground-400'}"><i class="text-[11px] ${b.status === 'cancelled' && i === 2 ? 'ri-close-line' : done ? 'ri-check-line' : 'ri-time-line'}" aria-hidden="true"></i></span><div class="min-w-0"><p class="text-sm font-semibold text-foreground-900">${t}</p><p class="text-xs leading-relaxed text-foreground-500">${esc(n)}</p></div></li>`).join('')}</ol>
-      ${active ? `<p class="mt-4 rounded-md bg-background-50 px-3 py-2 text-xs text-foreground-600"><span class="font-semibold">Hạn hủy vé: </span>${formatCancelDeadline(b.date, b.slots[0]) || 'Đã qua mốc hủy vé'}</p>` : ''}
+      ${active ? `<p class="mt-4 rounded-md bg-background-50 px-3 py-2 text-xs text-foreground-600"><span class="font-semibold">${canCancel ? 'Hạn hủy vé: ' : 'Chính sách hủy: '}</span>${canCancel ? (formatCancelDeadline(b.date, b.slots[0]) || 'Đã qua mốc hủy vé') : 'Đơn đặt sát giờ chơi (trong vòng 4 giờ) — không áp dụng tự hủy online, vui lòng gọi hotline để được hỗ trợ.'}</p>` : ''}
       ${st.reports && st.reports[b.code] ? `
         <div class="mt-4 rounded-md border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-900">
           <div class="flex items-center justify-between font-bold">

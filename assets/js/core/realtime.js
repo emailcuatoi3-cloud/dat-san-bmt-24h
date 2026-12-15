@@ -7,15 +7,28 @@
 
 import { url } from './ui.js';
 
+function localTodayIso() {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
 function resolveWsEndpoint({ date, courtId, bookingCode, channel, userId, lastHash }) {
   const cfg = (typeof window !== 'undefined' && (window.APP?.ws || window.__APP_CONFIG__?.ws)) || {};
   const qs = `date=${encodeURIComponent(date)}&court=${encodeURIComponent(courtId || '')}&code=${encodeURIComponent(bookingCode || '')}&channel=${encodeURIComponent(channel || 'slots')}&userId=${encodeURIComponent(userId || '')}&lastHash=${encodeURIComponent(lastHash || '')}`;
   if (cfg.url) {
     return `${cfg.url}${cfg.url.includes('?') ? '&' : '?'}${qs}`;
   }
+  const host = window.location.hostname;
+  const isLocal = host === 'localhost' || host === '127.0.0.1' || host === '::1';
+  if (window.location.protocol === 'https:' && !isLocal) {
+    return '';
+  }
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   const port = Number(cfg.port || 8089);
-  return `${proto}//${window.location.hostname}:${port}/ws?${qs}`;
+  return `${proto}//${host}:${port}/ws?${qs}`;
 }
 
 export function subscribeSlots({
@@ -31,7 +44,7 @@ export function subscribeSlots({
   onSlotFreed,
   onStatusChange,
 } = {}) {
-  let currentDate = date || new Date().toISOString().slice(0, 10);
+  let currentDate = date || localTodayIso();
   let currentCourtId = courtId;
   let currentBookingCode = String(bookingCode || '').toUpperCase();
   let currentUserId = userId ? String(userId) : '';
@@ -49,6 +62,8 @@ export function subscribeSlots({
 
   let eventSource = null;
   let pollTimer = null;
+  let pollAbortController = null;
+  let pollSeq = 0;
   let isPollingFallback = false;
   let pollIntervalMs = 3000;
 
@@ -164,6 +179,10 @@ export function subscribeSlots({
         userId: currentUserId,
         lastHash,
       });
+      if (!wsUrl) {
+        if (isSlotsChannel) startSse();
+        return;
+      }
     } catch {
       if (isSlotsChannel) startSse();
       return;
@@ -309,6 +328,12 @@ export function subscribeSlots({
   async function executePoll() {
     if (isUnsubscribed) return;
 
+    const seq = ++pollSeq;
+    if (pollAbortController) {
+      try { pollAbortController.abort(); } catch { }
+    }
+    pollAbortController = typeof AbortController !== 'undefined' ? new AbortController() : null;
+
     try {
       const pollUrl = url(
         `/api/realtime-slots.php?date=${encodeURIComponent(currentDate)}${
@@ -316,17 +341,23 @@ export function subscribeSlots({
         }&lastHash=${encodeURIComponent(lastHash)}&_t=${Date.now()}`
       );
 
-      const res = await fetch(pollUrl, { credentials: 'same-origin' });
+      const res = await fetch(pollUrl, {
+        credentials: 'same-origin',
+        signal: pollAbortController ? pollAbortController.signal : undefined,
+      });
+      if (isUnsubscribed || seq !== pollSeq) return;
       if (res.ok) {
         const json = await res.json();
-        if (json && json.success && json.changed) {
+        if (!isUnsubscribed && seq === pollSeq && json && json.success && json.changed) {
           handlePayload(json);
         }
       }
     } catch { }
 
-    const delay = document.hidden ? pollIntervalMs * 3 : pollIntervalMs;
-    scheduleNextPoll(delay);
+    if (!isUnsubscribed && seq === pollSeq) {
+      const delay = document.hidden ? pollIntervalMs * 3 : pollIntervalMs;
+      scheduleNextPoll(delay);
+    }
   }
 
   function scheduleNextPoll(delay) {
@@ -346,6 +377,11 @@ export function subscribeSlots({
     cleanupWs();
     cleanupSse();
     clearTimeout(pollTimer);
+    pollSeq++;
+    if (pollAbortController) {
+      try { pollAbortController.abort(); } catch { }
+      pollAbortController = null;
+    }
   }
 
   const handleVisibilityChange = () => {
@@ -372,6 +408,11 @@ export function subscribeSlots({
       currentDate = newDate;
       lastHash = '';
       prevCourtTaken = null;
+      pollSeq++;
+      if (pollAbortController) {
+        try { pollAbortController.abort(); } catch { }
+        pollAbortController = null;
+      }
       if (transportMode === 'ws' && socket && socket.readyState === WebSocket.OPEN) {
         sendWsSubscribe(false);
       } else if (isPollingFallback) {
@@ -385,9 +426,15 @@ export function subscribeSlots({
     setCourt(newCourtId) {
       if (newCourtId === currentCourtId) return;
       currentCourtId = newCourtId;
+      lastHash = '';
       prevCourtTaken = null;
+      pollSeq++;
+      if (pollAbortController) {
+        try { pollAbortController.abort(); } catch { }
+        pollAbortController = null;
+      }
       if (transportMode === 'ws' && socket && socket.readyState === WebSocket.OPEN) {
-        sendWsSubscribe(false);
+        sendWsSubscribe(true);
       } else if (isPollingFallback) {
         scheduleNextPoll(50);
       } else if (transportMode === 'sse') {
@@ -441,8 +488,10 @@ export function createLivePulseBadge(label = 'WebSocket') {
       <span class="absolute inline-flex h-full w-full animate-ping rounded-full bg-primary-400 opacity-75"></span>
       <span class="relative inline-flex h-2 w-2 rounded-full bg-primary-500"></span>
     </span>
-    <span data-live-text>${label}</span>
+    <span data-live-text></span>
   `;
+  const textEl = span.querySelector('[data-live-text]');
+  if (textEl) textEl.textContent = String(label || 'WebSocket');
   return span;
 }
 

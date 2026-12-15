@@ -1718,7 +1718,76 @@ async function renderCourts() {
 // =====================================================================
 function bookingDetail(b) {
               const row = (l, v) => `<div class="flex justify-between gap-3 py-1.5 text-sm"><span class="text-foreground-500">${l}</span><span class="text-right font-medium">${v}</span></div>`;
-              modal(`Đơn ${esc(b.code)}`, `<div class="mb-3 flex gap-2">${statusBadge(b.status)}${sourceBadge(b)}</div>${row('Khách hàng', esc(b.customerName))}${row('Điện thoại', esc(b.customerPhone || '—'))}${row('Email', esc(b.customerEmail || '—'))}${row('Sân', esc(b.courtName))}${row('Ngày chơi', longDate(b.date))}${row('Khung giờ', slotText(b))}${b.promoCode ? row('Mã ưu đãi', `${esc(b.promoCode)} (-${money(b.discount)})`) : ''}${row('Tổng tiền', `<b class="text-primary-700">${money(b.totalPrice)}</b>`)}${row('Thanh toán', esc(b.payment))}${b.rejectReason ? row('Lý do từ chối', esc(b.rejectReason)) : ''}${b.cancelReason ? row('Lý do hủy', esc(b.cancelReason)) : ''}${row('Tạo lúc', formatDateTime(b.createdAt))}`, `<button type="button" data-close class="${BTN_OUT}">Đóng</button>`);
+              const statusOpts = [
+                ['pending', 'Chờ xác nhận'],
+                ['confirmed', 'Đã xác nhận'],
+                ['completed', 'Hoàn thành'],
+                ['cancelled', 'Đã hủy'],
+              ];
+              const payOpts = [
+                ['unpaid', 'Chưa thanh toán'],
+                ['deposit_claimed', 'Chờ đối chiếu CK'],
+                ['deposit_paid', 'Đã nhận cọc'],
+                ['paid', 'Đã thu đủ'],
+                ['refund_pending', 'Chờ hoàn cọc'],
+                ['refunded', 'Đã hoàn cọc'],
+              ];
+              const m = modal(
+                `Đơn ${esc(b.code)}`,
+                `<div class="mb-3 flex gap-2">${statusBadge(b.status)}${sourceBadge(b)}</div>
+                ${row('Khách hàng', esc(b.customerName))}
+                ${row('Điện thoại', esc(b.customerPhone || '—'))}
+                ${row('Email', esc(b.customerEmail || '—'))}
+                ${row('Sân', esc(b.courtName))}
+                ${row('Ngày chơi', longDate(b.date))}
+                ${row('Khung giờ', slotText(b))}
+                ${b.promoCode ? row('Mã ưu đãi', `${esc(b.promoCode)} (-${money(b.discount)})`) : ''}
+                ${row('Tổng tiền', `<b class="text-primary-700">${money(b.totalPrice)}</b>`)}
+                ${row('Thanh toán', esc(b.payment))}
+                ${b.rejectReason ? row('Lý do từ chối', esc(b.rejectReason)) : ''}
+                ${b.cancelReason ? row('Lý do hủy', esc(b.cancelReason)) : ''}
+                ${row('Tạo lúc', formatDateTime(b.createdAt))}
+                <form id="adm-bk-status-form" class="mt-4 space-y-3 rounded-lg border border-background-200 bg-background-50 p-3.5">
+                  <p class="text-xs font-bold uppercase tracking-wide text-foreground-700"><i class="ri-settings-3-line mr-1 text-primary-600"></i>Chỉnh sửa trạng thái (Admin)</p>
+                  <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    <div>
+                      <label class="mb-1 block text-xs font-semibold text-foreground-600">Trạng thái đơn</label>
+                      <select name="status" class="${INPUT} py-2 text-xs">
+                        ${statusOpts.map(([v, l]) => `<option value="${v}" ${b.status === v ? 'selected' : ''}>${l}</option>`).join('')}
+                      </select>
+                    </div>
+                    <div>
+                      <label class="mb-1 block text-xs font-semibold text-foreground-600">Trạng thái thanh toán</label>
+                      <select name="paymentStatus" class="${INPUT} py-2 text-xs">
+                        ${payOpts.map(([v, l]) => `<option value="${v}" ${b.paymentStatus === v ? 'selected' : ''}>${l}</option>`).join('')}
+                      </select>
+                    </div>
+                  </div>
+                  <div>
+                    <label class="mb-1 block text-xs font-semibold text-foreground-600">Ghi chú / Lý do (nếu hủy)</label>
+                    <input name="reason" class="${INPUT} py-2 text-xs" placeholder="Nhập lý do nếu chuyển sang Đã hủy...">
+                  </div>
+                </form>`,
+                `<button type="button" data-close class="${BTN_OUT}">Đóng</button><button type="button" data-save-status class="${BTN}"><i class="ri-save-line"></i>Lưu trạng thái</button>`,
+              );
+              m.el.querySelector('[data-save-status]')?.addEventListener('click', async (ev) => {
+                const form = m.el.querySelector('#adm-bk-status-form');
+                const nextStatus = form.status.value;
+                const nextPay = form.paymentStatus.value;
+                const reason = (form.reason.value || '').trim();
+                ev.currentTarget.disabled = true;
+                const ok = await run(
+                  api('admin', 'booking_status', { id: b.id, status: nextStatus, paymentStatus: nextPay, reason }),
+                  `Đã cập nhật trạng thái đơn ${b.code}.`,
+                  'bookings',
+                );
+                if (ok) {
+                  Object.keys(C).forEach((k) => { if (k.startsWith('overview_')) delete C[k]; });
+                  m.close();
+                } else {
+                  ev.currentTarget.disabled = false;
+                }
+              });
             }
 
 async function renderBookings() {

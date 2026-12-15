@@ -27,23 +27,7 @@ $isStream = isset($_GET['stream']) || (isset($_SERVER['HTTP_ACCEPT']) && str_con
 // Hàm tính toán dữ liệu và băm (hash) trạng thái lịch hiện tại
 function get_slot_state(string $date, string $courtId = ''): array
 {
-    auto_cancel_expired_holds();
-    $occ = occupied_slots($date);
-    $occDetails = occupied_slots_details($date);
-    $blk = blocked_slots_map($date);
-
-    // Tính mã băm đại diện cho toàn bộ trạng thái bận/rảnh trong ngày (bao gồm cả phân loại thuộc tính)
-    $stateStr = json_encode([$occ, $occDetails, $blk]);
-    $hash = md5($stateStr);
-
-    return [
-        'date' => $date,
-        'hash' => $hash,
-        'occupied' => (object) $occ,
-        'occupiedDetails' => (object) $occDetails,
-        'blocked' => (object) $blk,
-        'timestamp' => time(),
-    ];
+    return ws_build_slot_state($date, true);
 }
 
 // ==========================================

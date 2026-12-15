@@ -174,6 +174,11 @@ function owner_apply_booking_payment(array $b, string $target, string $method, ?
             $nextStatus = 'confirmed';
             $approvedAt = $approvedAt ?: date('Y-m-d H:i:s');
         }
+        // Khi chủ sân xác nhận đã thu đủ tiền (100%) thì tự động chuyển trạng thái đơn sang Hoàn thành
+        if ($target === 'paid' && $nextStatus !== 'cancelled') {
+            $nextStatus = 'completed';
+            $approvedAt = $approvedAt ?: date('Y-m-d H:i:s');
+        }
     }
 
     $methodLbl = payment_method_label($method);
@@ -716,22 +721,31 @@ run_api([
             $totalPrice = max(0, $baseTotal - $discountAmount);
         }
 
+        $nextStatus = $b['status'];
+        $approvedAt = $b['approved_at'];
+        $holdExpiresAt = $b['hold_expires_at'];
+        $rejectReason = $b['reject_reason'];
+        $cancelReason = $b['cancel_reason'];
+        $reqStatus = in_str('status');
+        if ($reqStatus && in_array($reqStatus, ['pending', 'confirmed', 'completed', 'cancelled'], true) && $reqStatus !== $b['status']) {
+            $nextStatus = $reqStatus;
+            if (in_array($nextStatus, ['confirmed', 'completed'], true)) {
+                $approvedAt = $approvedAt ?: date('Y-m-d H:i:s');
+                $holdExpiresAt = null;
+                $rejectReason = null;
+                $cancelReason = null;
+            } elseif ($nextStatus === 'cancelled') {
+                $holdExpiresAt = null;
+            } elseif ($nextStatus === 'pending') {
+                $rejectReason = null;
+                $cancelReason = null;
+            }
+        }
+
         $paymentStatus = $b['payment_status'];
         $paymentLabel = $b['payment_label'];
         $reqPay = in_str('paymentStatus');
         if ($reqPay && in_array($reqPay, ['unpaid', 'deposit_claimed', 'deposit_paid', 'paid', 'refund_pending', 'refunded'], true) && $reqPay !== $b['payment_status']) {
-            if ($b['status'] === 'cancelled' && in_array($reqPay, ['deposit_claimed', 'deposit_paid', 'paid'], true)) {
-                fail('Đơn đã hủy không thể chuyển sang trạng thái đã cọc hoặc đã thu tiền.');
-            }
-            if ($b['status'] !== 'cancelled' && in_array($reqPay, ['refund_pending', 'refunded'], true)) {
-                fail('Chỉ đơn đã hủy mới có thể chuyển sang trạng thái chờ hoàn cọc hoặc đã hoàn cọc.');
-            }
-            if ((!empty($b['checked_in_at']) || $b['status'] === 'completed') && $b['payment_status'] === 'paid' && in_array($reqPay, ['unpaid', 'deposit_claimed', 'deposit_paid'], true)) {
-                fail('Đơn đã nhận sân / hoàn thành và đã thu đủ tiền, không thể hạ trạng thái thanh toán.');
-            }
-            if ((!empty($b['checked_in_at']) || $b['status'] === 'completed') && $reqPay === 'unpaid') {
-                fail('Đơn đã nhận sân / hoàn thành không thể chuyển về chưa thanh toán.');
-            }
             $paymentStatus = $reqPay;
             if ($b['source'] === 'owner') {
                 $paymentLabel = $reqPay === 'paid'
@@ -750,11 +764,12 @@ run_api([
         if ($email !== (string) $b['customer_email']) $changes[] = "Email: {$email}";
         if ($scheduleChanged) $changes[] = "Lịch: {$subCourt} · {$date} {$startSlot} ({$duration}p)";
         if ($hasExtrasInput) $changes[] = 'Cập nhật dịch vụ/đồ uống (' . count($extrasItems) . ' món)';
+        if ($nextStatus !== $b['status']) $changes[] = "Trạng thái: {$b['status']} → {$nextStatus}";
         if ($paymentStatus !== $b['payment_status']) $changes[] = "TT: {$paymentStatus}";
         $newLog = append_booking_log($b['action_log'] ?? '[]', $actorName, 'Cập nhật đơn', implode(' · ', $changes) ?: 'Cập nhật ghi chú/thông tin');
 
-        q('UPDATE bookings SET court_id = ?, court_name = ?, sub_court = ?, sport = ?, area = ?, customer_name = ?, customer_phone = ?, customer_email = ?, booking_date = ?, start_slot = ?, duration_minutes = ?, slots = ?, extras = ?, discount_amount = ?, deposit_amount = ?, base_total = ?, total_price = ?, payment_status = ?, payment_label = ?, note = ?, action_log = ? WHERE id = ?',
-            [$court['id'], $courtNameUpdated, $subCourt, $court['sport'], $court['area'], $name, $phone, $email ?: null, $date, $startSlot, $duration, j($slots), j($extrasItems), $discountAmount, $depositAmount, $baseTotal, $totalPrice, $paymentStatus, $paymentLabel, $note ?: null, $newLog, $b['id']]);
+        q('UPDATE bookings SET court_id = ?, court_name = ?, sub_court = ?, sport = ?, area = ?, customer_name = ?, customer_phone = ?, customer_email = ?, booking_date = ?, start_slot = ?, duration_minutes = ?, slots = ?, extras = ?, discount_amount = ?, deposit_amount = ?, base_total = ?, total_price = ?, status = ?, approved_at = ?, hold_expires_at = ?, reject_reason = ?, cancel_reason = ?, payment_status = ?, payment_label = ?, note = ?, action_log = ? WHERE id = ?',
+            [$court['id'], $courtNameUpdated, $subCourt, $court['sport'], $court['area'], $name, $phone, $email ?: null, $date, $startSlot, $duration, j($slots), j($extrasItems), $discountAmount, $depositAmount, $baseTotal, $totalPrice, $nextStatus, $approvedAt, $holdExpiresAt, $rejectReason, $cancelReason, $paymentStatus, $paymentLabel, $note ?: null, $newLog, $b['id']]);
 
         if ($scheduleChanged) {
             $custUid = resolve_booking_customer_id($b);
@@ -783,7 +798,7 @@ run_api([
         if ($b['booking_date'] !== $date) {
             ws_emit_slots($b['booking_date'], $b['court_id'], 'booking_updated');
         }
-        ws_emit_booking($court['id'], $date, $b['code'], $b['status'], $paymentStatus, 'booking_updated');
+        ws_emit_booking($court['id'], $date, $b['code'], $nextStatus, $paymentStatus, 'booking_updated');
         return map_booking(q_one(BOOKING_SELECT . ' WHERE b.id = ?', [$b['id']]));
     },
 

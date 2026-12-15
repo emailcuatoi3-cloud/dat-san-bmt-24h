@@ -1795,7 +1795,7 @@ function renderSlots() {
         if (isSelected) {
           const isStartTile = min === selStartMin;
           return `<button type="button" ${canStart ? `data-slot="${slot}" data-sub-court="${esc(subName)}"` : 'disabled'} title="${esc(`${subName} · ${S.startSlot} - ${endTimeOf(S.startSlot, S.duration)} (${formatVnd(slotPrice(c, S.startSlot))})`)}" class="flex h-10 items-center justify-center rounded-lg border border-primary-600 bg-primary-600 text-white shadow-sm ${canStart ? 'cursor-pointer' : 'cursor-default'}">
-            ${isStartTile ? `<span class="text-[11px] font-bold tracking-tight">${slot}</span>` : ''}
+            ${isStartTile ? `<span class="text-[11px] font-bold tracking-tight">${slot}</span>` : `<span class="text-[10px] font-medium text-white/60">${slot}</span>`}
           </button>`;
         }
         if (past) {
@@ -1810,7 +1810,7 @@ function renderSlots() {
         }
         const freedCls = isJustFreed ? 'ring-2 ring-emerald-500 bg-emerald-50 animate-bounce' : 'border-background-300 bg-white hover:border-primary-500 hover:bg-primary-50/60';
         return `<button type="button" data-slot="${slot}" data-sub-court="${esc(subName)}" title="${esc(`${subName} · ${slot} - ${endTimeOf(slot, S.duration)} (${formatVnd(slotPrice(c, slot))})`)}" class="group flex h-10 cursor-pointer items-center justify-center rounded-lg border transition-all ${freedCls}">
-          <span class="text-[10px] font-semibold text-primary-700 opacity-0 transition-opacity group-hover:opacity-100">${slot}</span>
+          <span class="text-[10px] font-medium text-foreground-400/60 transition-colors group-hover:font-semibold group-hover:text-primary-700">${slot}</span>
         </button>`;
       }).join('');
 
@@ -3433,10 +3433,17 @@ function showTicket(b) {
         </dl>
       </div>
 
-      <div class="mt-4 rounded-lg border border-primary-200 bg-primary-50/60 p-4"><div class="flex items-start gap-3">
-        <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white text-primary-600"><i class="ri-time-line text-xl" aria-hidden="true"></i></span>
-        <div class="min-w-0 flex-1"><p class="text-xs font-semibold uppercase tracking-wide text-primary-700">Hạn hủy vé</p><p class="mt-1 font-heading text-base font-extrabold text-foreground-950">${esc(deadline)}</p><p class="mt-1 text-xs leading-relaxed text-foreground-600">Hủy trước mốc này được hoàn 100% tiền cọc. Sau mốc, nút hủy sẽ khóa — bạn gọi ${HOTLINE} để chủ sân hỗ trợ.</p>
-        <p class="mt-2 inline-flex items-center gap-1.5 rounded-full bg-white px-2.5 py-1 text-[11px] font-semibold text-foreground-700"><i class="${canCancel ? 'ri-checkbox-circle-fill text-primary-600' : 'ri-lock-2-fill text-foreground-500'}" aria-hidden="true"></i>${canCancel ? 'Hiện vẫn còn trong thời gian được hủy' : 'Đã qua hạn hủy, cần liên hệ hotline'}</p></div>
+      <div class="mt-4 rounded-lg border ${canCancel ? 'border-primary-200 bg-primary-50/60' : 'border-background-200 bg-background-50'} p-4"><div class="flex items-start gap-3">
+        <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white text-primary-600"><i class="${canCancel ? 'ri-time-line' : 'ri-customer-service-2-line'} text-xl" aria-hidden="true"></i></span>
+        <div class="min-w-0 flex-1">
+          <p class="text-xs font-semibold uppercase tracking-wide ${canCancel ? 'text-primary-700' : 'text-foreground-500'}">${canCancel ? 'Hạn hủy vé' : 'Hỗ trợ đổi & hủy vé'}</p>
+          ${canCancel
+            ? `<p class="mt-1 font-heading text-base font-extrabold text-foreground-950">${esc(deadline)}</p>
+               <p class="mt-1 text-xs leading-relaxed text-foreground-600">Hủy trước mốc này (<span class="rounded bg-primary-100 px-1.5 py-0.5 font-bold text-primary-800">trước 4 giờ</span>) được hoàn 100% tiền cọc. Sau mốc, nút hủy sẽ khóa — bạn gọi ${HOTLINE} để chủ sân hỗ trợ.</p>`
+            : `<p class="mt-1 font-heading text-base font-extrabold text-foreground-950">Đặt sát giờ</p>
+               <p class="mt-1.5 text-xs leading-relaxed text-foreground-600">Quy định chỉ hỗ trợ tự hủy online khi đặt <span class="rounded bg-primary-100 px-1.5 py-0.5 font-bold text-primary-800">trước giờ chơi từ 4 giờ trở lên</span>. Nếu cần đổi giờ hoặc hỗ trợ hủy vé, vui lòng gọi trực tiếp <a href="tel:${HOTLINE.replace(/\D/g, '')}" class="font-bold text-primary-700 hover:underline">${HOTLINE}</a> để chủ sân xử lý nhanh nhất.</p>`}
+          <p class="mt-2 inline-flex items-center gap-1.5 rounded-full border border-background-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-foreground-700"><i class="${canCancel ? 'ri-checkbox-circle-fill text-primary-600' : 'ri-phone-line text-primary-600'}" aria-hidden="true"></i>${canCancel ? 'Hiện vẫn còn trong thời gian được hủy' : `Hỗ trợ trực tiếp qua hotline ${HOTLINE}`}</p>
+        </div>
       </div></div>
       <div class="mt-4 rounded-md bg-accent-50 px-4 py-3 text-xs leading-relaxed text-accent-900"><span class="font-semibold">Lưu ý:</span> Có mặt trước giờ chơi 10 phút và đưa mã vé cho nhân viên. Cần đổi giờ, hãy gọi ${HOTLINE}; cần hủy, hãy làm trước hạn ghi trên vé để được hoàn 100% cọc.</div>
       ${confirmed

@@ -152,8 +152,16 @@ function decodeFrames(client, chunk) {
   }
 }
 
+function localTodayIso() {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
 function fetchSnapshot(date, force = false) {
-  const safeDate = /^\d{4}-\d{2}-\d{2}$/.test(date || '') ? date : new Date().toISOString().slice(0, 10);
+  const safeDate = /^\d{4}-\d{2}-\d{2}$/.test(date || '') ? date : localTodayIso();
   const cached = dateCache.get(safeDate);
   if (!force && cached && (Date.now() - cached.fetchedAt) < 10000) {
     return Promise.resolve(cached.state);
@@ -209,12 +217,14 @@ function handleClientMessage(client, rawText) {
   if (msg.type === 'subscribe') {
     const nextDate = typeof msg.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(msg.date) ? msg.date : client.date;
     const dateChanged = nextDate && nextDate !== client.date;
+    const nextCourtId = typeof msg.courtId === 'string' ? msg.courtId : client.courtId;
+    const courtChanged = nextCourtId !== client.courtId;
     if (nextDate) client.date = nextDate;
-    if (typeof msg.courtId === 'string') client.courtId = msg.courtId;
+    client.courtId = nextCourtId;
     if (typeof msg.bookingCode === 'string') client.bookingCode = msg.bookingCode.toUpperCase();
     if (typeof msg.channel === 'string') client.channel = msg.channel;
     if (msg.userId !== undefined && msg.userId !== null) client.userId = String(msg.userId);
-    if (dateChanged || msg.force) {
+    if (dateChanged || courtChanged || msg.force) {
       client.lastHash = '';
       if (!isControlChannel(client.channel)) {
         sendStateToClient(client, Boolean(msg.force));
@@ -361,7 +371,7 @@ server.on('upgrade', (req, socket) => {
   const client = {
     socket,
     buffer: Buffer.alloc(0),
-    date: u.searchParams.get('date') || new Date().toISOString().slice(0, 10),
+    date: u.searchParams.get('date') || localTodayIso(),
     courtId: u.searchParams.get('court') || '',
     bookingCode: (u.searchParams.get('code') || '').toUpperCase(),
     channel: u.searchParams.get('channel') || 'slots',
@@ -400,6 +410,29 @@ setInterval(() => {
     }
   }
 }, 20000);
+
+// Đồng bộ định kỳ mỗi 15 giây cho các tab xem lịch sân (để tự giải phóng các đơn giữ chỗ hết hạn 5 phút)
+setInterval(() => {
+  const activeDates = new Set();
+  for (const client of clients) {
+    if (!client.closed && !isControlChannel(client.channel) && client.date) {
+      activeDates.add(client.date);
+    }
+  }
+  for (const d of activeDates) {
+    fetchSnapshot(d, true).then((fresh) => {
+      if (!fresh) return;
+      for (const client of clients) {
+        if (!client.closed && !isControlChannel(client.channel) && client.date === d) {
+          if (!fresh.hash || fresh.hash !== client.lastHash) {
+            client.lastHash = fresh.hash || '';
+            sendJson(client, { event: 'slots_update', data: fresh });
+          }
+        }
+      }
+    });
+  }
+}, 15000);
 
 server.listen(WS_PORT, '0.0.0.0', () => {
   console.log(`[WS] Dat San BMT 24H WebSocket Server listening on ws://0.0.0.0:${WS_PORT}/ws (PHP: ${PHP_BIN})`);

@@ -1126,10 +1126,15 @@ run_api([
         need('bookings');
         auto_cancel_expired_holds();
         $b = q_one('SELECT * FROM bookings WHERE id = ?', [in_str('id')]) ?: fail('Không tìm thấy đơn.');
-        $status = in_str('status');
-        if (!in_array($status, ['confirmed', 'cancelled'], true)) fail('Trạng thái không hợp lệ.');
-        $reason = $status === 'cancelled' ? (in_str('reason') ?: 'Quản trị viên từ chối đơn') : null;
+        $status = in_str('status') ?: $b['status'];
+        if (!in_array($status, ['pending', 'confirmed', 'completed', 'cancelled'], true)) fail('Trạng thái không hợp lệ.');
+        $reqPay = in_str('paymentStatus');
+        $validPays = ['unpaid', 'deposit_claimed', 'deposit_paid', 'paid', 'refund_pending', 'refunded'];
+        $nextPay = ($reqPay && in_array($reqPay, $validPays, true)) ? $reqPay : $b['payment_status'];
+        $reason = $status === 'cancelled' ? (in_str('reason') ?: 'Quản trị viên hủy / từ chối đơn') : null;
         $now = date('Y-m-d H:i:s');
+        $holdExp = null;
+        $holdMins = max(1, (int) (system_setting('hold_minutes', (string) HOLD_MINUTES) ?: HOLD_MINUTES));
 
         if ($status === 'confirmed') {
             $slots = jd($b['slots']);
@@ -1138,21 +1143,25 @@ run_api([
             if (!empty($unavailable)) {
                 fail('Không thể duyệt đơn vì khung giờ ' . implode(', ', $unavailable) . ' ngày ' . $b['booking_date'] . ' đã bị trùng lịch với đơn khác hoặc đang bị khóa.');
             }
-            if ($b['source'] === 'online' && (int) $b['deposit_amount'] > 0 && $b['payment_status'] === 'unpaid') {
-                $holdMins = max(1, (int) (system_setting('hold_minutes', (string) HOLD_MINUTES) ?: HOLD_MINUTES));
+            if ($b['source'] === 'online' && (int) $b['deposit_amount'] > 0 && $nextPay === 'unpaid') {
                 $holdExp = date('Y-m-d H:i:s', time() + $holdMins * 60);
-                q('UPDATE bookings SET approved_at = ?, hold_expires_at = ?, status = ?, reject_reason = NULL WHERE id = ?', [$now, $holdExp, 'confirmed', $b['id']]);
+                q('UPDATE bookings SET approved_at = ?, hold_expires_at = ?, status = ?, payment_status = ?, reject_reason = NULL, cancel_reason = NULL WHERE id = ?', [$now, $holdExp, 'confirmed', $nextPay, $b['id']]);
             } else {
-                q('UPDATE bookings SET approved_at = COALESCE(approved_at, ?), hold_expires_at = NULL, status = ?, reject_reason = NULL WHERE id = ?', [$now, 'confirmed', $b['id']]);
-                approve_deposit($b, $status);
+                q('UPDATE bookings SET approved_at = COALESCE(approved_at, ?), hold_expires_at = NULL, status = ?, payment_status = ?, reject_reason = NULL, cancel_reason = NULL WHERE id = ?', [$now, 'confirmed', $nextPay, $b['id']]);
+                if ($reqPay === '') approve_deposit($b, $status);
             }
+        } elseif ($status === 'completed') {
+            q('UPDATE bookings SET approved_at = COALESCE(approved_at, ?), hold_expires_at = NULL, status = ?, payment_status = ?, reject_reason = NULL, cancel_reason = NULL WHERE id = ?', [$now, 'completed', $nextPay, $b['id']]);
+        } elseif ($status === 'pending') {
+            q('UPDATE bookings SET status = ?, payment_status = ?, hold_expires_at = NULL, reject_reason = NULL, cancel_reason = NULL WHERE id = ?', ['pending', $nextPay, $b['id']]);
         } else {
-            q('UPDATE bookings SET status = ?, reject_reason = ? WHERE id = ?', [$status, $reason, $b['id']]);
-            approve_deposit($b, $status);
+            q('UPDATE bookings SET status = ?, payment_status = ?, hold_expires_at = NULL, reject_reason = ? WHERE id = ?', [$status, $nextPay, $reason, $b['id']]);
+            if ($reqPay === '') approve_deposit($b, $status);
         }
 
+        $statusLabels = ['pending' => 'Chờ xác nhận', 'confirmed' => 'Đã xác nhận', 'completed' => 'Hoàn thành', 'cancelled' => 'Đã hủy'];
         $targetUserId = resolve_booking_customer_id($b);
-        if ($targetUserId > 0) {
+        if ($targetUserId > 0 && $status !== $b['status']) {
             if ($status === 'confirmed' && !empty($holdExp)) {
                 push_notification(
                     $targetUserId,
@@ -1175,7 +1184,18 @@ run_api([
                     'customer',
                     ['kind' => 'booking_confirmed', 'bookingId' => $b['id'], 'bookingCode' => $b['code']]
                 );
-            } else {
+            } elseif ($status === 'completed') {
+                push_notification(
+                    $targetUserId,
+                    'Đơn đặt sân #' . $b['code'] . ' đã hoàn thành!',
+                    'Đơn đặt sân tại ' . ($b['court_name'] ?: 'sân thể thao') . ' đã được cập nhật hoàn thành.',
+                    'booking',
+                    '/don-dat-san/' . $b['code'],
+                    null,
+                    'customer',
+                    ['kind' => 'booking_completed', 'bookingId' => $b['id'], 'bookingCode' => $b['code']]
+                );
+            } elseif ($status === 'cancelled') {
                 push_notification(
                     $targetUserId,
                     'Đơn đặt sân #' . $b['code'] . ' đã bị hủy / từ chối',
@@ -1189,22 +1209,24 @@ run_api([
             }
         }
         $courtOwner = q_val('SELECT owner_id FROM courts WHERE id = ?', [$b['court_id']]);
-        if ($courtOwner) {
+        if ($courtOwner && ($status !== $b['status'] || $nextPay !== $b['payment_status'])) {
             push_notification(
                 (int) $courtOwner,
-                'Quản trị đã ' . ($status === 'confirmed' ? 'duyệt' : 'hủy') . ' đơn #' . $b['code'],
+                'Quản trị cập nhật đơn #' . $b['code'] . ' → ' . ($statusLabels[$status] ?? $status),
                 ($b['court_name'] ?: 'Sân') . ' · ' . date('d/m/Y', strtotime($b['booking_date'])) . ($reason ? " · {$reason}" : ''),
                 'booking',
                 '/chu-san?tab=bookings',
                 null,
                 'owner',
-                ['kind' => $status === 'confirmed' ? 'booking_confirmed' : 'booking_cancelled', 'bookingId' => $b['id'], 'bookingCode' => $b['code']]
+                ['kind' => $status === 'cancelled' ? 'booking_cancelled' : 'booking_confirmed', 'bookingId' => $b['id'], 'bookingCode' => $b['code']]
             );
         }
-        audit('bookings', $status === 'confirmed' ? 'Duyệt đơn đặt sân' : 'Từ chối đơn đặt sân', $b['code'] . ' · ' . $b['court_name'], (string) $reason, $status === 'confirmed' ? 'success' : 'warning');
+        audit('bookings', 'Cập nhật trạng thái đơn → ' . ($statusLabels[$status] ?? $status), $b['code'] . ' · ' . $b['court_name'], trim(($reason ? $reason . ' · ' : '') . "TT: {$nextPay}"), $status === 'cancelled' ? 'warning' : 'success');
         $updated = map_booking(q_one(BOOKING_SELECT . ' WHERE b.id = ?', [$b['id']]));
-        ws_emit_booking((string) $b['court_id'], (string) $b['booking_date'], (string) $b['code'], $status, $updated['paymentStatus'] ?? $b['payment_status'], 'booking_status');
-        @send_booking_status_email($updated, $status, (string) ($reason ?: ''), 'admin');
+        ws_emit_booking((string) $b['court_id'], (string) $b['booking_date'], (string) $b['code'], $status, $updated['paymentStatus'] ?? $nextPay, 'booking_status');
+        if (in_array($status, ['confirmed', 'cancelled'], true) && $status !== $b['status']) {
+            @send_booking_status_email($updated, $status, (string) ($reason ?: ''), 'admin');
+        }
         return $updated;
     },
 

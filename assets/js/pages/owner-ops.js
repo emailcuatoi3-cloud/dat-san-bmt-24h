@@ -1025,9 +1025,7 @@ export function openBookingDetail(b) {
 
   const btns = [];
   const isLockedCheckedIn = Boolean(b.checkedInAt) || b.status === 'completed';
-  if (b.status !== 'cancelled') {
-    btns.push(`<button type="button" data-act="edit" class="${BTN_OUT}"><i class="ri-edit-line"></i>Sửa đơn</button>`);
-  }
+  btns.push(`<button type="button" data-act="edit" class="${BTN_OUT}"><i class="ri-edit-line"></i>Sửa đơn</button>`);
   if (canUpdateBookingPayment(b)) {
     btns.push(`<button type="button" data-act="payment" class="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-emerald-400 bg-emerald-50 px-3.5 py-2 text-xs font-bold text-emerald-800 hover:bg-emerald-100"><i class="ri-money-dollar-circle-line"></i>${b.paymentStatus === 'deposit_paid' ? 'Thu đủ tiền' : 'Thanh toán'}</button>`);
   }
@@ -1255,27 +1253,20 @@ export async function openEditBookingModal(b) {
   }
   const initCourt = courtById(b.courtId) || (S.courts || [])[0] || null;
   const canEditSchedule = ['pending', 'confirmed'].includes(b.status) && !b.checkedInAt && Boolean(initCourt);
-  const lockedDone = Boolean(b.checkedInAt) || b.status === 'completed';
-  const editPayOpts = b.status === 'cancelled'
-    ? [
-        ...(b.paymentStatus === 'unpaid' ? [['unpaid', 'Chưa thanh toán / Chờ cọc']] : []),
-        ['refund_pending', 'Chờ hoàn tiền cọc'],
-        ['refunded', 'Đã hoàn cọc'],
-      ]
-    : lockedDone && b.paymentStatus === 'paid'
-      ? [['paid', 'Đã thu đủ']]
-      : lockedDone
-        ? [
-            ...(b.paymentStatus === 'deposit_claimed' ? [['deposit_claimed', 'Chờ đối chiếu CK']] : []),
-            ['deposit_paid', 'Đã nhận cọc'],
-            ['paid', 'Đã thu đủ'],
-          ]
-        : [
-            ['unpaid', 'Chưa thanh toán / Chờ cọc'],
-            ...(b.paymentStatus === 'deposit_claimed' ? [['deposit_claimed', 'Chờ đối chiếu CK']] : []),
-            ['deposit_paid', 'Đã nhận cọc'],
-            ['paid', 'Đã thu đủ'],
-          ];
+  const editStatusOpts = [
+    ['pending', 'Chờ xác nhận'],
+    ['confirmed', 'Đã xác nhận'],
+    ['completed', 'Hoàn thành'],
+    ['cancelled', 'Đã hủy'],
+  ];
+  const editPayOpts = [
+    ['unpaid', 'Chưa thanh toán / Chờ cọc'],
+    ['deposit_claimed', 'Chờ đối chiếu CK'],
+    ['deposit_paid', 'Đã nhận cọc'],
+    ['paid', 'Đã thu đủ'],
+    ['refund_pending', 'Chờ hoàn tiền cọc'],
+    ['refunded', 'Đã hoàn cọc'],
+  ];
   const parsed = parseBookingAttributes(b.courtName, b.note, b.subCourt);
   const initTypes = initCourt?.fieldTypes?.length ? initCourt.fieldTypes : (b.sport === 'football' ? ['Sân 5 người', 'Sân 7 người'] : ['Sân tiêu chuẩn', 'Sân VIP']);
   const initSubs = initCourt?.subCourts?.length ? initCourt.subCourts : ['Sân 1', 'Sân 2', 'Sân 3'];
@@ -1301,7 +1292,8 @@ export async function openEditBookingModal(b) {
   const oldExtrasSum = initExtras.reduce((acc, x) => acc + x.price * x.quantity, 0);
   const fixedCourtFee = Math.max(0, (Number(b.baseTotal) || Number(b.totalPrice) || 0) - oldExtrasSum);
 
-  const availServices = (S.services || []).filter((s) => s.active !== false);
+  const servicesForSport = (sport) => (S.services || []).filter((s) => s.active !== false && (!s.sport || s.sport === 'all' || !sport || s.sport === sport));
+  let availServices = servicesForSport(initCourt?.sport || b.sport);
 
   const m = modal(
     `Sửa đơn ${esc(b.code)}`,
@@ -1309,6 +1301,11 @@ export async function openEditBookingModal(b) {
       <div><label class="${LABEL}">Tên khách hàng *</label><input name="customerName" value="${esc(b.customerName)}" class="${INPUT}" required></div>
       <div><label class="${LABEL}">Số điện thoại</label><input name="customerPhone" value="${esc(b.customerPhone || '')}" class="${INPUT}"></div>
       <div><label class="${LABEL}">Email nhận thông báo / vé</label><input type="email" name="customerEmail" value="${esc(b.customerEmail || '')}" class="${INPUT}" placeholder="khach@example.com"></div>
+      <div><label class="${LABEL}">Trạng thái đơn</label>
+        <select name="status" class="${INPUT}">
+          ${editStatusOpts.map(([v, l]) => `<option value="${v}" ${b.status === v ? 'selected' : ''}>${l}</option>`).join('')}
+        </select>
+      </div>
       <div><label class="${LABEL}">Trạng thái thanh toán</label>
         <select name="paymentStatus" class="${INPUT}">
           ${editPayOpts.map(([v, l]) => `<option value="${v}" ${b.paymentStatus === v ? 'selected' : ''}>${l}</option>`).join('')}
@@ -1498,6 +1495,14 @@ export async function openEditBookingModal(b) {
     spaceSel.innerHTML = pickedCourt.sport === 'badminton'
       ? '<option value="indoor">Trong nhà</option>'
       : '<option value="outdoor">Ngoài trời</option><option value="indoor">Có mái che (+30k/h)</option>';
+    availServices = servicesForSport(pickedCourt.sport);
+    if (svcPick) {
+      svcPick.innerHTML = `<option value="">-- Chọn đồ uống / dịch vụ có sẵn --</option>${availServices.map((s) => `<option value="${esc(s.id)}">${esc(s.name)} (${money(s.price)})</option>`).join('')}`;
+      if (varPick) {
+        varPick.innerHTML = '';
+        varPick.classList.add('hidden');
+      }
+    }
   };
 
   const refreshEditPreview = () => {
@@ -2872,12 +2877,12 @@ export function renderBookings() {
             return `<button type="button" data-detail="${b.id}" class="${BTN_SM}">Chi tiết</button><button type="button" data-invoice="${b.id}" class="${BTN_SM}" title="Xem &amp; in hóa đơn"><i class="ri-bill-line"></i>Hóa đơn</button>${payBtn}<button type="button" data-edit="${b.id}" class="${BTN_SM}">Sửa</button>${!b.checkedInAt ? `<button type="button" data-checkin="${b.id}" class="${BTN_SM_PRI}">Check-in</button><button type="button" data-cancel="${b.id}" class="${BTN_SM}">Hủy</button>` : ''}`;
           }
           if (b.status === 'cancelled' && needsManualRefund(b)) {
-            return `<button type="button" data-refund="${b.id}" class="inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-md border border-amber-400 bg-amber-50 px-2.5 py-1.5 text-xs font-bold text-amber-900 transition-colors hover:bg-amber-100"><i class="ri-hand-coin-line"></i>Hoàn cọc tay</button><button type="button" data-detail="${b.id}" class="${BTN_SM}">Chi tiết</button>`;
+            return `<button type="button" data-refund="${b.id}" class="inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-md border border-amber-400 bg-amber-50 px-2.5 py-1.5 text-xs font-bold text-amber-900 transition-colors hover:bg-amber-100"><i class="ri-hand-coin-line"></i>Hoàn cọc tay</button><button type="button" data-edit="${b.id}" class="${BTN_SM}">Sửa</button><button type="button" data-detail="${b.id}" class="${BTN_SM}">Chi tiết</button>`;
           }
           if (b.status === 'cancelled') {
-            return `<button type="button" data-detail="${b.id}" class="${BTN_SM}">Chi tiết</button>`;
+            return `<button type="button" data-edit="${b.id}" class="${BTN_SM}">Sửa</button><button type="button" data-detail="${b.id}" class="${BTN_SM}">Chi tiết</button>`;
           }
-          return `<button type="button" data-detail="${b.id}" class="${BTN_SM}">Chi tiết</button><button type="button" data-invoice="${b.id}" class="${BTN_SM}" title="Xem &amp; in hóa đơn"><i class="ri-bill-line"></i>Hóa đơn</button>${payBtn}`;
+          return `<button type="button" data-detail="${b.id}" class="${BTN_SM}">Chi tiết</button><button type="button" data-invoice="${b.id}" class="${BTN_SM}" title="Xem &amp; in hóa đơn"><i class="ri-bill-line"></i>Hóa đơn</button>${payBtn}<button type="button" data-edit="${b.id}" class="${BTN_SM}">Sửa</button>`;
         })()}</div></td></tr>`;
       }).join('')}</tbody></table></div>`
       : `<div class="p-4">${emptyState('ri-calendar-close-line', 'Không có đơn phù hợp', 'Thử đổi bộ lọc hoặc xem tất cả đơn.')}</div>`}
@@ -2920,6 +2925,80 @@ export function renderBookings() {
                     s.onerror = reject;
                     document.head.appendChild(s);
                   });
+                }
+
+                export function openQuickScanCheckIn() {
+                  let scanner = null;
+                  const stop = () => {
+                    if (scanner) {
+                      try { scanner.stop().catch(() => { }); } catch { }
+                      scanner = null;
+                    }
+                  };
+                  const m = modal(
+                    '<span class="flex items-center gap-2"><i class="ri-qr-scan-2-line text-primary-600"></i> Quét mã QR Check-in nhanh</span>',
+                    `<div class="space-y-4">
+                      <div class="text-center">
+                        <p class="mb-2.5 text-xs text-foreground-600">Hướng camera về phía mã QR trên vé điện tử của khách hàng</p>
+                        <div id="qr-quick-camera-box" class="flex min-h-[240px] items-center justify-center overflow-hidden rounded-lg border-2 border-dashed border-primary-300 bg-background-950 text-xs text-white">
+                          <div class="p-4 text-center">
+                            <i class="ri-camera-lens-line mb-2 block animate-pulse text-3xl text-primary-400"></i>
+                            <span class="font-medium text-foreground-300">Đang khởi động camera...</span>
+                          </div>
+                        </div>
+                      </div>
+                      <form id="qr-quick-manual-form" class="border-t border-background-200 pt-3">
+                        <label class="${LABEL}">Hoặc nhập / dán mã vé thủ công</label>
+                        <div class="flex gap-2">
+                          <input name="code" class="${INPUT} flex-1 font-mono uppercase placeholder:font-sans placeholder:normal-case" placeholder="VD: 8540 hoặc BMT20261215-8540" autocomplete="off">
+                          <button type="submit" class="${BTN} shrink-0"><i class="ri-login-circle-line"></i>Check-in</button>
+                        </div>
+                      </form>
+                    </div>`,
+                    '<button type="button" data-close class="rounded-md border border-background-300 px-4 py-2 text-xs font-semibold text-foreground-800 hover:bg-background-100">Đóng</button>',
+                    'max-w-md',
+                    stop,
+                  );
+                  m.el.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', stop));
+
+                  const handleCode = (raw) => {
+                    const parsed = parseTicketPayload(raw);
+                    const code = parsed.code || String(raw || '').trim();
+                    if (!code) return toast('Không tìm thấy mã vé hợp lệ.', 'error');
+                    stop();
+                    m.close();
+                    checkIn(null, code);
+                  };
+
+                  m.el.querySelector('#qr-quick-manual-form')?.addEventListener('submit', (ev) => {
+                    ev.preventDefault();
+                    handleCode(ev.target.code.value);
+                  });
+
+                  loadScript('https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js')
+                    .then(() => {
+                      if (!window.Html5Qrcode) throw new Error('Không tải được thư viện camera.');
+                      scanner = new window.Html5Qrcode('qr-quick-camera-box');
+                      return scanner.start(
+                        { facingMode: 'environment' },
+                        { fps: 10, qrbox: { width: 220, height: 220 } },
+                        (decodedText) => {
+                          toast('Đã nhận diện mã QR!');
+                          handleCode(decodedText);
+                        },
+                        () => { },
+                      );
+                    })
+                    .catch(() => {
+                      const box = m.el.querySelector('#qr-quick-camera-box');
+                      if (box) {
+                        box.innerHTML = `<div class="p-4 text-center text-xs text-accent-400">
+                          <i class="ri-error-warning-line mb-1 block text-2xl"></i>
+                          <p class="font-bold">Không thể mở camera</p>
+                          <p class="mt-1 text-foreground-300">Hãy cấp quyền camera hoặc nhập mã vé ở ô bên dưới.</p>
+                        </div>`;
+                      }
+                    });
                 }
 
                 function openCameraScanner(onScanned) {
