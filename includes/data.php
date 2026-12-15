@@ -173,19 +173,26 @@ function slot_end(string $slot): string
     return sprintf('%02d:%02d', $h + 1, $m);
 }
 
-/** Thời điểm kết thúc lượt chơi (timestamp) — giờ cuối + 60 phút. */
-function session_end_ts(string $date, array $slots): ?int
+/** Thời điểm kết thúc lượt chơi (timestamp) — ưu tiên start_slot + duration_minutes, fallback giờ cuối + 60 phút. */
+function session_end_ts(string $date, array $slots, ?string $startSlot = null, ?int $durationMinutes = null): ?int
 {
-    if (!$date || !$slots) return null;
+    if (!$date) return null;
+    $base = strtotime($date . ' 00:00:00');
+    if (!$base) return null;
+    $cleanStart = trim((string) ($startSlot ?? ''));
+    if ($cleanStart !== '' && preg_match('/^\d{1,2}:\d{2}$/', $cleanStart) && $durationMinutes !== null && $durationMinutes > 0) {
+        [$sh, $sm] = array_map('intval', explode(':', $cleanStart) + [0, 0]);
+        return $base + ($sh * 60 + $sm + $durationMinutes) * 60;
+    }
+    if (!$slots) return null;
     $last = end($slots);
     [$h, $m] = array_map('intval', explode(':', $last) + [0, 0]);
-    $base = strtotime($date . ' 00:00:00');
-    return $base ? $base + ($h * 60 + $m + 60) * 60 : null;
+    return $base + ($h * 60 + $m + 60) * 60;
 }
 
-function session_ended(string $date, array $slots): bool
+function session_ended(string $date, array $slots, ?string $startSlot = null, ?int $durationMinutes = null): bool
 {
-    $end = session_end_ts($date, $slots);
+    $end = session_end_ts($date, $slots, $startSlot, $durationMinutes);
     return $end !== null && $end <= time();
 }
 
@@ -233,7 +240,7 @@ function map_booking(array $r): array
     $slots = jd($r['slots']);
     $raw = $r['status'];
     $expired = is_expired_hold($r);
-    $status = $expired ? 'cancelled' : (($raw === 'confirmed' && session_ended($r['booking_date'], $slots)) ? 'completed' : $raw);
+    $status = $expired ? 'cancelled' : (($raw === 'confirmed' && session_ended($r['booking_date'], $slots, $r['start_slot'] ?? null, (int) ($r['duration_minutes'] ?? 0))) ? 'completed' : $raw);
     $cancelledBy = (string) ($r['cancelled_by'] ?? '');
     if ($status === 'cancelled' && $cancelledBy === '') {
         $cancelReasonText = (string) ($r['cancel_reason'] ?? '');
@@ -854,43 +861,90 @@ function process_pending_booking_reminders(): void
     }
 }
 
-/** Đơn đã duyệt và đã hết giờ chơi thì tự chốt Hoàn thành trong CSDL. */
+/** Đơn đã duyệt và đã hết giờ chơi thì tự chốt Hoàn thành trong CSDL, hiện thông báo và gửi email mời đánh giá. */
 function auto_complete_bookings(): void
 {
-    auto_cancel_missed_checkins();
-    process_checkin_reminders();
-    process_pending_booking_reminders();
-    $rows = q_all("SELECT id, code, court_id, court_name, booking_date, start_slot, duration_minutes, slots, customer_id, customer_name, customer_phone, customer_email, total_price, deposit_amount, review_invite_sent_at FROM bookings WHERE status = 'confirmed' AND booking_date <= CURDATE() AND NOT (source = 'online' AND payment_status = 'unpaid' AND deposit_amount > 0)");
-    $doneRows = [];
-    foreach ($rows as $r) {
-        if (session_ended($r['booking_date'], jd($r['slots']))) $doneRows[] = $r;
+    static $ran = false;
+    if ($ran) return;
+    $ran = true;
+
+    if (function_exists('ensure_sitemap_schema')) {
+        ensure_sitemap_schema();
     }
-    if (!$doneRows) return;
-    $ids = array_column($doneRows, 'id');
-    q('UPDATE bookings SET status = \'completed\' WHERE id IN (' . in_list($ids) . ')', $ids);
-    foreach ($doneRows as $dr) {
-        if (q_val('SELECT id FROM reviews WHERE booking_id = ?', [$dr['id']])) continue;
-        if (function_exists('push_notification') && function_exists('resolve_booking_customer_id')) {
-            $cid = resolve_booking_customer_id($dr);
-            if ($cid > 0) {
-                push_notification(
-                    $cid,
-                    'Đánh giá sân sau lượt chơi #' . $dr['code'],
-                    'Lượt chơi tại ' . ($dr['court_name'] ?: 'sân thể thao') . ' đã kết thúc. Hãy để lại đánh giá sao giúp cộng đồng nhé!',
-                    'review',
-                    '/don-dat-san/' . $dr['code'] . '?danh-gia=1#review-card',
-                    'review_invite:' . $dr['code'],
-                    'customer',
-                    ['kind' => 'review_invite', 'action' => 'review', 'bookingId' => $dr['id'], 'bookingCode' => $dr['code'], 'courtId' => $dr['court_id'], 'courtName' => $dr['court_name']]
-                );
+    try { auto_cancel_missed_checkins(); } catch (Throwable $e) {}
+    try { process_checkin_reminders(); } catch (Throwable $e) {}
+    try { process_pending_booking_reminders(); } catch (Throwable $e) {}
+
+    $hasReviewInviteCol = true;
+    try {
+        $rows = q_all(
+            "SELECT id, code, court_id, court_name, booking_date, start_slot, duration_minutes, slots, status,
+                    customer_id, customer_name, customer_phone, customer_email, total_price, deposit_amount, review_invite_sent_at
+             FROM bookings
+             WHERE booking_date <= CURDATE()
+               AND (
+                 (status = 'confirmed' AND NOT (source = 'online' AND payment_status = 'unpaid' AND deposit_amount > 0))
+                 OR (status = 'completed' AND review_invite_sent_at IS NULL AND booking_date >= DATE_SUB(CURDATE(), INTERVAL 2 DAY))
+               )
+             ORDER BY booking_date DESC
+             LIMIT 30"
+        );
+    } catch (Throwable $e) {
+        $hasReviewInviteCol = false;
+        try {
+            $rows = q_all(
+                "SELECT id, code, court_id, court_name, booking_date, start_slot, duration_minutes, slots, status,
+                        customer_id, customer_name, customer_phone, customer_email, total_price, deposit_amount
+                 FROM bookings
+                 WHERE status = 'confirmed' AND booking_date <= CURDATE()
+                   AND NOT (source = 'online' AND payment_status = 'unpaid' AND deposit_amount > 0)
+                 ORDER BY booking_date DESC
+                 LIMIT 30"
+            );
+        } catch (Throwable $e2) {
+            return;
+        }
+    }
+    $doneRows = [];
+    $toCompleteIds = [];
+    foreach ($rows as $r) {
+        if (session_ended($r['booking_date'], jd($r['slots']), $r['start_slot'] ?? null, (int) ($r['duration_minutes'] ?? 0))) {
+            $doneRows[] = $r;
+            if ($r['status'] === 'confirmed') {
+                $toCompleteIds[] = $r['id'];
             }
         }
-        if (empty($dr['review_invite_sent_at']) && (!empty($dr['customer_email']) || (int) ($dr['customer_id'] ?? 0) > 0)) {
-            $claimed = q('UPDATE bookings SET review_invite_sent_at = NOW() WHERE id = ? AND review_invite_sent_at IS NULL', [$dr['id']]);
-            if ($claimed->rowCount() > 0) {
-                require_once __DIR__ . '/mailer.php';
-                @send_review_invite_email($dr);
-            }
+    }
+    if (!$doneRows) return;
+    if ($toCompleteIds) {
+        q('UPDATE bookings SET status = \'completed\' WHERE id IN (' . in_list($toCompleteIds) . ')', $toCompleteIds);
+    }
+    $recentCutoff = date('Y-m-d', strtotime('-2 days'));
+    $emailsSent = 0;
+    foreach ($doneRows as $dr) {
+        if (q_val('SELECT id FROM reviews WHERE booking_id = ?', [$dr['id']])) continue;
+        $cid = function_exists('resolve_booking_customer_id') ? resolve_booking_customer_id($dr) : (int) ($dr['customer_id'] ?? 0);
+        if (function_exists('push_notification') && $cid > 0) {
+            push_notification(
+                $cid,
+                'Đánh giá sân sau lượt chơi #' . $dr['code'],
+                'Lượt chơi tại ' . ($dr['court_name'] ?: 'sân thể thao') . ' đã kết thúc. Hãy để lại đánh giá sao giúp cộng đồng nhé!',
+                'review',
+                '/don-dat-san/' . $dr['code'] . '?danh-gia=1#review-card',
+                'review_invite:' . $dr['code'],
+                'customer',
+                ['kind' => 'review_invite', 'action' => 'review', 'bookingId' => $dr['id'], 'bookingCode' => $dr['code'], 'courtId' => $dr['court_id'], 'courtName' => $dr['court_name']]
+            );
+        }
+        if ($hasReviewInviteCol && $emailsSent < 2 && ($dr['booking_date'] ?? '') >= $recentCutoff && empty($dr['review_invite_sent_at']) && (!empty($dr['customer_email']) || $cid > 0)) {
+            try {
+                $claimed = q('UPDATE bookings SET review_invite_sent_at = NOW() WHERE id = ? AND review_invite_sent_at IS NULL', [$dr['id']]);
+                if ($claimed->rowCount() > 0) {
+                    require_once __DIR__ . '/mailer.php';
+                    @send_review_invite_email($dr);
+                    $emailsSent++;
+                }
+            } catch (Throwable $e) {}
         }
     }
 }
@@ -1077,7 +1131,7 @@ function occupied_slots_details(string $date, string $excludeId = ''): array
 {
     auto_cancel_expired_holds();
     $rows = q_all("SELECT id, court_id, court_name, sub_court, start_slot, duration_minutes, slots, source, status, payment_status, hold_expires_at, note FROM bookings
-                   WHERE booking_date = ? AND status IN ('pending','confirmed')", [$date]);
+                   WHERE booking_date = ? AND status IN ('pending','confirmed','completed')", [$date]);
     $map = [];
     foreach ($rows as $r) {
         if ($excludeId && $r['id'] === $excludeId) continue;
@@ -1244,7 +1298,7 @@ function recurring_range_availability(string $startDate, string $endDate, array 
     $bookingsByDate = [];
     $rows = q_all(
         "SELECT id, court_id, court_name, sub_court, booking_date, start_slot, duration_minutes, slots, source, status, payment_status, hold_expires_at, note
-         FROM bookings WHERE booking_date >= ? AND booking_date < ? AND status IN ('pending','confirmed')",
+         FROM bookings WHERE booking_date >= ? AND booking_date < ? AND status IN ('pending','confirmed','completed')",
         [$startDate, $endDate]
     );
     foreach ($rows as $r) {

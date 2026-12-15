@@ -194,7 +194,9 @@ render_page([
             </div>
           </div>
         </div>
-        <button type="button" id="quick-scan-btn" class="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-primary-300 bg-primary-50 px-3 py-2 text-sm font-semibold text-primary-800 transition-colors hover:bg-primary-100" title="Quét mã QR Check-in nhanh"><i class="ri-qr-scan-2-line text-base" aria-hidden="true"></i><span class="hidden sm:inline">Quét mã Check-in</span></button>
+        <?php if (!$staff || staff_can('bookings')): ?>
+          <button type="button" id="quick-scan-btn" class="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-primary-300 bg-primary-50 px-3 py-2 text-sm font-semibold text-primary-800 transition-colors hover:bg-primary-100" title="Quét QR Check-in"><i class="ri-qr-scan-2-line text-base" aria-hidden="true"></i><span class="hidden sm:inline">Quét QR Check-in</span></button>
+        <?php endif; ?>
         <button type="button" id="counter-btn" class="hidden items-center gap-1.5 whitespace-nowrap rounded-md bg-primary-500 px-3.5 py-2 text-sm font-semibold text-white hover:bg-primary-600 md:inline-flex"><i class="ri-add-line" aria-hidden="true"></i>Tạo đơn tại quầy</button>
         <button type="button" data-logout class="flex h-9 w-9 items-center justify-center rounded-md border border-background-300 bg-background-100 text-foreground-700 hover:border-accent-400 hover:bg-accent-50/20 hover:text-accent-600" aria-label="Đăng xuất" title="Đăng xuất"><i class="ri-logout-box-r-line text-lg" aria-hidden="true"></i></button>
       </div>

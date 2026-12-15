@@ -555,19 +555,39 @@ run_api([
     // ---------------- Thông báo 3 vai trò ----------------
     'notifications' => function () {
         $u = current_user();
-        if (!$u) return ['items' => [], 'unreadCount' => 0, 'scopeCounts' => ['all' => 0, 'customer' => 0, 'owner' => 0, 'admin' => 0], 'prefs' => default_notify_prefs()];
+        if (!$u) {
+            if (session_status() === PHP_SESSION_ACTIVE) @session_write_close();
+            return ['items' => [], 'unreadCount' => 0, 'scopeCounts' => ['all' => 0, 'customer' => 0, 'owner' => 0, 'admin' => 0], 'prefs' => default_notify_prefs()];
+        }
+        $uid = (int) ($u['id'] ?? 0);
+        $sessKey = 'nt_sync_at_' . $uid;
+        $lastTs = (int) ($_SESSION[$sessKey] ?? 0);
+        $needsSync = (time() - $lastTs) >= 30;
+        if ($needsSync) {
+            $_SESSION[$sessKey] = time();
+        }
+        if (session_status() === PHP_SESSION_ACTIVE) @session_write_close();
         $scope = in_str('scope') ?: 'all';
         $limit = max(1, min(100, in_int('limit', 60)));
-        return fetch_user_notifications($u, $scope, $limit, true);
+        return fetch_user_notifications($u, $scope, $limit, $needsSync, !$needsSync);
     },
 
     'notifications_poll' => function () {
         $u = current_user();
-        if (!$u) return ['items' => [], 'unreadCount' => 0, 'scopeCounts' => ['all' => 0, 'customer' => 0, 'owner' => 0, 'admin' => 0], 'prefs' => default_notify_prefs()];
-        $scope = in_str('scope') ?: 'all';
-        $res = fetch_user_notifications($u, $scope, 25, false);
+        if (!$u) {
+            if (session_status() === PHP_SESSION_ACTIVE) @session_write_close();
+            return ['items' => [], 'unreadCount' => 0, 'scopeCounts' => ['all' => 0, 'customer' => 0, 'owner' => 0, 'admin' => 0], 'prefs' => default_notify_prefs()];
+        }
+        $uid = (int) ($u['id'] ?? 0);
+        $sessKey = 'nt_sync_at_' . $uid;
+        $lastTs = (int) ($_SESSION[$sessKey] ?? 0);
+        $needsSync = (time() - $lastTs) >= 60;
+        if ($needsSync) {
+            $_SESSION[$sessKey] = time();
+        }
         if (session_status() === PHP_SESSION_ACTIVE) @session_write_close();
-        return $res;
+        $scope = in_str('scope') ?: 'all';
+        return fetch_user_notifications($u, $scope, 25, $needsSync, !$needsSync);
     },
 
     'notification_read' => function () {

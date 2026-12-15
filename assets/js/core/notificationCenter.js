@@ -5,17 +5,50 @@
  *   âm thanh thông báo, Web Push Notification và lưu tùy chọn nhận thông báo.
  */
 import { $, $$, APP, api, esc, toast, url } from './ui.js';
-import { subscribeSlots } from './realtime.js';
+import { subscribeSlots } from './realtime.js?v=20261215_01';
 import { formatCountdown, remainingHoldSeconds } from '../lib/booking.js?v=20261203_04';
 
 export const NOTIF_TYPE_META = {
-  booking: { icon: 'ri-calendar-check-line', badgeCls: 'bg-primary-50 text-primary-700 border-primary-200', dotCls: 'bg-primary-500', label: 'Đơn sân' },
-  payment: { icon: 'ri-bank-card-line', badgeCls: 'bg-accent-50 text-accent-700 border-accent-200', dotCls: 'bg-accent-500', label: 'Thanh toán' },
-  reminder: { icon: 'ri-alarm-line', badgeCls: 'bg-amber-50 text-amber-700 border-amber-200', dotCls: 'bg-amber-500', label: 'Nhắc lịch' },
-  review: { icon: 'ri-star-smile-line', badgeCls: 'bg-secondary-100 text-secondary-800 border-secondary-200', dotCls: 'bg-secondary-600', label: 'Đánh giá' },
-  promo: { icon: 'ri-coupon-3-line', badgeCls: 'bg-rose-50 text-rose-700 border-rose-200', dotCls: 'bg-rose-500', label: 'Ưu đãi' },
-  system: { icon: 'ri-shield-check-line', badgeCls: 'bg-background-100 text-foreground-700 border-background-300', dotCls: 'bg-foreground-500', label: 'Hệ thống' },
+  booking: { icon: 'ri-calendar-check-line', badgeCls: 'nt-badge-booking', dotCls: 'bg-primary-500', label: 'Đơn sân' },
+  payment: { icon: 'ri-bank-card-line', badgeCls: 'nt-badge-payment', dotCls: 'bg-accent-500', label: 'Thanh toán' },
+  reminder: { icon: 'ri-alarm-line', badgeCls: 'nt-badge-reminder', dotCls: 'bg-amber-500', label: 'Nhắc lịch' },
+  review: { icon: 'ri-star-smile-line', badgeCls: 'nt-badge-review', dotCls: 'bg-amber-400', label: 'Đánh giá' },
+  promo: { icon: 'ri-coupon-3-line', badgeCls: 'nt-badge-promo', dotCls: 'bg-rose-500', label: 'Ưu đãi' },
+  system: { icon: 'ri-shield-check-line', badgeCls: 'nt-badge-system', dotCls: 'bg-sky-500', label: 'Hệ thống' },
 };
+
+const ACTIONABLE_NOTIF_KINDS = new Set([
+  'hold_5m',
+  'new_booking',
+  'deposit_claimed',
+  'refund_pending',
+  'owner_request',
+  'court_pending',
+  'report',
+  'checkin_open',
+  'reminder',
+  'review_invite',
+]);
+
+export function isNotifActiveHold(n) {
+  return Boolean(
+    n?.meta?.kind === 'hold_5m'
+    && n?.meta?.holdActive !== false
+    && n?.meta?.holdExpiresAt
+    && remainingHoldSeconds(n.meta.holdExpiresAt) > 0,
+  );
+}
+
+export function sortActionableNotifications(items = []) {
+  const rank = (n) => {
+    if (isNotifActiveHold(n)) return 0;
+    const kind = String(n?.meta?.kind || '');
+    if (!n?.isRead && ACTIONABLE_NOTIF_KINDS.has(kind)) return 1;
+    if (!n?.isRead) return 2;
+    return 3;
+  };
+  return [...items].sort((a, b) => rank(a) - rank(b));
+}
 
 export const SCOPE_LABEL = {
   all: 'Tất cả',
@@ -41,8 +74,28 @@ export const ntStore = {
   prefs: { ...DEFAULT_PREFS },
   loaded: false,
   loading: false,
+  error: '',
   seenIds: new Set(),
 };
+
+/** Nạp ngay danh sách thông báo đã nhúng sẵn từ SSR (window.APP.initialNotifications) để mở chuông tức thì 0ms. */
+export function hydrateInitialNotifications() {
+  if (ntStore.loaded || !APP.user) return ntStore.loaded;
+  const init = APP.initialNotifications;
+  if (!init || !Array.isArray(init.items)) return false;
+  ntStore.items = init.items;
+  ntStore.unreadCount = Number(init.unreadCount ?? init.items.filter((n) => !n.isRead).length);
+  ntStore.scopeCounts = init.scopeCounts || { ...ntStore.scopeCounts, all: ntStore.unreadCount };
+  ntStore.prefs = { ...DEFAULT_PREFS, ...(init.prefs || {}) };
+  init.items.forEach((it) => {
+    if (it && it.id) ntStore.seenIds.add(it.id);
+  });
+  ntStore.loaded = true;
+  ntStore.error = '';
+  return true;
+}
+
+hydrateInitialNotifications();
 
 let pollTimer = 0;
 let pollScope = 'all';
@@ -78,7 +131,7 @@ export function markFlyoutShown(key) {
     const arr = Array.from(getShownFlyouts());
     if (!arr.includes(key)) arr.push(key);
     sessionStorage.setItem(FLYOUT_STORAGE_KEY, JSON.stringify(arr.slice(-80)));
-  } catch {}
+  } catch { }
 }
 
 function flyoutDedupKeys(item) {
@@ -92,6 +145,7 @@ function flyoutDedupKeys(item) {
   if (!kind && item.dedupFlyoutKey) {
     if (item.dedupFlyoutKey.startsWith('ow:new:')) kind = 'new_booking';
     else if (item.dedupFlyoutKey.startsWith('ow:cancel:')) kind = 'booking_cancelled';
+    else if (item.dedupFlyoutKey.startsWith('ow:claim:')) kind = 'deposit_claimed';
     else if (item.dedupFlyoutKey.startsWith('ow:paid:')) kind = 'deposit_paid';
   }
   if (item.meta?.bookingCode && kind) keys.push(`${prefix}code:${item.meta.bookingCode}:${kind}`);
@@ -221,7 +275,7 @@ try {
       if (APP.user) fetchNotifications({ scope: pollScope, limit: 35, force: true, quiet: false });
     };
   }
-} catch {}
+} catch { }
 
 window.addEventListener('storage', (e) => {
   if (e.key === 'bmt24h_notif_ping' && APP.user) {
@@ -233,10 +287,10 @@ window.addEventListener('storage', (e) => {
 export function broadcastNotificationPulse(reason = 'update') {
   try {
     notifChannel?.postMessage({ reason, at: Date.now() });
-  } catch {}
+  } catch { }
   try {
     localStorage.setItem('bmt24h_notif_ping', `${reason}:${Date.now()}`);
-  } catch {}
+  } catch { }
   if (APP.user) {
     setTimeout(() => {
       fetchNotifications({ scope: pollScope, limit: 35, force: true, quiet: false });
@@ -288,11 +342,11 @@ export function triggerBrowserPush(title, body, onClick, tag) {
   try {
     const n = new Notification(title, { body: body || '', tag: tag || undefined });
     n.onclick = () => {
-      try { window.focus(); } catch {}
+      try { window.focus(); } catch { }
       if (typeof onClick === 'function') onClick();
       n.close();
     };
-  } catch {}
+  } catch { }
 }
 
 export function updatePushBtnElement(btn) {
@@ -322,11 +376,11 @@ export async function handlePushPermissionClick(btn) {
   const res = await Notification.requestPermission();
   updatePushBtnElement(btn);
   if (res === 'granted') {
-    saveNotifyPrefs({ browserPush: true }).catch(() => {});
+    saveNotifyPrefs({ browserPush: true }).catch(() => { });
     toast('Đã bật thông báo đẩy trên trình duyệt thành công!');
     try {
       new Notification('Đã bật thông báo Đặt Sân BMT 24H', { body: 'Bạn sẽ nhận thông báo kịp thời khi có biến động đơn sân, giữ chỗ 15p và nhắc lịch.' });
-    } catch {}
+    } catch { }
   } else {
     toast('Bạn chưa cấp quyền thông báo đẩy.', 'info');
   }
@@ -343,23 +397,240 @@ function ensureNotifBadgeStyles() {
       box-shadow: 0 2px 6px rgba(245, 158, 11, 0.45);
     }
     .notif-chip-yellow {
-      background-color: rgba(245, 158, 11, 0.14);
-      color: #f59e0b;
-      border: 1px solid rgba(245, 158, 11, 0.4);
+      background-color: rgba(245, 158, 11, 0.16);
+      color: #fbbf24;
+      border: 1px solid rgba(251, 191, 36, 0.45);
     }
     .notif-chip-yellow:hover {
-      background-color: rgba(245, 158, 11, 0.24);
+      background-color: rgba(245, 158, 11, 0.26);
     }
     .notif-chip-yellow-active {
       background-color: #f59e0b;
       color: #1c1917;
       border: 1px solid #f59e0b;
     }
+
+    /* Panel thông báo nổi bật, tách nền rõ ở cả Dark & Light mode */
+    .nt-panel-shell {
+      background-color: #0b1f19 !important;
+      border: 1px solid rgba(52, 211, 153, 0.30) !important;
+      box-shadow: 0 22px 54px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 255, 255, 0.05) !important;
+      width: min(410px, calc(100vw - 24px)) !important;
+    }
+    .nt-panel-shell .nt-panel-header {
+      background: linear-gradient(180deg, rgba(16, 185, 129, 0.10) 0%, rgba(11, 31, 25, 0) 100%);
+      border-bottom: 1px solid rgba(148, 163, 184, 0.16) !important;
+    }
+    .nt-panel-shell .nt-panel-tabs {
+      background-color: rgba(4, 19, 16, 0.65) !important;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.16) !important;
+    }
+    .nt-panel-shell .nt-panel-footer {
+      background-color: rgba(4, 19, 16, 0.78) !important;
+      border-top: 1px solid rgba(148, 163, 184, 0.18) !important;
+    }
+
+    /* Thanh cuộn mảnh, gọn gàng */
+    .nt-scroll-list {
+      max-height: min(440px, 68vh) !important;
+      scrollbar-width: thin;
+      scrollbar-color: rgba(148, 163, 184, 0.35) transparent;
+    }
+    .nt-scroll-list::-webkit-scrollbar {
+      width: 6px;
+    }
+    .nt-scroll-list::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    .nt-scroll-list::-webkit-scrollbar-thumb {
+      background-color: rgba(148, 163, 184, 0.32);
+      border-radius: 9999px;
+    }
+    .nt-scroll-list::-webkit-scrollbar-thumb:hover {
+      background-color: rgba(148, 163, 184, 0.55);
+    }
+
+    /* Nhãn phân nhóm Cần xử lý / Thông báo gần đây */
+    .nt-section-hdr {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 14px;
+      font-size: 10.5px;
+      font-weight: 800;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      background-color: rgba(255, 255, 255, 0.03);
+      color: #94a3b8;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+    }
+    .nt-section-hdr-urgent {
+      background-color: rgba(245, 158, 11, 0.11);
+      color: #fbbf24;
+      border-bottom: 1px solid rgba(251, 191, 36, 0.22);
+    }
+
+    /* Dòng việc cần xử lý ưu tiên */
+    .nt-action-row {
+      position: relative;
+      display: flex;
+      align-items: flex-start;
+      gap: 11px;
+      padding: 12px 14px;
+      background-color: rgba(245, 158, 11, 0.075);
+      border-left: 3px solid #f59e0b;
+      transition: background-color 140ms ease;
+    }
+    .nt-action-row:hover {
+      background-color: rgba(245, 158, 11, 0.15);
+    }
+    .nt-action-row-primary {
+      background-color: rgba(16, 185, 129, 0.09);
+      border-left-color: #10b981;
+    }
+    .nt-action-row-primary:hover {
+      background-color: rgba(16, 185, 129, 0.17);
+    }
+    .nt-action-title {
+      color: #f8fafc;
+      font-size: 13px;
+      font-weight: 700;
+      line-height: 1.35;
+    }
+    .nt-action-desc {
+      color: #cbd5e1;
+      font-size: 12px;
+      line-height: 1.45;
+      margin-top: 2px;
+    }
+    .nt-action-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      border-radius: 9999px;
+      padding: 1px 7px;
+      font-size: 10px;
+      font-weight: 700;
+      background-color: rgba(245, 158, 11, 0.20);
+      color: #fcd34d;
+      border: 1px solid rgba(251, 191, 36, 0.35);
+    }
+
+    /* Dòng thông báo thường: phân biệt rõ Chưa đọc vs Đã đọc */
+    .nt-item {
+      border-left: 3px solid transparent;
+      transition: background-color 140ms ease;
+    }
+    .nt-item-unread {
+      background-color: rgba(16, 185, 129, 0.11);
+      border-left-color: #10b981;
+    }
+    .nt-item-unread:hover {
+      background-color: rgba(16, 185, 129, 0.18);
+    }
+    .nt-item-read {
+      background-color: transparent;
+    }
+    .nt-item-read:hover {
+      background-color: rgba(255, 255, 255, 0.045);
+    }
+    .nt-item-title {
+      color: #f8fafc;
+    }
+    .nt-item-read .nt-item-title {
+      color: #e2e8f0;
+      font-weight: 600;
+    }
+    .nt-item-body {
+      color: #cbd5e1;
+    }
+    .nt-item-read .nt-item-body {
+      color: #94a3b8;
+    }
+    .nt-item-time {
+      color: #94a3b8;
+    }
+
+    /* Bảng màu badge & icon rõ nét theo từng loại thông báo (Dark mode) */
+    .nt-badge-booking { background-color: rgba(16, 185, 129, 0.18); color: #34d399; border-color: rgba(52, 211, 153, 0.38); }
+    .nt-badge-payment { background-color: rgba(255, 122, 65, 0.18); color: #fb923c; border-color: rgba(251, 146, 60, 0.40); }
+    .nt-badge-reminder { background-color: rgba(245, 158, 11, 0.18); color: #fbbf24; border-color: rgba(251, 191, 36, 0.40); }
+    .nt-badge-review { background-color: rgba(250, 204, 21, 0.16); color: #fde047; border-color: rgba(250, 204, 21, 0.38); }
+    .nt-badge-promo { background-color: rgba(244, 63, 94, 0.18); color: #fda4af; border-color: rgba(251, 113, 133, 0.38); }
+    .nt-badge-system { background-color: rgba(56, 189, 248, 0.16); color: #7dd3fc; border-color: rgba(56, 189, 248, 0.36); }
+
+    /* Chế độ sáng (Light mode) */
     html.light .notif-chip-yellow {
       background-color: #fffbeb;
       color: #b45309;
       border-color: #fcd34d;
     }
+    html.light .nt-panel-shell {
+      background-color: #ffffff !important;
+      border: 1px solid #cbd5e1 !important;
+      box-shadow: 0 20px 44px rgba(15, 23, 42, 0.16) !important;
+    }
+    html.light .nt-panel-shell .nt-panel-header {
+      background: linear-gradient(180deg, #f0fdf4 0%, #ffffff 100%);
+      border-bottom: 1px solid #e2e8f0 !important;
+    }
+    html.light .nt-panel-shell .nt-panel-tabs {
+      background-color: #f8fafc !important;
+      border-bottom: 1px solid #e2e8f0 !important;
+    }
+    html.light .nt-panel-shell .nt-panel-footer {
+      background-color: #f8fafc !important;
+      border-top: 1px solid #e2e8f0 !important;
+    }
+    html.light .nt-section-hdr {
+      background-color: #f8fafc;
+      color: #475569;
+      border-bottom-color: #e2e8f0;
+    }
+    html.light .nt-section-hdr-urgent {
+      background-color: #fffbeb;
+      color: #b45309;
+      border-bottom-color: #fde68a;
+    }
+    html.light .nt-action-row {
+      background-color: #fffbeb;
+      border-left-color: #f59e0b;
+    }
+    html.light .nt-action-row:hover {
+      background-color: #fef3c7;
+    }
+    html.light .nt-action-row-primary {
+      background-color: #ecfdf5;
+      border-left-color: #059669;
+    }
+    html.light .nt-action-row-primary:hover {
+      background-color: #d1fae5;
+    }
+    html.light .nt-action-title { color: #0f172a; }
+    html.light .nt-action-desc { color: #475569; }
+    html.light .nt-action-pill {
+      background-color: #fef3c7;
+      color: #92400e;
+      border-color: #fcd34d;
+    }
+    html.light .nt-item-unread {
+      background-color: #ecfdf5;
+      border-left-color: #059669;
+    }
+    html.light .nt-item-unread:hover { background-color: #d1fae5; }
+    html.light .nt-item-read:hover { background-color: #f8fafc; }
+    html.light .nt-item-title { color: #0f172a; }
+    html.light .nt-item-read .nt-item-title { color: #334155; }
+    html.light .nt-item-body { color: #475569; }
+    html.light .nt-item-read .nt-item-body { color: #64748b; }
+    html.light .nt-item-time { color: #64748b; }
+    html.light .nt-badge-booking { background-color: #ecfdf5; color: #047857; border-color: #a7f3d0; }
+    html.light .nt-badge-payment { background-color: #fff7ed; color: #c2410c; border-color: #fed7aa; }
+    html.light .nt-badge-reminder { background-color: #fffbeb; color: #b45309; border-color: #fde68a; }
+    html.light .nt-badge-review { background-color: #fefce8; color: #a16207; border-color: #fde047; }
+    html.light .nt-badge-promo { background-color: #fff1f2; color: #be123c; border-color: #fecdd3; }
+    html.light .nt-badge-system { background-color: #f0f9ff; color: #0369a1; border-color: #bae6fd; }
   `;
   document.head.appendChild(st);
 }
@@ -393,6 +664,32 @@ function emitUpdate() {
   window.dispatchEvent(new CustomEvent('bmt24h-notifications', { detail: ntStore }));
 }
 
+async function fetchNotifApi(action, body, timeoutMs = 12000) {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timerId = controller ? setTimeout(() => controller.abort(), timeoutMs) : 0;
+  try {
+    const res = await fetch(url(`/api/account.php?action=${encodeURIComponent(action)}`), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify(body || {}),
+      signal: controller ? controller.signal : undefined,
+    });
+    const json = await res.json().catch(() => null);
+    if (!json || json.ok === false) {
+      throw new Error((json && json.error) || 'Không thể tải thông báo.');
+    }
+    return json.data;
+  } catch (err) {
+    if (err?.name === 'AbortError') {
+      throw new Error('Máy chủ phản hồi chậm. Nhấn Tải lại để thử lại.');
+    }
+    throw err;
+  } finally {
+    if (timerId) clearTimeout(timerId);
+  }
+}
+
 export async function fetchNotifications({ scope = 'all', limit = 40, force = false, quiet = true } = {}) {
   if (!APP.user) return ntStore;
   if (fetchInFlight) {
@@ -404,7 +701,7 @@ export async function fetchNotifications({ scope = 'all', limit = 40, force = fa
   fetchInFlight = (async () => {
     try {
       const action = force ? 'notifications' : 'notifications_poll';
-      const data = await api('account', action, { scope, limit });
+      const data = await fetchNotifApi(action, { scope, limit }, 12000);
       const items = Array.isArray(data) ? data : (data?.items || []);
       const hadLoaded = ntStore.loaded;
       const nowMs = Date.now();
@@ -432,6 +729,7 @@ export async function fetchNotifications({ scope = 'all', limit = 40, force = fa
       ntStore.scopeCounts = data?.scopeCounts || { ...ntStore.scopeCounts, all: ntStore.unreadCount };
       ntStore.prefs = { ...DEFAULT_PREFS, ...(data?.prefs || {}) };
       ntStore.loaded = true;
+      ntStore.error = '';
 
       const alertList = !quiet && newlyArrived.length ? newlyArrived : freshOnFirstLoad;
       if (alertList.length > 0) {
@@ -443,9 +741,13 @@ export async function fetchNotifications({ scope = 'all', limit = 40, force = fa
         }, `nt-${top.id}`);
       }
 
+      ntStore.loading = false;
       emitUpdate();
       return ntStore;
-    } catch {
+    } catch (err) {
+      ntStore.loading = false;
+      ntStore.error = err?.message || 'Không thể tải thông báo.';
+      window.dispatchEvent(new CustomEvent('bmt24h-notifications', { detail: ntStore }));
       return ntStore;
     } finally {
       ntStore.loading = false;
@@ -479,7 +781,7 @@ export async function markNotificationRead(id, scope = 'all') {
     } else {
       ntStore.unreadCount = ntStore.items.filter((n) => !n.isRead).length;
     }
-  } catch {}
+  } catch { }
   emitUpdate();
 }
 
@@ -550,6 +852,7 @@ export function startNotificationPolling(scope = 'all', intervalMs = 60000) {
 
 /** Tạo phần tử hiển thị từng dòng thông báo dùng chung giữa Popover & các Dashboard. */
 export function renderNotifItemHtml(n, { showScopeTag = false, compact = true } = {}) {
+  ensureNotifBadgeStyles();
   const meta = NOTIF_TYPE_META[n.type] || NOTIF_TYPE_META.system;
   const holdExp = n.meta?.kind === 'hold_5m' && n.meta?.holdActive !== false ? n.meta?.holdExpiresAt : null;
   const holdLeft = holdExp ? remainingHoldSeconds(holdExp) : 0;
@@ -562,21 +865,21 @@ export function renderNotifItemHtml(n, { showScopeTag = false, compact = true } 
         ? 'Mở vé QR'
         : '';
 
-  return `<div class="group flex items-start gap-2.5 ${compact ? 'px-3.5 py-2.5' : 'p-4'} transition-colors ${n.isRead ? 'hover:bg-background-100/70' : 'bg-primary-50/40 hover:bg-primary-50/70'}">
-    <span class="mt-0.5 flex ${compact ? 'h-8 w-8' : 'h-9 w-9'} shrink-0 items-center justify-center rounded-lg border ${meta.badgeCls}">
-      <i class="${meta.icon} ${compact ? 'text-sm' : 'text-base'}" aria-hidden="true"></i>
+  return `<div class="nt-item ${n.isRead ? 'nt-item-read' : 'nt-item-unread'} group flex items-start gap-3 ${compact ? 'px-3.5 py-3' : 'p-4'}">
+    <span class="mt-0.5 flex ${compact ? 'h-9 w-9' : 'h-10 w-10'} shrink-0 items-center justify-center rounded-lg border ${meta.badgeCls}">
+      <i class="${meta.icon} ${compact ? 'text-base' : 'text-lg'}" aria-hidden="true"></i>
     </span>
     <button type="button" data-nt-open="${esc(n.id)}" class="min-w-0 flex-1 cursor-pointer text-left">
       <div class="flex items-start justify-between gap-2">
-        <p class="${compact ? 'text-xs' : 'text-sm'} font-bold text-foreground-950 ${n.isRead ? '' : 'pr-1'} leading-snug">${esc(n.title)}</p>
-        ${!n.isRead ? `<span class="mt-1 h-2 w-2 shrink-0 rounded-full ${activeHold ? 'bg-accent-500 animate-pulse' : meta.dotCls}"></span>` : ''}
+        <p class="nt-item-title ${compact ? 'text-[13px]' : 'text-sm'} font-bold ${n.isRead ? '' : 'pr-1'} leading-snug">${esc(n.title)}</p>
+        ${!n.isRead ? `<span class="mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full ${activeHold ? 'bg-amber-400 animate-pulse' : meta.dotCls}" title="Chưa đọc"></span>` : ''}
       </div>
-      ${n.body ? `<p class="mt-0.5 ${compact ? 'line-clamp-2 text-[11px]' : 'text-xs'} leading-relaxed text-foreground-600">${esc(n.body)}</p>` : ''}
-      <div class="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-foreground-500">
-        <span>${formatRelativeTime(n.createdAt)}</span>
-        <span class="rounded border px-1.5 py-0.5 text-[10px] font-semibold ${meta.badgeCls}">${meta.label}</span>
-        ${showScopeTag && n.roleScope ? `<span class="rounded bg-background-100 px-1.5 py-0.5 text-[10px] font-semibold text-foreground-600">${SCOPE_LABEL[n.roleScope] || n.roleScope}</span>` : ''}
-        ${actionLabel ? `<span class="ml-auto inline-flex items-center gap-1 rounded-md ${activeHold ? 'bg-accent-500 text-background-950 font-bold animate-pulse' : 'bg-primary-500 text-white font-semibold'} px-2 py-0.5 text-[10px]">${actionLabel}</span>` : ''}
+      ${n.body ? `<p class="nt-item-body mt-1 ${compact ? 'line-clamp-2 text-xs' : 'text-xs'} leading-relaxed">${esc(n.body)}</p>` : ''}
+      <div class="nt-item-time mt-2 flex flex-wrap items-center gap-2 text-[11px]">
+        <span class="inline-flex items-center gap-1"><i class="ri-time-line text-xs opacity-75" aria-hidden="true"></i>${formatRelativeTime(n.createdAt)}</span>
+        <span class="rounded-full border px-2 py-0.5 text-[10px] font-bold ${meta.badgeCls}">${meta.label}</span>
+        ${showScopeTag && n.roleScope ? `<span class="rounded-full bg-background-200/80 px-2 py-0.5 text-[10px] font-semibold text-foreground-700">${SCOPE_LABEL[n.roleScope] || n.roleScope}</span>` : ''}
+        ${actionLabel ? `<span class="ml-auto inline-flex items-center gap-1 rounded-md ${activeHold ? 'bg-amber-400 text-[#1c1917] font-bold animate-pulse' : 'bg-primary-500 text-white font-semibold'} px-2 py-0.5 text-[10px]">${actionLabel}</span>` : ''}
       </div>
     </button>
   </div>`;
@@ -651,10 +954,8 @@ export function mountSiteNotificationBell() {
       if (ui.filter !== 'all') return n.type === ui.filter;
       return true;
     });
-    // Ưu tiên đưa thông báo chờ đặt cọc (thông báo vàng) lên đầu để khớp với badge vàng trên chuông
-    const sortedFiltered = ui.filter === 'all' || ui.filter === 'payment'
-      ? [...filtered].sort((a, b) => Number(isActiveHold(b)) - Number(isActiveHold(a)))
-      : filtered;
+    // Ưu tiên đưa các thông báo cần xử lý (chờ đặt cọc, đơn chờ duyệt, chưa đọc...) lên đầu
+    const sortedFiltered = sortActionableNotifications(filtered);
 
     const roleTabs = [];
     if (role === 'owner' || role === 'admin') {
@@ -681,11 +982,11 @@ export function mountSiteNotificationBell() {
         </div>
         <div class="grid grid-cols-2 gap-1.5">
           ${[
-            ['sound', 'Âm thanh nhắc'],
-            ['reminder', 'Nhắc lịch 2h/30p'],
-            ['review', 'Mời đánh giá sân'],
-            ['promo', 'Ưu đãi & voucher'],
-          ].map(([k, lbl]) => `
+        ['sound', 'Âm thanh nhắc'],
+        ['reminder', 'Nhắc lịch 2h/30p'],
+        ['review', 'Mời đánh giá sân'],
+        ['promo', 'Ưu đãi & voucher'],
+      ].map(([k, lbl]) => `
             <label class="flex cursor-pointer items-center gap-1.5 rounded border border-background-200 bg-background-50 px-2 py-1 text-[11px] font-medium text-foreground-800">
               <input type="checkbox" data-nt-pref="${k}" ${ntStore.prefs?.[k] !== false ? 'checked' : ''} class="accent-primary-500">
               <span>${lbl}</span>
@@ -693,45 +994,49 @@ export function mountSiteNotificationBell() {
         </div>
       </div>` : '';
 
+    ensureNotifBadgeStyles();
+    panel.classList.add('nt-panel-shell');
     panel.innerHTML = `
-      <div class="flex items-center justify-between gap-2 border-b border-background-200 bg-background-100 px-3.5 py-2.5">
+      <div class="nt-panel-header flex items-center justify-between gap-2 px-4 py-3">
         <div class="min-w-0">
           <p class="font-heading text-sm font-extrabold text-foreground-950">Thông báo</p>
-          <p class="text-[11px] ${!unreadInScope && activeHoldCount ? 'font-semibold text-amber-500' : 'text-foreground-500'}">${unreadInScope ? `${unreadInScope} thông báo chưa đọc` : (activeHoldCount ? `Còn ${activeHoldCount} đơn chờ đặt cọc` : 'Bạn đã xem hết thông báo mới')}</p>
+          <p class="text-xs ${!unreadInScope && activeHoldCount ? 'font-semibold text-amber-400' : 'text-foreground-600'}">${ntStore.loading && !ntStore.loaded ? 'Đang tải thông báo...' : (unreadInScope ? `${unreadInScope} thông báo chưa đọc` : (activeHoldCount ? `Còn ${activeHoldCount} đơn chờ đặt cọc` : 'Bạn đã xem hết thông báo mới'))}</p>
         </div>
         <div class="flex items-center gap-1.5">
-          ${unreadInScope ? `<button type="button" data-nt-read-all class="cursor-pointer rounded-md border border-background-300 bg-background-50 px-2 py-1 text-[11px] font-semibold text-foreground-700 hover:border-primary-400 hover:text-primary-700" title="Đánh dấu đã đọc tất cả"><i class="ri-check-double-line mr-0.5" aria-hidden="true"></i>Đọc hết</button>` : ''}
-          <button type="button" data-nt-gear class="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border ${ui.showPrefs ? 'border-primary-400 bg-primary-50 text-primary-700' : 'border-background-300 bg-background-50 text-foreground-600'} hover:border-primary-400" title="Cài đặt thông báo"><i class="ri-settings-3-line text-sm" aria-hidden="true"></i></button>
+          ${unreadInScope ? `<button type="button" data-nt-read-all class="cursor-pointer rounded-md border border-background-300 bg-background-50 px-2.5 py-1 text-[11px] font-semibold text-foreground-800 hover:border-primary-400 hover:text-primary-600" title="Đánh dấu đã đọc tất cả"><i class="ri-check-double-line mr-0.5" aria-hidden="true"></i>Đọc hết</button>` : ''}
+          <button type="button" data-nt-gear class="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border ${ui.showPrefs ? 'border-primary-400 bg-primary-50 text-primary-700' : 'border-background-300 bg-background-50 text-foreground-700'} hover:border-primary-400" title="Cài đặt thông báo"><i class="ri-settings-3-line text-sm" aria-hidden="true"></i></button>
         </div>
       </div>
       ${prefsHtml}
       ${roleTabs.length ? `
-        <div class="flex gap-1 border-b border-background-200 bg-background-50 px-3 py-1.5">
-          ${roleTabs.map(([k, l]) => `<button type="button" data-nt-scope="${k}" class="flex-1 cursor-pointer whitespace-nowrap rounded-md px-2 py-1 text-[11px] font-semibold transition-colors ${ui.scope === k ? 'bg-primary-500 text-white' : 'text-foreground-600 hover:bg-background-100'}">${l}</button>`).join('')}
+        <div class="nt-panel-tabs flex gap-1 px-3 py-2">
+          ${roleTabs.map(([k, l]) => `<button type="button" data-nt-scope="${k}" class="flex-1 cursor-pointer whitespace-nowrap rounded-md px-2 py-1.5 text-[11px] font-bold transition-colors ${ui.scope === k ? 'bg-primary-500 text-white shadow-sm' : 'text-foreground-700 hover:bg-background-200/70'}">${l}</button>`).join('')}
         </div>` : ''}
-      <div class="flex flex-wrap gap-1 border-b border-background-200 px-3 py-1.5">
+      <div class="flex flex-wrap gap-1.5 border-b border-background-200 px-3.5 py-2">
         ${filterChips.map(([k, l, tone]) => {
-          const active = ui.filter === k;
-          const cls = tone === 'yellow'
-            ? (active ? 'notif-chip-yellow-active' : 'notif-chip-yellow')
-            : (active ? 'bg-primary-50 text-primary-700 ring-1 ring-primary-300' : 'text-foreground-600 hover:bg-background-100');
-          return `<button type="button" data-nt-filter="${k}" class="cursor-pointer whitespace-nowrap rounded-full px-2.5 py-0.5 text-[11px] font-semibold transition-colors ${cls}">${l}</button>`;
-        }).join('')}
+      const active = ui.filter === k;
+      const cls = tone === 'yellow'
+        ? (active ? 'notif-chip-yellow-active' : 'notif-chip-yellow')
+        : (active ? 'bg-primary-500 text-white font-bold' : 'bg-background-200/60 text-foreground-700 hover:bg-background-200');
+      return `<button type="button" data-nt-filter="${k}" class="cursor-pointer whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-semibold transition-colors ${cls}">${l}</button>`;
+    }).join('')}
       </div>
-      <div class="max-h-[360px] divide-y divide-background-200 overflow-y-auto">
+      <div class="nt-scroll-list divide-y divide-background-200/70 overflow-y-auto">
         ${ntStore.loading && !ntStore.loaded
-          ? '<p class="p-6 text-center text-xs text-foreground-500">Đang tải thông báo...</p>'
+        ? '<p class="p-6 text-center text-xs text-foreground-500">Đang tải thông báo...</p>'
+        : ntStore.error && !ntStore.loaded
+          ? `<div class="p-6 text-center text-xs text-foreground-500 space-y-2"><p>Không thể tải danh sách thông báo.</p><button type="button" data-nt-retry class="cursor-pointer rounded-md bg-primary-500 px-3 py-1.5 text-xs font-bold text-white hover:bg-primary-600">Tải lại</button></div>`
           : sortedFiltered.length
             ? sortedFiltered.slice(0, 15).map((n) => renderNotifItemHtml(n, { showScopeTag: roleTabs.length > 0 && ui.scope === 'all', compact: true })).join('')
             : '<p class="p-6 text-center text-xs text-foreground-500">Không có thông báo nào trong mục này.</p>'}
       </div>
-      <div class="flex items-center justify-between gap-2 border-t border-background-200 bg-background-100 px-3.5 py-2 text-xs">
-        <a href="${url('/tai-khoan?tab=notifications')}" class="font-semibold text-primary-600 hover:underline">Xem tất cả thông báo &rarr;</a>
+      <div class="nt-panel-footer flex items-center justify-between gap-2 px-4 py-2.5 text-xs">
+        <a href="${url('/tai-khoan?tab=notifications')}" class="font-bold text-primary-600 hover:underline">Xem tất cả thông báo &rarr;</a>
         ${role === 'admin'
-          ? `<a href="${url('/quan-tri')}" class="font-semibold text-accent-700 hover:underline">Trang quản trị</a>`
-          : role === 'owner'
-            ? `<a href="${url('/chu-san')}" class="font-semibold text-primary-700 hover:underline">Kênh chủ sân</a>`
-            : ''}
+        ? `<a href="${url('/quan-tri')}" class="font-bold text-accent-600 hover:underline">Trang quản trị</a>`
+        : role === 'owner'
+          ? `<a href="${url('/chu-san')}" class="font-bold text-primary-600 hover:underline">Kênh chủ sân</a>`
+          : ''}
       </div>
     `;
 
@@ -749,7 +1054,7 @@ export function mountSiteNotificationBell() {
     if (nextOpen) {
       positionPanel(anchorEl);
       renderPanel();
-      if (!ntStore.loaded) fetchNotifications({ scope: 'all', limit: 40, force: true, quiet: true });
+      if (!ntStore.loaded && !ntStore.loading) fetchNotifications({ scope: 'all', limit: 40, force: false, quiet: true });
       if (!ui.countdownTimer) {
         ui.countdownTimer = setInterval(() => tickHoldCountdowns(panel), 1000);
       }
@@ -799,6 +1104,12 @@ export function mountSiteNotificationBell() {
         setOpen(false);
         if (item.link) window.location.href = url(item.link);
       }
+      return;
+    }
+    if (e.target.closest('[data-nt-retry]')) {
+      ntStore.error = '';
+      renderPanel();
+      fetchNotifications({ scope: 'all', limit: 40, force: true, quiet: true });
       return;
     }
     if (e.target.closest('[data-nt-read-all]')) {
@@ -862,7 +1173,7 @@ export function mountSiteNotificationBell() {
       const code = n.meta?.bookingCode || '';
       try {
         if (code && sessionStorage.getItem(dismissReviewKey(code)) === '1') return false;
-      } catch {}
+      } catch { }
       return true;
     });
     if (!candidate) {
@@ -900,7 +1211,7 @@ export function mountSiteNotificationBell() {
       </div>`;
     box.addEventListener('click', async (ev) => {
       if (ev.target.closest('[data-rv-dismiss]')) {
-        try { if (code) sessionStorage.setItem(dismissReviewKey(code), '1'); } catch {}
+        try { if (code) sessionStorage.setItem(dismissReviewKey(code), '1'); } catch { }
         box.remove();
         return;
       }
@@ -928,7 +1239,16 @@ export function mountSiteNotificationBell() {
     }
   });
 
-  fetchNotifications({ scope: 'all', limit: 35, force: true, quiet: true });
+  const hydrated = hydrateInitialNotifications();
+  if (hydrated) {
+    syncHeaderBadges();
+    syncFloatingReviewPrompt();
+    setTimeout(() => {
+      fetchNotifications({ scope: 'all', limit: 35, force: false, quiet: true });
+    }, 1500);
+  } else {
+    fetchNotifications({ scope: 'all', limit: 35, force: false, quiet: true });
+  }
   startNotificationPolling('all', 60000);
 }
 
@@ -953,7 +1273,7 @@ export function mountDashboardNotificationBell({
   const bellBtn = document.getElementById(bellBtnId);
   const badgeEl = document.getElementById(badgeId);
   const panel = document.getElementById(panelId);
-  if (!wrap || !bellBtn || !panel) return { refresh: () => {} };
+  if (!wrap || !bellBtn || !panel) return { refresh: () => { } };
 
   let pinned = false;
   let hoverTimer = 0;
@@ -963,8 +1283,8 @@ export function mountDashboardNotificationBell({
     if (open) document.getElementById('bmt-notif-flyout')?.remove();
     panel.classList.toggle('hidden', !open);
     bellBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
-    if (open && !ntStore.loaded) {
-      fetchNotifications({ scope: defaultScope, limit: 40, force: true, quiet: true });
+    if (open && !ntStore.loaded && !ntStore.loading) {
+      fetchNotifications({ scope: defaultScope, limit: 40, force: false, quiet: true });
     }
   }
 
@@ -982,6 +1302,15 @@ export function mountDashboardNotificationBell({
     const live = typeof getLiveSection === 'function' ? (getLiveSection(dbItems) || { count: 0, html: '', subText: '', dedupDbCodes: [] }) : { count: 0, html: '', subText: '', dedupDbCodes: [] };
 
     ensureNotifBadgeStyles();
+    panel.classList.add('nt-panel-shell');
+    const hdrEl = panel.firstElementChild;
+    if (hdrEl) hdrEl.classList.add('nt-panel-header');
+    const tabsEl = panel.querySelector('[data-dash-tabs]');
+    if (tabsEl) tabsEl.classList.add('nt-panel-tabs');
+    const footEl = panel.querySelector('[data-dash-footer]');
+    if (footEl) footEl.classList.add('nt-panel-footer');
+    if (listEl) listEl.classList.add('nt-scroll-list');
+
     const dedupSet = new Set(live.dedupDbCodes || []);
     const dbUnreadAll = dbItems.filter((n) => !n.isRead).length;
     const dbUnread = dbItems.filter((n) => !n.isRead && !(n.meta?.bookingCode && dedupSet.has(n.meta.bookingCode))).length;
@@ -1018,7 +1347,16 @@ export function mountDashboardNotificationBell({
         ['all', 'Tất cả'],
         ['action', `Cần xử lý${actionTabCount ? ` (${actionTabCount})` : ''}`],
         ['unread', `Chưa đọc${dbUnreadAll ? ` (${dbUnreadAll})` : ''}`],
-      ].map(([k, lbl]) => `<button type="button" data-dash-tab="${k}" class="flex-1 cursor-pointer whitespace-nowrap rounded-md px-2 py-1 text-[11px] font-semibold transition-colors ${activeTab === k ? 'bg-primary-500 text-white' : 'text-foreground-600 hover:bg-background-200/70'}">${lbl}</button>`).join('');
+      ].map(([k, lbl]) => {
+        const isActive = activeTab === k;
+        const isUrgentTab = k === 'action' && actionTabCount > 0 && !isActive;
+        const cls = isActive
+          ? 'bg-primary-500 text-white shadow-sm'
+          : isUrgentTab
+            ? 'notif-chip-yellow'
+            : 'text-foreground-700 hover:bg-background-200/70';
+        return `<button type="button" data-dash-tab="${k}" class="flex-1 cursor-pointer whitespace-nowrap rounded-md px-2.5 py-1.5 text-[11px] font-bold transition-colors ${cls}">${lbl}</button>`;
+      }).join('');
     }
 
     const readAllBtn = panel.querySelector('[data-dash-read-all]');
@@ -1028,11 +1366,21 @@ export function mountDashboardNotificationBell({
     }
 
     const chunks = [];
-    if ((activeTab === 'all' || activeTab === 'action') && live.html) {
+    const hasLive = Boolean((activeTab === 'all' || activeTab === 'action') && live.html);
+    const sortedDb = activeTab !== 'action' ? sortActionableNotifications(dbItems) : [];
+    const shownDb = activeTab === 'unread' ? sortedDb.filter((n) => !n.isRead) : sortedDb.slice(0, 14);
+    const actionCountDisplay = live.actionCount ?? live.count ?? 0;
+
+    if (hasLive) {
+      if (activeTab === 'all') {
+        chunks.push(`<div class="nt-section-hdr nt-section-hdr-urgent"><span class="inline-flex items-center gap-1.5"><span class="h-2 w-2 rounded-full bg-amber-400 animate-pulse"></span>Cần xử lý ngay</span>${actionCountDisplay ? `<span>${actionCountDisplay} mục</span>` : ''}</div>`);
+      }
       chunks.push(live.html);
     }
-    if (activeTab !== 'action') {
-      const shownDb = activeTab === 'unread' ? dbItems.filter((n) => !n.isRead) : dbItems.slice(0, 12);
+    if (activeTab !== 'action' && shownDb.length) {
+      if (activeTab === 'all' && hasLive) {
+        chunks.push(`<div class="nt-section-hdr"><span>Thông báo gần đây</span><span>${shownDb.length}</span></div>`);
+      }
       shownDb.forEach((n) => chunks.push(renderNotifItemHtml(n, { showScopeTag: false, compact: true })));
     }
 
@@ -1112,7 +1460,9 @@ export function mountDashboardNotificationBell({
 
   window.addEventListener('bmt24h-notifications', render);
 
-  fetchNotifications({ scope: defaultScope, limit: 40, force: true, quiet: true }).then(render);
+  hydrateInitialNotifications();
+  render();
+  fetchNotifications({ scope: defaultScope, limit: 40, force: false, quiet: true }).then(render);
   startNotificationPolling(defaultScope, 60000);
 
   return {

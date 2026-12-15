@@ -17,7 +17,7 @@ import {
   S, PAGE, TODAY, main, actions, BTN, BTN_OUT, BTN_SM, BTN_SM_PRI, BTN_SM_DANGER, INPUT, LABEL, CARD,
   chip, statCard, sectionTitle, modal, slotText, dateText, money, isActive, courtById,
 } from './owner-shared.js?v=20261204_01';
-import { renderOverview, renderBookings, renderInvoices, renderCourts, renderSchedule, renderBlockedSlotsManager, openQuickBlockModal, renderReviews, openCounterBooking, openBookingDetail } from './owner-ops.js?v=20261213_02';
+import { renderOverview, renderBookings, renderInvoices, renderCourts, renderSchedule, renderBlockedSlotsManager, openQuickBlockModal, renderReviews, openCounterBooking, openBookingDetail, openQuickScanCheckIn } from './owner-ops.js?v=20261215_01';
 import { renderReports, renderCustomers, renderServices, renderPromotions, renderDeposits } from './owner-biz.js?v=20261213_01';
 
 const subState = {};
@@ -186,10 +186,12 @@ let calDate = TODAY;
 function renderBookingCalendar() {
   actions().innerHTML = `
     <input type="date" id="ow-cal-date" value="${calDate}" class="${INPUT} !w-auto">
+    <button type="button" id="ow-cal-scan" class="${BTN_OUT} !border-primary-300 !bg-primary-50 !text-primary-800 hover:!bg-primary-100"><i class="ri-qr-scan-2-line text-primary-600"></i>Quét QR Check-in</button>
     <button type="button" id="ow-cal-block" class="${BTN_OUT}"><i class="ri-tools-line text-accent-600"></i>Khóa bảo trì</button>
     <button type="button" id="ow-cal-counter" class="${BTN}"><i class="ri-add-line"></i>Đặt tại quầy</button>
   `;
   actions().querySelector('#ow-cal-date').onchange = (e) => { calDate = e.target.value; renderSitemapBookings(); };
+  actions().querySelector('#ow-cal-scan').onclick = () => openQuickScanCheckIn();
   actions().querySelector('#ow-cal-block').onclick = () => openQuickBlockModal({ date: calDate });
   actions().querySelector('#ow-cal-counter').onclick = () => openCounterBooking({ date: calDate });
 
