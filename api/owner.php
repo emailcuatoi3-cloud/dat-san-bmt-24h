@@ -174,10 +174,16 @@ function owner_apply_booking_payment(array $b, string $target, string $method, ?
             $nextStatus = 'confirmed';
             $approvedAt = $approvedAt ?: date('Y-m-d H:i:s');
         }
-        // Khi chủ sân xác nhận đã thu đủ tiền (100%) thì tự động chuyển trạng thái đơn sang Hoàn thành
+        // Chỉ chuyển sang Hoàn thành khi đã thu đủ tiền VÀ đã hết khung giờ thi đấu;
+        // nếu chưa hết giờ thì giữ trạng thái Đã xác nhận (confirmed) với thanh toán Đã thu đủ (paid).
         if ($target === 'paid' && $nextStatus !== 'cancelled') {
-            $nextStatus = 'completed';
             $approvedAt = $approvedAt ?: date('Y-m-d H:i:s');
+            $paidSlots = jd($b['slots']) ?: [];
+            $paidStart = (string) ($b['start_slot'] ?? '');
+            $paidDur = !empty($b['duration_minutes']) ? (int) $b['duration_minutes'] : null;
+            if (session_ended((string) ($b['booking_date'] ?? ''), $paidSlots, $paidStart ?: null, $paidDur)) {
+                $nextStatus = 'completed';
+            }
         }
     }
 
